@@ -8772,6 +8772,31 @@ test("a stopped native turn says it stopped and may have acted, also after 更�
   assert.equal(ui.calls.some(call=>call.method==="POST"),false);
 });
 
+// Kimi on dev (2026-11-29) ended a tool turn with no text; Hosted now saves it as unknown with NATIVE_REPLY_EMPTY.
+test("a native turn whose model gave no text says so instead of an uncertain result",async()=>{
+  const data=nativeChat("started"),task=data.tasks[0];
+  task.native_receipt={...task.native_receipt,status:"unknown",failure_code:"NATIVE_REPLY_EMPTY"};
+  task.status.data.state=data.composer.conversation.turns[0].state="unknown";task.actions.cancel=action(false);
+  const ui=await open(data);
+  assert.equal(turnNode(ui).children[3].textContent,"模型這次沒有給出文字回覆。過程中可能已經用了工具，助理不會記得這次的結果；請先確認，再決定要不要再問一次。");
+  assert.match(inlineProcessing(ui).children[0].textContent,/^模型沒有給出回覆/);
+  assert.equal(ui.calls.some(call=>call.method==="POST"),false);
+});
+
+// ADR-0015 驗收: the text above the input comes from index.html; a code only native.py knows shows the generic sentence.
+test("a send refused with TEAM_MODELS_UNAVAILABLE shows its own text, not the generic sentence",async()=>{
+  const shown=async code=>{
+    const c=serverFollowingCase("AGENT_VERSION_FOLLOWING"),ui=await open(c.data,{now:0});
+    ui.holder.templateResponses={[`/api/instructions/${c.rid}/submit`]:{ok:false,status:503,json:async()=>({error:{code}})}};
+    typeAttachmentText(ui,"換版也只送一次");ui.click("send-instruction");
+    await ui.tick();await ui.tick();
+    return ui.text("error-full");
+  };
+  const text=await shown("TEAM_MODELS_UNAVAILABLE");
+  assert.equal(text,"Team 的模型設定暫時讀不到，訊息沒有送出；請稍後再試。");
+  assert.notEqual(text,await shown("SYNTHETIC_UNLISTED_CODE"));
+});
+
 // #1145 (Neal 2026-11-03): a stop that lands after the answer is saved comes too late; the answer is shown.
 test("a native turn completed after a late stop shows its answer and says the stop came too late",async()=>{
   const done=nativeChat("completed");done.tasks[0].native_receipt.cancel_requested=true;
@@ -11151,6 +11176,80 @@ test("toolbox skills fill the draft form only, never save or approve, and refuse
   ui.click("skill-import-read");await settleReviews(ui);
   assert.equal(ui.nodes.get("skill-import-pick").hidden,true);
   assert.match(ui.text("skill-import-note"),/只有這個 Team 的真人主人/);
+});
+
+// Editing never changes a stored version: 修改 fills the draft form from the effective version, and the saved draft is a
+// new skill whose 「批准並取代」 already points at the one it was edited from.
+test("修改 fills the draft form from the effective version and its files, and the new draft preselects that skill to replace",async()=>{
+  const ui=await openReviews();
+  const resource={name:"notes.md",artifact_id:"old-guide-notes",version_id:"2".repeat(32),sha256:"a".repeat(64)};
+  const oldVersion={...skillVersion(skillApproval("0".repeat(32))),skill_resources:{schema_version:"fa-skill-resources-v1",entries:[resource]}};
+  Object.assign(ui.holder.templateResponses,{
+    "/api/team-skills/reviews":reply({schema_version:"fa-skill-review-list-v1",team:"team",after:null,next_after:null,
+      entries:[reviewEntry("web-guide","網路指南","effective"),reviewEntry("old-guide","舊指南","effective")]}),
+    ["/api/team-skills/skills/old-guide/versions/"+"1".repeat(32)]:reply({version:oldVersion,text:"# 舊指南"}),
+    ["/api/team-skills/skills/old-guide/versions/"+"1".repeat(32)+"/resources/notes.md"]:reply({
+      schema_version:"fa-team-skill-resource-v1",artifact_id:"old-guide",version_id:"1".repeat(32),
+      name:"notes.md",media_type:"text/markdown",sha256:"c7ae8c75b5aa13a428dafb918ec0a75750d660ce857375024762c22a9be70a3a",text:"附檔內容"}),
+  });
+  ui.click("settings-skill-review-read");await settleReviews(ui);
+  assert.equal(reviewButton(reviewRow(ui,"網路指南"),"修改")?.disabled,false,"every effective skill can be edited");
+  fillSkillNew(ui);
+  reviewButton(reviewRow(ui,"舊指南"),"修改").events.click();
+  assert.match(await ui.answer(false),/已填的名稱、用途、本文和附檔會被清掉/);await settleReviews(ui);
+  assert.equal(ui.nodes.get("skill-new-title").value,"收據指南","declining keeps what the owner typed");
+  reviewButton(reviewRow(ui,"舊指南"),"修改").events.click();await ui.answer(true);await settleReviews(ui);
+  assert.deepEqual(["skill-new-title","skill-new-purpose","skill-new-body"].map(id=>ui.nodes.get(id).value),
+    ["舊指南","整理收據","# 舊指南"]);
+  assert.equal(ui.text("skill-new-files-note"),"已選 1 個附檔：notes.md");
+  assert.match(ui.text("skill-new-note"),/已帶入「舊指南」目前生效的第 1 版和 1 個附檔.*取代對象會預選「舊指南」/);
+  assert.equal(ui.nodes.get("skill-new").open,true);
+  assert.equal(draftPosts(ui).length,0,"editing never saves a draft by itself");
+  ui.nodes.get("skill-new-body").value="# 舊指南\n改過";ui.nodes.get("skill-new-body").events.input();
+  ui.click("skill-new-save");await ui.answer(true);await settleReviews(ui);
+  assert.deepEqual(JSON.parse(draftPosts(ui)[0].body),{schema_version:"fa-team-owner-skill-draft-v1",title:"舊指南",
+    arguments:{purpose:"整理收據",body:"# 舊指南\n改過",resources:[{name:"notes.md",media_type:"text/markdown",text:"附檔內容"}]}});
+  const edited={...ownerEntry(),title:"舊指南"};
+  Object.assign(ui.holder.templateResponses,{
+    "/api/team-skills/reviews":reply({schema_version:"fa-skill-review-list-v1",team:"team",after:null,next_after:null,
+      entries:[edited,reviewEntry("web-guide","網路指南","effective"),reviewEntry("old-guide","舊指南","effective")]}),
+    "/api/team-skills/skills/owner-draft":reply({artifact:{...skillDoc("owner-draft","舊指南"),owner:"team-owner"},etag:"etag-owner"}),
+    ["/api/team-skills/skills/owner-draft/versions/"+"1".repeat(32)]:reply({version:skillVersion(),text:"# 舊指南\n改過"}),
+  });
+  ui.holder.pending({entry:edited,original_request_resent:false});
+  await settleReviews(ui,12);
+  assert.match(ui.text("skill-new-note"),/已保存草稿「舊指南」，待審核.*取代對象已預選「舊指南」/);
+  const actions=reviewRow(ui,"舊指南 · 待審核").children[2];
+  const picker=actions.children.find(node=>node.tagName==="LABEL").children[0];
+  assert.deepEqual(picker.children.map(node=>node.value),["web-guide","old-guide"]);
+  assert.equal(picker.value,"old-guide","the skill it was edited from is preselected, not the first in the list");
+  assert.equal(ui.calls.some(call=>call.url.endsWith("/decisions")||call.url.endsWith("/deactivations")),false);
+});
+
+test("修改 copies the effective version when a newer one awaits review, and asks again if the form changed while it read",async()=>{
+  const ui=await openReviews();
+  const resource={name:"notes.md",artifact_id:"old-guide-notes",version_id:"2".repeat(32),sha256:"a".repeat(64)};
+  const effective={...skillVersion(skillApproval("0".repeat(32))),skill_resources:{schema_version:"fa-skill-resources-v1",entries:[resource]}};
+  const newer={...skillVersion(),version_id:"3".repeat(32),number:2,skill_purpose:{schema_version:"fa-skill-purpose-v1",description:"待審用途"}};
+  let release;
+  Object.assign(ui.holder.templateResponses,{
+    "/api/team-skills/skills/old-guide":reply({artifact:{...skillDoc("old-guide","舊指南",{effective:true}),versions:[effective,newer]},etag:"etag-old"}),
+    ["/api/team-skills/skills/old-guide/versions/"+"3".repeat(32)]:reply({version:newer,text:"# 待審版"}),
+    ["/api/team-skills/skills/old-guide/versions/"+"1".repeat(32)]:reply({version:effective,text:"# 生效版"}),
+    ["/api/team-skills/skills/old-guide/versions/"+"1".repeat(32)+"/resources/notes.md"]:new Promise(resolve=>{release=resolve}),
+  });
+  ui.click("settings-skill-review-read");await settleReviews(ui);
+  reviewButton(reviewRow(ui,"舊指南"),"修改").events.click();await settleReviews(ui);
+  fillSkillNew(ui);
+  release(reply({schema_version:"fa-team-skill-resource-v1",artifact_id:"old-guide",version_id:"1".repeat(32),
+    name:"notes.md",media_type:"text/markdown",sha256:"c7ae8c75b5aa13a428dafb918ec0a75750d660ce857375024762c22a9be70a3a",text:"附檔內容"}));
+  assert.match(await ui.answer(false),/已填的名稱、用途、本文和附檔會被清掉/,"what was typed during the read is not replaced unasked");
+  await settleReviews(ui);
+  assert.equal(ui.nodes.get("skill-new-title").value,"收據指南");
+  reviewButton(reviewRow(ui,"舊指南"),"修改").events.click();await ui.answer(true);await settleReviews(ui);
+  assert.deepEqual(["skill-new-title","skill-new-purpose","skill-new-body"].map(id=>ui.nodes.get(id).value),
+    ["舊指南","整理收據","# 生效版"],"the effective version, not the newer one awaiting review");
+  assert.match(ui.text("skill-new-note"),/目前生效的第 1 版和 1 個附檔/);
 });
 
 test("owner skill draft: a lost reply keeps the form and resending sends the identical content",async()=>{

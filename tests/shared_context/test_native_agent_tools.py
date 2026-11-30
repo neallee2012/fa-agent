@@ -279,9 +279,13 @@ def test_native_send_hands_off_again_only_after_a_failure_that_sent_nothing(firs
         assert tools.delegation is None and tools.handoff_texts == []
 
 
-@pytest.mark.parametrize("runner_error", [False, True], ids=["terminal-return", "interrupted-after-acceptance"])
+# The real runner marks a round a terminal tool ended with None (m2_copilot drive); with no other text the handoff
+# text is the whole reply, so ADR-0016 建議 6 must not refuse it as NATIVE_REPLY_EMPTY.
+@pytest.mark.parametrize("runner_error,final_parts", [
+    (False, None), (False, [None]), (False, [None, " \n"]), (True, None),
+], ids=["terminal-return", "runner-marker-only", "runner-marker-then-blank-round", "interrupted-after-acceptance"])
 def test_native_sdk_saves_the_verified_handoff_text_when_a_terminal_tool_has_no_model_final(
-    tmp_path, monkeypatch, runner_error,
+    tmp_path, monkeypatch, runner_error, final_parts,
 ):
     from shared_context import native_sdk
     from shared_context.behavior_sdk_state import NativeCheckpointScope
@@ -312,7 +316,9 @@ def test_native_sdk_saves_the_verified_handoff_text_when_a_terminal_tool_has_no_
             "workspace.yaml": "id: " + sid + "\n"})
         if runner_error:
             raise RuntimeError("synthetic SDK interruption after the child accepted")
-        return {"final_message": "", "sdk_stop": {
+        parts = {} if final_parts is None else {
+            "final_message": "\n\n".join(part for part in final_parts if part), "final_parts": final_parts}
+        return {"final_message": "", **parts, "sdk_stop": {
             "pid": 123, "exit_code": 0, "graceful": True, "runtime_version": RUNTIME_VERSION}}
 
     monkeypatch.setattr(native_sdk, "run_copilot", sdk)
@@ -332,6 +338,44 @@ def test_native_sdk_saves_the_verified_handoff_text_when_a_terminal_tool_has_no_
     assert result.text.startswith("已交給 收件助理。")
     assert result.sdk_stop.exit_code == 0 and result.state.sdk_session_id == scope.sdk_session_id
     assert result.delegation is not None and result.delegation.message_id == "a" * 64
+
+
+@pytest.mark.parametrize("final", ["", " \n"], ids=["empty", "whitespace"])
+def test_native_sdk_refuses_to_save_a_turn_with_no_reply_text_and_no_handoff(tmp_path, monkeypatch, final):
+    """ADR-0016 建議 6: the offline twin of the pinned-runtime test, so CI runs it."""
+    from shared_context import native_sdk
+    from shared_context.behavior_sdk_state import NativeCheckpointScope
+    from shared_context.native_turns import NativeSdkFailure, NativeTurnControl
+    from test_native_sdk import MODEL_ROOT
+
+    from shared_context.native_agent_tools import NativeAgentTools
+
+    sender, recipient = collaboration_turn()
+
+    class Client:
+        async def directory(self, _conversation_id=None):
+            return NativePeerDirectory(agents=(
+                AgentMessageRecipient(agent_id=recipient.target.agent_id, display_name="收件助理"),))
+
+    async def sdk(**options):
+        sid = options["sdk_session_id"]
+        options["session_files"].files.update({
+            "events.jsonl": json.dumps({"type": "session.start", "data": {"sessionId": sid}}) + "\n",
+            "workspace.yaml": "id: " + sid + "\n"})
+        return {"final_message": final, "final_parts": [final], "sdk_stop": {
+            "pid": 123, "exit_code": 0, "graceful": True, "runtime_version": RUNTIME_VERSION}}
+
+    monkeypatch.setattr(native_sdk, "run_copilot", sdk)
+    executor = native_sdk.NativeSdkExecutor(
+        root=tmp_path, runtime_path=tmp_path / "not-executed", api_url="https://api.invalid",
+        model_url=MODEL_ROOT, token_provider=lambda: "synthetic-token",
+        agent_tools=lambda receipt, control: NativeAgentTools(Client(), receipt, control))
+    scope = NativeCheckpointScope(
+        agent_id=sender.agent_id, conversation_id=sender.conversation_id, sdk_session_id="original-sdk-session",
+        model_provider=sender.capture.template.settings.model_provider)
+    with pytest.raises(NativeSdkFailure) as failure:
+        asyncio.run(executor(sender, scope, None, NativeTurnControl()))
+    assert failure.value.body["error"]["code"] == "NATIVE_REPLY_EMPTY"
 
 
 @pytest.mark.parametrize("accepted,refusal", [

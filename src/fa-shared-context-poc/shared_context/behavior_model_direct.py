@@ -50,15 +50,15 @@ MAX_THROTTLE_WAIT_SECONDS = 30.0
 DEFINITE_REFUSALS = frozenset({400, 401, 403, 404, 405, 409, 413, 415, 422, 429})
 
 
-def throttle_wait(response: httpx.Response, attempt: int):
+def throttle_wait(headers, attempt: int):
     """Seconds to wait before resending a throttled request, and the source; None if over the bound."""
     for name, scale in (("retry-after-ms", 0.001), ("retry-after", 1.0)):
-        value = response.headers.get(name)
+        value = headers.get(name)
         if value is None:
             continue
         try:
             seconds = float(value) * scale
-        except ValueError:
+        except (TypeError, ValueError):  # in-stream headers are provider JSON, not strings
             continue
         if not 0 <= seconds <= MAX_THROTTLE_WAIT_SECONDS:
             return None
@@ -70,6 +70,20 @@ _ERROR_FIELD = re.compile(r"^[A-Za-z0-9_.\-\[\]]{1,96}$")
 
 def _field(value) -> str:
     return value if isinstance(value, str) and _ERROR_FIELD.fullmatch(value) else ("none" if value is None else "invalid")
+
+
+_ITEM_ID = re.compile(r"[A-Za-z0-9_-]+")
+
+
+def _drop_rejected_item_ids(items) -> None:
+    """Foundry refuses an input item ID with any other character (HTTP 400 invalid_value, ADR-0016).
+
+    Kimi's call IDs look like "call_functions.run_command:0_agents" and reach the item ID in the runtime's
+    second request of a tool turn. With store=False no stored item is looked up, so the ID can go.
+    """
+    for item in items if isinstance(items, list) else ():
+        if isinstance(item, dict) and isinstance(item.get("id"), str) and not _ITEM_ID.fullmatch(item["id"]):
+            del item["id"]
 
 
 def _request_shape(body) -> str:
@@ -99,6 +113,62 @@ def _provider_error(value) -> dict:
         return {}
     found = {"provider_error_code": error.get("code"), "provider_error_param": error.get("param")}
     return {key: item for key, item in found.items() if isinstance(item, str) and _ERROR_FIELD.fullmatch(item)}
+
+
+# ADR-0016: Foundry may refuse inside an HTTP 200 Responses stream (created, in_progress, then error/response.failed).
+_LIFECYCLE = frozenset({"response.created", "response.in_progress"})
+MAX_PEEK_BYTES = 1024 * 1024
+
+
+async def _stream_start(response):
+    """The chunks read up to the first event after the lifecycle ones, the unread rest, and that event.
+
+    The event is None when it is not a JSON object, or the stream ended or passed the peek bound first.
+    """
+    head, events, size = [], SseDataEvents(), 0
+    rest = response.aiter_bytes()
+    async for chunk in rest:
+        head.append(chunk)
+        size += len(chunk)
+        for data in events.feed(chunk):
+            try:
+                value = json.loads(data)
+            except (ValueError, UnicodeError):
+                return head, rest, None
+            if not isinstance(value, dict) or value.get("type") not in _LIFECYCLE:
+                return head, rest, value if isinstance(value, dict) else None
+        if size > MAX_PEEK_BYTES:
+            break
+    return head, rest, None
+
+
+def _stream_error(event):
+    """The provider error of a Responses stream that failed before any output, or None."""
+    kind = event.get("type") if isinstance(event, dict) else None
+    if kind == "error":
+        # Foundry nests the error; a top-level shape has type "error", so it is never read as a throttle.
+        return event["error"] if isinstance(event.get("error"), dict) else event
+    if kind == "response.failed":
+        response = event.get("response")
+        error = response.get("error") if isinstance(response, dict) else None
+        return error if isinstance(error, dict) else {}
+    return None
+
+
+class _Resumed:
+    """A streamed response with the bytes already read put back in front, unchanged."""
+
+    def __init__(self, response, head, rest):
+        self.response, self.head, self.rest = response, head, rest
+
+    async def aiter_bytes(self):
+        for chunk in self.head:
+            yield chunk
+        async for chunk in self.rest:
+            yield chunk
+
+    async def aclose(self):
+        await self.response.aclose()
 
 
 def direct_eligible(instruction) -> bool:
@@ -219,6 +289,7 @@ class DirectResponses:
             raise Problem(403, "ASSISTANT_MODEL_REQUEST_INVALID", "only this turn's streamed model may be sent")
         if self.wire_api == "responses":
             body["store"] = False
+            _drop_rejected_item_ids(body.get("input"))
         else:
             body["stream_options"] = {**body.get("stream_options", {}), "include_usage": True}
         observation, link = self.inference, request.extensions.get("fa_inference")
@@ -261,8 +332,46 @@ class DirectResponses:
                 response = await client.send(outgoing, stream=True)
                 if observation is not None:
                     observation.response(attempt_id, response)
-                if response.status_code == 200:
+                if response.status_code == 200 and self.wire_api != "responses":
+                    source = response
                     break
+                if response.status_code == 200:
+                    try:
+                        head, rest, first = await _stream_start(response)
+                    except BaseException:
+                        await response.aclose()
+                        raise
+                    error = _stream_error(first)
+                    throttled = error is not None and error.get("type") == "too_many_requests"
+                    if not throttled:
+                        if error is not None:
+                            # Unknown: the provider may have processed it. Fixed identifiers only, never the message.
+                            log.warning(
+                                "FA_MODEL_DIRECT_HTTP_FAILURE status=200 wire_api=%s model=%s %s %s attempts=%s "
+                                "before_output=False in_stream=true", self.wire_api, _field(self.model),
+                                _error_fields({"error": error}), _request_shape(body), attempt + 1)
+                        source = _Resumed(response, head, rest)
+                        break
+                    await response.aclose()
+                    if observation is not None:
+                        observation.provider_payload(attempt_id, first)
+                        observation.ended(attempt_id, state="failed")
+                    provider_headers = error.get("headers")
+                    wait = throttle_wait(provider_headers if isinstance(provider_headers, dict) else {}, attempt)
+                    if wait is not None and attempt < MAX_THROTTLE_RETRIES:
+                        # The same refusal as an HTTP 429, sent inside the stream; resent like one.
+                        log.warning("FA_MODEL_DIRECT_RETRY status=200 in_stream=true attempt=%s wait_ms=%s source=%s",
+                                    attempt + 1, int(wait[0] * 1000), wait[1])
+                        await asyncio.sleep(wait[0])
+                        continue
+                    self.refused_before_output = self.delivered == 0
+                    log.warning(
+                        "FA_MODEL_DIRECT_HTTP_FAILURE status=200 wire_api=%s model=%s %s %s attempts=%s "
+                        "before_output=%s in_stream=true", self.wire_api, _field(self.model),
+                        _error_fields({"error": error}), _request_shape(body), attempt + 1, self.refused_before_output)
+                    raise Problem(503, "ASSISTANT_MODEL_OUTCOME_UNKNOWN", "original model request was throttled",
+                                  upstream_error_code="ASSISTANT_PROVIDER_HTTP_FAILURE", provider_status=429,
+                                  upstream_error_phase="provider_response", **_provider_error({"error": error}))
                 raw = bytearray()
                 async for chunk in response.aiter_bytes():
                     raw.extend(chunk)
@@ -276,7 +385,7 @@ class DirectResponses:
                         error_payload = None
                     observation.provider_payload(attempt_id, error_payload)
                     observation.ended(attempt_id, state="failed")
-                wait = throttle_wait(response, attempt) if response.status_code == 429 else None
+                wait = throttle_wait(response.headers, attempt) if response.status_code == 429 else None
                 if wait is not None and attempt < MAX_THROTTLE_RETRIES:
                     # The same request, refused before any processing (official 429 guidance); never a new turn.
                     log.warning("FA_MODEL_DIRECT_RETRY status=429 attempt=%s wait_ms=%s source=%s",
@@ -347,7 +456,7 @@ class DirectResponses:
 
             result = httpx.Response(200, request=request,
                                     headers={"content-type": response.headers.get("content-type", "")},
-                                    stream=MeteredStream(response, close=client.aclose))
+                                    stream=MeteredStream(source, close=client.aclose))
             handed_off = True
             self.delivered += 1
             return result

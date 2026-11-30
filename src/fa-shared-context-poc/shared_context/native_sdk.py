@@ -1303,8 +1303,14 @@ class NativeSdkExecutor:
                 state, release_files = outcome["release_state"]
             else:
                 state = files.snapshot()
+            text = turn_text(outcome.get("final_parts", [outcome["final_message"]]), _handoffs(peer_tools))
+            if not text.strip():
+                # Kimi on dev (2026-11-29) ended a tool turn with reasoning only; saved as completed, the user saw nothing.
+                logging.getLogger(__name__).warning(
+                    "NATIVE_REPLY_EMPTY rounds=%s", len(outcome.get("final_parts", [None])))
+                raise Problem(503, "NATIVE_REPLY_EMPTY", "the model ended the turn without any reply text")
             result = NativeSdkResult(
-                text=turn_text(outcome.get("final_parts", [outcome["final_message"]]), _handoffs(peer_tools)),
+                text=text,
                 state=state, sdk_stop=stop, usage=sender.usage(),
                 delegation=_delegation(peer_tools),
                 compaction=files.compaction,

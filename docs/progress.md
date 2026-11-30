@@ -4,6 +4,21 @@
 
 **閱讀分工：** 新工作階段先讀 [CURRENT-STATE](status/CURRENT-STATE.md)。本檔保留詳細事件、結果與歷史；以下「目前／下一步」屬各段日期的觀察，不自動代表最新工作狀態或操作批准。維護方式見 [CONVENTIONS](CONVENTIONS.md#8-current-state)。
 
+<a id="current-state-trim-1129"></a>
+## 2026-11-29：CURRENT-STATE 篇幅整理（移出的第 56～58 版待核對）
+
+CURRENT-STATE 只剩 4 bytes 空間，依 [CONVENTIONS](CONVENTIONS.md#8-current-state)「超出時把細節放回對應文件」，把下列兩項原文移到這裡（只把連結改成本檔的錨點）；狀態沒有因此改變，仍是未結案。
+
+- **第56版未驗證（原文）**：stage沒實操刪除與名稱顯示、v56沒跑過回合；先停用再刪skill、實刪排程只有本機測；新增助理未完成時刪它勾的skill會卡住（不可挽回，待修）；助理讀的catalog標題仍固定英文（Hosted草稿工具缺可省略name，未做）；刪skill後「已保存草稿…」提示沒清；刪排程後，等批准的那次執行不在提醒清單（對話裡仍可批准）。
+- **第57～58版未驗證（原文）**：stage沒回合在v58跑過、幾個Agent還停在v57前image未查；存5個以上skill在dev、stage都沒實測（存檔、模板、目錄只在本機測）；選項全列、目錄保名、assembly讀回、頁面顯示「32」沒走到；舊image失敗路徑只讀原始碼；32個skill時一份模板最多約50項能力；選項清單任一skill讀取回403整份失敗；dev B回合被Teams卡擋沒驗到（細節見[紀錄](#stage-v58-1123)）。
+
+<a id="stage-v60-1127"></a>
+## 2026-11-27：stage 第 60 版（Team toolbox skill 帶入）
+
+- **第 60 版**（#1329，`2026.11.27-60`，台灣時間 11-27 09:14 合併，merge `3278992e`）：ADR-0014 第 1、2 階段，Team Skills 可以「從 Team toolbox 帶入」，Team MCP 改版時保留入口網站加的 `skills`、`policies`、`description`。內容與 dev 測試報告見 release PR 本文。
+  - **部署**（2026-11-29 補記，從 GitHub Actions log 讀回）：deploy-staging run 45921418215 成功（09:14:27～09:28:31），guard 讀到 `serving ba2960ca2651; core changed: True; Hosted-only changed: 0`；sync 與 follow 的 job 都 Succeeded。public-sync run 45922777008 成功（09:28:36～09:32:02），`gate 2: PASS`，公開樹 `d47bb50e`（與第一道指紋相同）。
+  - **沒有驗證**：stage 沒實測帶入；stage toolbox 預設版本仍要 phase 4（Neal 操作或核准）才有 skill；各 Agent 實際換版沒讀回。
+
 <a id="stage-v59-1124"></a>
 ## 2026-11-24：stage 第 59 版（只附檔也能送出）
 

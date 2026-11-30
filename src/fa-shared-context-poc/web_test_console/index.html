@@ -433,7 +433,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;margin:8px 0;backgr
 <h3>skill 審核（整個 Team）</h3>
 <p class="reason">批准後這份 skill 對整個 Team 生效；要讓某位助理用，到助理清單那位助理右側的 ⚙ → Skills 打開並套用到新對話。批准本身不會開到任何助理。停用和拒絕都保留原內容與紀錄。「刪除」讓 skill 從這個清單和每位助理的可選項消失；已選用它的助理之後讀不到它，開新對話會像停用時一樣被擋下並提示 skill 已變動。生效中的會先停用再刪除。刪除後不能放回清單，原內容與批准紀錄仍保存在系統裡。</p>
 <details id="skill-new"><summary>新增 skill（自己寫一份草稿）</summary>
-<p class="reason">建立的是未批准的草稿，會出現在下方清單；查看內容後按「批准」才生效。相同內容只會建立一次。要修改既有 skill，請在這裡寫新的一份，再用「批准並取代」換掉舊的。</p>
+<p class="reason">建立的是未批准的草稿，會出現在下方清單；查看內容後按「批准」才生效。相同內容只會建立一次。要修改生效中的 skill，在下方清單按它的「修改」，內容會帶進這裡；改好後建立草稿，再用「批准並取代」換掉舊的。</p>
 <div class="skill-import"><button id="skill-import-read">從 Team toolbox 帶入</button>
 <select id="skill-import-pick" hidden aria-label="Team toolbox 上的 skill"></select>
 <p id="skill-import-note" class="reason" role="status"></p></div>
@@ -1168,6 +1168,7 @@ function friendlyError(error){
     NATIVE_IMAGE_INVALID:"圖片沒有上傳成功，請重新附加後再送。",
     NATIVE_IMAGE_STATE_FULL:"這段對話的圖片已達上限，請開新對話再附圖。",
     INSTRUCTION_MODEL_UNAVAILABLE:"選的模型目前不能用，請換一個模型。",
+    TEAM_MODELS_UNAVAILABLE:"Team 的模型設定暫時讀不到，訊息沒有送出；請稍後再試。",
     MODEL_CAPACITY_INVALID:"這位助理的模型容量設定有問題，訊息沒有送出；請聯絡管理員。",
     SKILL_CATALOG_CAPACITY_UNKNOWN:"這位助理的模型容量設定有問題，訊息沒有送出；請聯絡管理員。",
     SKILL_CATALOG_BUDGET_TOO_SMALL:"這位助理的模型容量設定有問題，訊息沒有送出；請聯絡管理員。",
@@ -2370,7 +2371,7 @@ let skillReviews=null,skillReviewNext=null,skillReviewBusy="",skillReviewError=n
 const skillReviewViews=new Map(),skillDecisions=new Map();
 function clearSkillReviews(){
   skillReviewRevision++;skillReviews=null;skillReviewNext=null;skillReviewBusy="";skillReviewError=null;skillReplace=null;
-  skillReviewViews.clear();skillDecisions.clear();skillNewNote="";skillNewError=null;clearSkillImports();
+  skillReviewViews.clear();skillDecisions.clear();skillReplaceDefaults.clear();skillNewNote="";skillNewError=null;clearSkillImports();
 }
 function skillLive(revision,agent){
   return revision===skillReviewRevision&&agent===selectedAgent&&state.authentication==="AVAILABLE";
@@ -2571,7 +2572,9 @@ function continueReplaceTask(){
 // same content always maps to the same draft, so sending it again after a lost reply never creates a second one.
 const SKILL_FILE_TYPES={md:"text/markdown",txt:"text/plain",json:"application/json"};
 const SKILL_FILE_NAME=/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
-let skillNewFiles=[],skillNewFilesNote="",skillNewFilesRevision=0,skillNewNote="",skillNewError=null;
+let skillNewFiles=[],skillNewFilesNote="",skillNewFilesRevision=0,skillNewNote="",skillNewError=null,skillNewSource=null;
+// New draft artifact -> the effective skill it was edited from, so 「批准並取代」 preselects that skill.
+const skillReplaceDefaults=new Map();
 function visibleLine(value){return Boolean(value.trim())&&!/[\u0000-\u001f\u007f-\u009f]/.test(value)}
 function skillNewDraft(){
   const title=el("skill-new-title").value,purpose=el("skill-new-purpose").value,body=el("skill-new-body").value;
@@ -2606,12 +2609,13 @@ async function readSkillNewFiles(){
 }
 function resetSkillNew(){
   for(const id of ["skill-new-title","skill-new-purpose","skill-new-body","skill-new-files"])el(id).value="";
-  skillNewFilesRevision++;skillNewFiles=[];skillNewFilesNote="";
+  skillNewFilesRevision++;skillNewFiles=[];skillNewFilesNote="";skillNewSource=null;
 }
 function saveSkillDraft(){
   const draft=skillNewDraft();
   if(draft.problems.length||el("skill-new-save").disabled)return;
   skillNewNote="";skillNewError=null;
+  const source=skillNewSource;
   skillTask("draft",async(revision,agent)=>{
     if(!await confirmInPage(`建立 skill 草稿「${draft.value.title}」？\n只建立未批准的草稿，不會生效；你在清單裡查看並批准後，才能在各助理的設定裡選用。\n相同內容只會建立一次。`)
         ||!skillLive(revision,agent))return;
@@ -2622,7 +2626,10 @@ function saveSkillDraft(){
     const entry=result?.entry;
     if(result?.original_request_resent!==false||entry?.title!==draft.value.title||typeof entry.artifact_id!=="string"
         ||entry.native_source?.kind!=="team-owner"){skillNewError={code:"TEAM_SKILL_RESPONSE_INVALID"};return}
-    skillNewNote=entry.status==="awaiting_decision"?`已保存草稿「${entry.title}」，待審核。請在下方查看內容後決定是否批准。`:
+    const replacing=entry.status==="awaiting_decision"&&source&&source.artifact_id!==entry.artifact_id;
+    if(replacing)skillReplaceDefaults.set(entry.artifact_id,source.artifact_id);
+    skillNewNote=replacing?`已保存草稿「${entry.title}」，待審核。請在下方查看內容後按「批准並取代」；取代對象已預選「${source.title}」。`:
+      entry.status==="awaiting_decision"?`已保存草稿「${entry.title}」，待審核。請在下方查看內容後決定是否批准。`:
       `相同內容先前已建立過「${entry.title}」（目前：${SKILL_REVIEW_STATUS[entry.status]||entry.status}），沒有另建。要重新送審請修改內容。`;
     resetSkillNew();
     await loadSkillReviews(revision,agent);
@@ -2689,6 +2696,45 @@ async function pickSkillImport(){
   skillNewError=null;
   skillNewNote=`已帶入 toolbox 的「${item.name}」（skill 第 ${item.skill_version} 版）。確認內容後按「建立草稿」；批准前不會生效。`;
   renderSkillNew();
+}
+// Versions stay immutable: editing fills the draft form from the effective version, and the owner saves it as a new
+// draft that replaces the old skill.
+function editSkill(entry){
+  skillTask("read",async(revision,agent)=>{
+    const fields=["skill-new-title","skill-new-purpose","skill-new-body"];
+    const form=()=>JSON.stringify([skillNewFilesRevision,skillNewFiles,...fields.map(id=>el(id).value)]);
+    const replace=`用「${entry.title}」目前生效的內容取代表單？\n已填的名稱、用途、本文和附檔會被清掉。`;
+    if((skillNewFiles.length||fields.some(id=>el(id).value.trim()))&&(!await confirmInPage(replace)||!skillLive(revision,agent)))return;
+    const before=form();
+    const view=await readSkillView(entry.artifact_id,revision,agent);
+    if(!view)return;
+    const version=view.artifact.versions.find(item=>item.version_id===view.artifact.effective_version_id);
+    if(!version)throw {code:"M3_NO_EFFECTIVE_VERSION"};
+    let content=view.content;
+    if(version.version_id!==view.latest.version_id){
+      content=await teamSkillCall(skillPath(entry.artifact_id,"/versions/"+version.version_id),undefined,agent);
+      if(!skillLive(revision,agent))return;
+      if(content.version?.version_id!==version.version_id||typeof content.text!=="string")throw {code:"TEAM_SKILL_RESPONSE_INVALID"};
+    }
+    const files=[];
+    for(const ref of content.version.skill_resources?.entries||[]){
+      const value=await teamSkillCall(skillPath(entry.artifact_id,
+        `/versions/${version.version_id}/resources/${encodeURIComponent(ref.name)}`),undefined,agent);
+      if(!skillLive(revision,agent))return;
+      if(value?.name!==ref.name||typeof value.text!=="string"
+          ||!Object.values(SKILL_FILE_TYPES).includes(value.media_type))throw {code:"TEAM_SKILL_RESPONSE_INVALID"};
+      files.push({name:ref.name,media_type:value.media_type,text:value.text});
+    }
+    // The form stays editable while this reads, so anything typed meanwhile gets its own confirm.
+    if(form()!==before&&(!await confirmInPage(replace)||!skillLive(revision,agent)))return;
+    resetSkillNew();
+    el("skill-new-title").value=entry.title;el("skill-new-body").value=content.text;
+    el("skill-new-purpose").value=content.version.skill_purpose?.description||"";
+    skillNewFiles=files;skillNewSource={artifact_id:entry.artifact_id,title:entry.title};skillNewError=null;
+    skillNewNote=`已帶入「${entry.title}」目前生效的第 ${version.number} 版${files.length?`和 ${files.length} 個附檔`:""}。`+
+      `改好後按「建立草稿」，再在下方的新草稿按「批准並取代」；取代對象會預選「${entry.title}」。`;
+    el("skill-new").open=true;el("skill-new").scrollIntoView?.({block:"start"});
+  });
 }
 function renderSkillNew(idle=settingsReady()&&!skillReviewBusy&&!settingsBusy){
   renderSkillImport();
@@ -3279,12 +3325,15 @@ function renderSkillReviews(ready){
         for(const item of targets){
           const option=document.createElement("option");option.value=item.artifact_id;option.textContent=item.title;picker.append(option);
         }
-        picker.value=targets[0].artifact_id;picker.disabled=!idle||!reviewed;label.append(picker);
+        const preferred=skillReplaceDefaults.get(entry.artifact_id);
+        picker.value=targets.some(item=>item.artifact_id===preferred)?preferred:targets[0].artifact_id;
+        picker.disabled=!idle||!reviewed;label.append(picker);
         actions.append(label,skillButton("批准並取代",!idle||!reviewed,()=>replaceSkill(entry,picker.value||targets[0].artifact_id)));
       }
       if(!reviewed){const hint=document.createElement("small");hint.textContent="先查看內容，才能決定。";actions.append(hint)}
     }
-    if(entry.status==="effective")actions.append(skillButton("停用",!idle,()=>deactivateSkill(entry)));
+    if(entry.status==="effective")actions.append(skillButton("修改",!idle,()=>editSkill(entry)),
+      skillButton("停用",!idle,()=>deactivateSkill(entry)));
     actions.append(skillButton("刪除",!idle,()=>deleteSkill(entry)));
     row.append(title,meta,actions);
     if(pending){
@@ -4194,6 +4243,9 @@ async function downloadUserFile(task,file){
 // Hosted saves a stopped native turn as unknown with NATIVE_TURN_CANCELLED; tools may have run before the stop.
 const STOPPED_TURN_TEXT="已停止。停止前可能已經做了部分動作。";
 const stoppedTurn=task=>task?.native_receipt?.failure_code==="NATIVE_TURN_CANCELLED";
+// Hosted saves a turn whose model ended with no text as unknown with NATIVE_REPLY_EMPTY; tools may have run.
+const NO_REPLY_TEXT="模型這次沒有給出文字回覆。過程中可能已經用了工具，助理不會記得這次的結果；請先確認，再決定要不要再問一次。";
+const noReplyTurn=task=>task?.native_receipt?.failure_code==="NATIVE_REPLY_EMPTY";
 function cancellationMessage(task){
   if(pendingCancellations.has(scopeKey(task?.task_id)))return "正在送出停止請求…";
   if(nativeProfile(task?.state_profile)){
@@ -6451,6 +6503,7 @@ function processingPanel(task){
       refused?"模型拒絕了這次請求":
       // A stopped turn whose collaboration is unconfirmed says both; the note below explains the collaboration.
       phase==="unknown"&&stoppedTurn(task)?(value?.notification_error?"已停止；和另一位助理的協作還沒確認":"已停止"):
+      phase==="unknown"&&noReplyTurn(task)?"模型沒有給出回覆":
       value?.notification_error?"和另一位助理的協作還沒確認":
       ["accepted","started"].includes(phase)?(phase==="accepted"&&processingActivity(task,[])==="正在回覆"?
         "正在準備":processingActivity(task,[])):
@@ -6501,7 +6554,8 @@ function processingPanel(task){
     status==="cancelled"?"已停止":modelRefusalText(task)?"模型拒絕了這次請求":
     // Same wording as the no-steps summary above: Hosted saves a stopped native turn as unknown.
     status==="unknown"?(stoppedTurn(task)?(task.native_receipt?.notification_error?
-      "已停止；和另一位助理的協作還沒確認":"已停止"):"結果不確定"):["succeeded","completed"].includes(status)?"已完成":
+      "已停止；和另一位助理的協作還沒確認":"已停止"):noReplyTurn(task)?"模型沒有給出回覆":"結果不確定"):
+    ["succeeded","completed"].includes(status)?"已完成":
     status==="busy_refused"?"助理忙碌，這次沒有執行":"";
   panel.summary.textContent=[label,count?`用了 ${count} 個工具`:"",seconds===null?"":`${seconds} 秒`]
     .filter(Boolean).join("・");
@@ -7183,7 +7237,8 @@ function renderConversation(tasks){
       task.submission.state==="NOT_SENT"&&!task.admission?"這則訊息還沒送出。":
       state.authentication!=="AVAILABLE"?"連線後載入這則回覆。":
       (progress?.state||task.status?.data?.state)==="unknown"?
-        (modelRefusalText(task)||(stoppedTurn(task)?STOPPED_TURN_TEXT:"這次回覆的結果還不確定。")):
+        (modelRefusalText(task)||(stoppedTurn(task)?STOPPED_TURN_TEXT:noReplyTurn(task)?NO_REPLY_TEXT:
+          "這次回覆的結果還不確定。")):
       (progress?.state||task.status?.data?.state)==="busy_refused"?"助理忙碌，這次未執行；可明確送出新的請求。":
       ["failed","cancelled"].includes(progress?.state||task.status?.data?.state)?"這次沒有完成回覆。可從訊息下方查看詳細狀態。":
       progress?.stream?.durable===false&&progress.stream.text?{stream:progress.stream.text}:

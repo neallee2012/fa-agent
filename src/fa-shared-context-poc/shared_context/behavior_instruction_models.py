@@ -1,4 +1,5 @@
 """Original-project deployment facts, not a fixed model or invented token window."""
+import copy
 import json
 import os
 from pathlib import Path
@@ -49,6 +50,8 @@ class InstructionModel(WireModel):
 class InstructionModels:
     def __init__(self, catalog, facts, default):
         self.models={}
+        # Catalog (model name, version) per built-in deployment: Team model suggestions and drift (ADR-0015).
+        self.identities={}
         for entry in catalog:
             if entry.get("provisioning")!="Succeeded" or entry.get("capabilities",{}).get("chatCompletion")!="true":
                 continue
@@ -56,9 +59,19 @@ class InstructionModels:
             if name in self.models:
                 raise Problem(503,"INSTRUCTION_MODEL_CONFIGURATION","duplicate deployment in original project catalog")
             self.models[name]=InstructionModel(id=name,display_name=name,**facts.get(name,{}))
+            model=entry.get("model") or {}
+            self.identities[name]=(model.get("name"),model.get("version"))
         if not self.models or default not in self.models:
             raise Problem(503,"INSTRUCTION_MODEL_CONFIGURATION","configured default must be an existing chat deployment")
         self.default=default
+        self.disabled=frozenset()
+
+    def with_team(self, facts, disabled):
+        """ADR-0015: Team facts win; select() still finds a disabled model, public() hides it (never the default)."""
+        team=copy.copy(self)
+        team.models={**self.models,**facts}
+        team.disabled=frozenset(disabled)-{self.default}
+        return team
 
     def select(self, name):
         selected=self.models.get(self.default if name is None else name)
@@ -70,7 +83,8 @@ class InstructionModels:
         return self.select(name).capacity_snapshot()
 
     def public(self):
-        return {"default_model":self.default,"models":[self.models[k].public() for k in sorted(self.models)]}
+        return {"default_model":self.default,
+                "models":[self.models[k].public() for k in sorted(self.models) if k not in self.disabled]}
 
     @classmethod
     def from_environment(cls):

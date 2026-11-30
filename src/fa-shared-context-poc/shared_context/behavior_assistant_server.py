@@ -15,6 +15,7 @@ enabled here. Runtime memory still uses the shared reviewed source authority.
 No SDK/runtime witness, policy renewal or migrated-pool transition is produced.
 """
 
+import asyncio
 import logging
 from dataclasses import replace
 import httpx
@@ -74,7 +75,8 @@ class _CurrentAssistantProvider(AssistantProvider):
                 trust_env=False,follow_redirects=False,timeout=httpx.Timeout(60,connect=5))
         # Instruction egress relies on the model route's consume CAS gate; there is no second pre-send read.
         if text_reply and "reasoning_effort" in body:
-            facts = self.composition.runtime.work_policy.models.select(model)
+            # The Team's model rows are a Table read (ADR-0015); keep it off the event loop.
+            facts = await asyncio.to_thread(lambda: self.composition.runtime.work_policy.models.select(model))
             if facts.supports_reasoning_effort is False:
                 body = {name: value for name, value in body.items() if name != "reasoning_effort"}
                 logging.getLogger(__name__).info("INSTRUCTION_REASONING_OPTION_OMITTED model_support=false")
@@ -127,6 +129,8 @@ class AssistantServer:
             context, BlobArtifactStore(container, config.identity.tenant_id),
             ApprovalSettings(config.identity.human_oid, config.identity.admin_client_id, config.identity.team_id),
         )
+        from .team_models import TeamModels
+        self.runtime.team_models = TeamModels(self.artifacts)
         self.actors = tuple(auth.actors.values())
         self.authority = None
         self.provider = _CurrentAssistantProvider(composition, credential, transport=transport)

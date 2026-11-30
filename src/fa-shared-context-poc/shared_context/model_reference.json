@@ -1,0 +1,40 @@
+[
+  {
+    "model_name": "Kimi-K2.6",
+    "model_version": "2026-04-20",
+    "sku": "GlobalStandard",
+    "facts": {
+      "context_window_tokens": 262144,
+      "max_output_tokens": 32768,
+      "input_microusd_per_million": 950000,
+      "output_microusd_per_million": 4000000,
+      "supports_reasoning_effort": false,
+      "supports_image_input": true
+    },
+    "note": "Catalog output limit is 262,144, the whole window; FA reserves output from the window, so 32,768 is suggested. Responses text turns measured 2026-11-28; tool turns failed on input item IDs 2026-11-29, fix and re-check in ADR-0016 (agentsV2); reasoning effort is off because whether reasoning.effort has any effect is unverified.",
+    "sources": [
+      "https://ai.azure.com/catalog/models/Kimi-K2.6",
+      "https://prices.azure.com/api/retail/prices?$filter=productName eq 'Azure Kimi' and meterName eq 'K2.6 Thinking Inp glbl Tokens'",
+      "https://prices.azure.com/api/retail/prices?$filter=productName eq 'Azure Kimi' and meterName eq 'K2.6 Thinking Outp glbl Tokens'"
+    ]
+  },
+  {
+    "model_name": "Kimi-K2.6",
+    "model_version": "2026-04-20",
+    "sku": "DataZoneStandard",
+    "facts": {
+      "context_window_tokens": 262144,
+      "max_output_tokens": 32768,
+      "input_microusd_per_million": 1045000,
+      "output_microusd_per_million": 5000000,
+      "supports_reasoning_effort": false,
+      "supports_image_input": true
+    },
+    "note": "Same limits as GlobalStandard; Data Zone prices.",
+    "sources": [
+      "https://ai.azure.com/catalog/models/Kimi-K2.6",
+      "https://prices.azure.com/api/retail/prices?$filter=productName eq 'Azure Kimi' and meterName eq 'K2.6 Thinking Inp DZ Tokens'",
+      "https://prices.azure.com/api/retail/prices?$filter=productName eq 'Azure Kimi' and meterName eq 'K2.6 Thinking Outp DZ Tokens'"
+    ]
+  }
+]

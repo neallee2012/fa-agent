@@ -152,6 +152,19 @@ class TeamMcpFoundryClient:
             return tuple(_connection(item) for item in project.connections.list())
         return self._call(op)
 
+    def list_deployments(self) -> tuple[dict, ...]:
+        """The project's model deployments (ADR-0015); the data plane has no prices, limits or provisioning state."""
+        def op(project):
+            return tuple({
+                "name": str(_field(item, "name", default="")),
+                "model_name": _field(item, "model_name", "modelName"),
+                "model_version": _field(item, "model_version", "modelVersion"),
+                "model_publisher": _field(item, "model_publisher", "modelPublisher"),
+                "chat_completion": (_field(item, "capabilities") or {}).get("chat_completion") == "true",
+                "sku": _field(_field(item, "sku"), "name"),
+            } for item in project.deployments.list())
+        return self._call(op)
+
     def read_toolbox(self, name: str) -> tuple[str | None, list[dict]]:
         """The default version and its tools; (None, []) when the Team has no toolbox yet."""
         return self.read_default_version(name)[:2]

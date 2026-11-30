@@ -147,6 +147,7 @@ tests/shared_context/test_native_reasoning_facts.py::test_pinned_runtime_native_
 tests/shared_context/test_native_resident_ask_user_runtime.py::test_a_turn_that_asked_the_owner_keeps_the_pinned_runtime_for_the_next_turn  # needs M2_TEST_RUNTIME (pinned Windows runtime 1.0.112)
 tests/shared_context/test_native_response_sdk.py::test_a_model_refusal_before_any_output_is_a_definite_failure_and_the_conversation_takes_another_model  # needs M2_TEST_RUNTIME (pinned Windows runtime 1.0.112)
 tests/shared_context/test_native_response_sdk.py::test_a_refusal_after_the_model_already_called_a_tool_stays_unknown  # needs M2_TEST_RUNTIME (pinned Windows runtime 1.0.112)
+tests/shared_context/test_native_response_sdk.py::test_a_turn_whose_model_ends_with_no_text_is_not_saved_as_a_completed_empty_reply  # needs M2_TEST_RUNTIME (pinned Windows runtime 1.0.112)
 tests/shared_context/test_native_response_sdk.py::test_an_attached_image_reaches_the_model_on_the_responses_lane[completions]  # needs M2_TEST_RUNTIME (pinned Windows runtime 1.0.112)
 tests/shared_context/test_native_response_sdk.py::test_an_attached_image_reaches_the_model_on_the_responses_lane[responses]  # needs M2_TEST_RUNTIME (pinned Windows runtime 1.0.112)
 tests/shared_context/test_native_response_sdk.py::test_gd_every_attached_text_file_reaches_the_model[completions]  # needs M2_TEST_RUNTIME (pinned Windows runtime 1.0.112)

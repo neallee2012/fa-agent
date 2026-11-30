@@ -772,6 +772,8 @@ def _install_team_routes(app, composition):
     install_memory_relay_routes(app, composition)
     from .team_skills_api import install_team_skills_routes
     install_team_skills_routes(app, composition)
+    from .team_models_api import install_team_models_routes
+    install_team_models_routes(app, composition)
     from .team_mcp_api import install_team_mcp_routes
     install_team_mcp_routes(app, composition)
     from .team_connector_api import install_team_connector_routes

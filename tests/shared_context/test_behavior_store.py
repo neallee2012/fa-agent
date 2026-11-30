@@ -11,7 +11,7 @@ import threading
 from email import policy
 from email.parser import BytesParser
 from types import SimpleNamespace
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 from unittest.mock import Mock
 
 import pytest
@@ -778,6 +778,10 @@ def batch_conflict_response(request, status):
     })
 
 
+# A Team row range (TableRepository.list_prefix over an m3 partition, e.g. ADR-0015 model rows).
+M3_RANGE = re.compile(r"PartitionKey eq '(m3-[^']*)' and RowKey (ge|gt) '([^']*)' and RowKey lt '([^']*)'")
+
+
 class WireTransport(HttpTransport):
     """Real Table SDK, local HTTP transport only; never opens a socket."""
 
@@ -799,9 +803,23 @@ class WireTransport(HttpTransport):
     def __exit__(self, *args):
         self.close()
 
+    def _team_range(self, request, partition, operator, start, end):
+        top = int(parse_qs(urlsplit(request.url).query).get("$top", ["1000"])[0])
+        keys = sorted(key for table, part, key in self.backing.rows if table == "Behavior" and part == partition
+                      and (key > start if operator == "gt" else key >= start) and key < end)
+        items = [{**(entity := self.backing.rows[("Behavior", partition, key)]),
+                  "Payload": base64.b64encode(entity["Payload"]).decode(),
+                  "Payload@odata.type": "Edm.Binary", "odata.etag": entity.metadata["etag"]} for key in keys[:top]]
+        more = {"x-ms-continuation-NextPartitionKey": partition,
+                "x-ms-continuation-NextRowKey": keys[top]} if len(keys) > top else {}
+        return json_response(request, 200, {"value": items}, more)
+
     def send(self, request, **kwargs):
         self.requests.append(request)
         if request.method == "GET":
+            team_range = M3_RANGE.fullmatch(parse_qs(urlsplit(request.url).query).get("$filter", [""])[0])
+            if team_range:
+                return self._team_range(request, *team_range.groups())
             match = re.search(r"PartitionKey='([^']+)',RowKey='([^']+)'", unquote(request.url))
             assert match
             try:

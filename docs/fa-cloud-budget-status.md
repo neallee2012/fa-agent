@@ -1,5 +1,11 @@
 # FA 雲端授權與 USD150 成本 preflight
 
+<a id="dev-stop-loss-1600-1129"></a>
+## 2026-11-29 dev 停損 USD1500 → USD1600（Neal 決定）
+
+- **結論**：Neal 11-29 為了 Kimi 工具回合與 fa-deep-research 的 dev 驗證，把停損調到 **USD1600**；量法不變，仍看 dev 所在**整個訂用帳戶**的本月累計（含其他專案）。其他規則同 1500 那次。
+- **讀數**：11-29 用 Cost Management 依 ResourceGroupName 分組加總，讀到 USD1528.26（約晚一天）。依日期分組加總會重複計算，不要用。
+
 <a id="dev-stop-loss-1500-1126"></a>
 ## 2026-11-26 dev 停損 USD1200 → USD1500（Neal 決定）
 

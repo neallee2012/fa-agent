@@ -441,3 +441,49 @@ def test_a_refusal_after_the_model_already_called_a_tool_stays_unknown(local_env
     assert unknown.failure_code != "NATIVE_MODEL_REFUSED", unknown.failure_code
     assert len(sent) == 2 and any(item.get("type") == "function_call_output" for item in sent[1]["input"])
     assert any(event.kind == "tool_started" for event in progress.progress.events)
+
+
+def _without_message(raw):
+    """The same stream with only the reasoning item: Kimi on dev 2026-11-29 ended a tool turn with no text."""
+    kept = []
+    for block in raw.decode().split("\n\n"):
+        if not block:
+            continue
+        event = json.loads(block.split("data: ", 1)[1])
+        if event.get("output_index") == 1:
+            continue
+        if event["type"] == "response.completed":
+            event["response"]["output"] = event["response"]["output"][:1]
+        kept.append(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n")
+    return "".join(kept).encode()
+
+
+def test_a_turn_whose_model_ends_with_no_text_is_not_saved_as_a_completed_empty_reply(
+        local_env, monkeypatch, runtime_path):
+    from test_instruction_responses_native import response_bytes
+
+    root = _offline_responses(monkeypatch, "no-text")
+    sent = []
+
+    def provider(request):
+        sent.append(json.loads(request.content))
+        assert len(sent) <= 2
+        content = (response_bytes(1, tool="read_tool_output", arguments={"path": "missing.txt"}) if len(sent) == 1
+                   else _without_message(response_bytes(2)))
+        return httpx.Response(200, request=request, headers={"content-type": "text/event-stream"}, content=content)
+
+    executor = NativeSdkExecutor(root=root / "native", runtime_path=runtime_path, api_url="https://api.offline.invalid",
+                                 model_url=MODEL_ROOT, token_provider=lambda: "OFFLINE-model-token",
+                                 model_transport=httpx.MockTransport(provider))
+    runtime = NativeTurnRuntime(IDENTITY, executor, preflight=executor.preflight)
+    executor.reader = runtime
+    journal = root / "journal"
+    journal.mkdir()
+    with TestClient(build_responses_host(runtime, journal, {})) as client:
+        harness = ResponsesHarness(runtime, SimpleNamespace(controls={}), client, {})
+        assert harness.invoke(_model_request("rid-1", None, "Read a file, then answer.", "OFFLINE-model")).status_code == 202
+        harness.respond(harness.call(runtime.read, "rid-1"), stream=True)
+        unknown = harness.wait("rid-1", "unknown")
+    # A tool ran, so the turn may have acted: unknown with its own code, never resendable, never "completed".
+    assert unknown.failure_code == "NATIVE_REPLY_EMPTY", unknown.failure_code
+    assert len(sent) == 2

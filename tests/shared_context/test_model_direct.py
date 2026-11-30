@@ -90,6 +90,21 @@ def test_one_send_to_the_project_endpoint_and_its_usage(caplog):
     assert TOKEN not in caplog.text
 
 
+def test_an_input_item_id_foundry_would_refuse_is_dropped_and_the_rest_is_sent_as_is():
+    call = "call_functions.run_command:0_agents"
+    items = [{"role": "user", "content": "run it"},
+             {"type": "reasoning", "id": "rs_01ab", "encrypted_content": "e"},
+             {"type": "function_call", "id": call, "call_id": call, "name": "run_command", "arguments": "{}"},
+             {"type": "function_call", "id": "fc_01-ab", "call_id": "call_x", "name": "run_command", "arguments": "{}"},
+             {"type": "function_call_output", "call_id": call, "output": "Linux"}]
+    sent = []
+    sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL, transport=provider(sent))
+    asyncio.run(send(sender, body(input=items)))
+    expected = [dict(item) for item in items]
+    del expected[2]["id"]
+    assert json.loads(sent[0].content)["input"] == expected
+
+
 def test_unknown_outcomes_are_counted_but_never_measured():
     sent = []
     sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL, transport=provider(sent, status=500))
@@ -389,3 +404,149 @@ def test_a_provider_refusal_reaches_the_public_steps_as_fixed_identifiers_only()
     assert provider_refusal(model_failure(RuntimeError("x"), phase="transport")) is None
     assert public_event({"type": "session.error", "timestamp": at, "data": {}}, 2, {},
                         model_failure=server).summary == "SDK reported an unresolved error"
+
+
+# ADR-0016: Foundry may refuse inside an HTTP 200 Responses stream instead of answering HTTP 429.
+LIFECYCLE = ({"type": "response.created", "response": {"status": "in_progress", "usage": None}},
+             {"type": "response.in_progress", "response": {"status": "in_progress", "usage": None}})
+
+
+def in_stream_failure(kind="too_many_requests", code="no_capacity", headers=None):
+    error = {"type": kind, "code": code, "message": TOKEN, "param": None,
+             "headers": {"retry-after": "1", "retry-after-ms": "1500"} if headers is None else headers}
+    return sse(*LIFECYCLE, {"type": "error", "error": error},
+               {"type": "response.failed", "response": {"status": "failed", "error": error, "usage": None}})
+
+
+def streams(contents, sent, *, chunk=7):
+    """A provider answering each request with HTTP 200 and the next stream, split into small chunks."""
+    remaining = list(contents)
+
+    def handle(request):
+        sent.append(request)
+        content = remaining.pop(0)
+
+        async def chunks():
+            for start in range(0, len(content), chunk):
+                yield content[start:start + chunk]
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=chunks())
+    return httpx.MockTransport(handle)
+
+
+def test_an_in_stream_throttle_before_output_is_resent_then_refused_like_a_429(waits, caplog):
+    from shared_context.native_sdk import native_failure_code
+    sent = []
+    sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL, transport=streams([in_stream_failure()] * 3, sent))
+    with caplog.at_level(logging.WARNING), pytest.raises(Problem) as failed:
+        asyncio.run(send(sender, body()))
+    error = failed.value.body["error"]
+    assert (failed.value.status, error["provider_status"], error["provider_error_code"]) == (503, 429, "no_capacity")
+    assert waits == [1.5, 1.5] and len(sent) == 3 and sent[0].content == sent[2].content
+    assert sender.refused_before_output is True and sender.delivered == 0 and sender.measured == []
+    assert sender.usage().usage[0].requests == 3
+    assert native_failure_code(RuntimeError("Model transport halted"), sender) == "NATIVE_MODEL_REFUSED"
+    assert caplog.text.count("FA_MODEL_DIRECT_RETRY status=200 in_stream=true") == 2
+    assert "error_type=too_many_requests" in caplog.text and "in_stream=true" in caplog.text
+    assert TOKEN not in caplog.text
+
+
+def test_in_stream_retry_headers_that_are_not_text_fall_back_to_backoff(waits):
+    sent = []
+    sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL, transport=streams(
+        [in_stream_failure(headers={"retry-after-ms": [1], "retry-after": {"s": 1}}), sse(*LIFECYCLE) + completed()],
+        sent))
+    assert b"response.completed" in asyncio.run(send(sender, body()))
+    assert len(waits) == 1 and 0 < waits[0] <= direct.MAX_THROTTLE_WAIT_SECONDS and len(sent) == 2
+
+
+def test_an_in_stream_throttle_then_a_completed_stream_counts_only_the_second_usage(waits):
+    sent = []
+    sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL,
+                                    transport=streams([in_stream_failure(), sse(*LIFECYCLE) + completed()], sent))
+    assert b"response.completed" in asyncio.run(send(sender, body()))
+    assert waits == [1.5] and sender.delivered == 1 and sender.refused_before_output is False
+    usage = sender.usage().usage[0]
+    assert (usage.requests, usage.measured_requests, usage.input_tokens, usage.output_tokens) == (2, 1, 120, 30)
+
+
+def test_a_normal_stream_reaches_the_runtime_byte_for_byte_after_its_start_was_read():
+    raw = sse(*LIFECYCLE) + completed()
+    for chunk in (1, 7, len(raw)):
+        sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL, transport=streams([raw], [], chunk=chunk))
+        assert asyncio.run(send(sender, body())) == raw
+        assert sender.usage().usage[0].measured_requests == 1
+
+
+def test_direct_completions_never_reads_the_stream_start(waits):
+    sent, raw = [], in_stream_failure()
+    url = URL.removesuffix("responses") + "chat/completions"
+    sender = direct.DirectCompletions(url, lambda: TOKEN, MODEL, transport=streams([raw], sent))
+    assert asyncio.run(send(sender, {"model": MODEL, "stream": True, "messages": []})) == raw
+    assert waits == [] and len(sent) == 1 and sender.delivered == 1 and sender.refused_before_output is False
+
+
+def test_another_in_stream_failure_before_output_stays_unknown_and_logs_fixed_identifiers(waits, caplog):
+    from shared_context.native_sdk import native_failure_code
+    raw = in_stream_failure("server_error", "server_error")
+    sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL, transport=streams([raw], []))
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(send(sender, body())) == raw
+    assert waits == [] and sender.refused_before_output is False
+    assert native_failure_code(RuntimeError("Model transport halted"), sender) == "NATIVE_TURN_UNKNOWN"
+    assert "FA_MODEL_DIRECT_HTTP_FAILURE status=200" in caplog.text and "in_stream=true" in caplog.text
+    assert "error_code=server_error error_type=server_error" in caplog.text and TOKEN not in caplog.text
+
+
+def test_a_throttle_after_output_started_is_handed_on_unchanged_and_never_resent(waits):
+    raw = sse(*LIFECYCLE, {"type": "response.output_item.added", "item": {"type": "reasoning"}}) + \
+        in_stream_failure().split(b"\n\n", 2)[2]
+    sent = []
+    sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL, transport=streams([raw], sent))
+    assert asyncio.run(send(sender, body())) == raw
+    assert waits == [] and len(sent) == 1 and sender.refused_before_output is False and sender.measured == []
+
+
+def test_a_stream_start_past_the_peek_bound_is_handed_on_unchanged(waits, monkeypatch):
+    monkeypatch.setattr(direct, "MAX_PEEK_BYTES", 64)
+    raw = sse(*LIFECYCLE * 4) + in_stream_failure().split(b"\n\n", 2)[2]
+    sent = []
+    sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL, transport=streams([raw], sent))
+    assert asyncio.run(send(sender, body())) == raw
+    assert waits == [] and len(sent) == 1 and sender.delivered == 1
+
+
+def test_a_read_error_while_reading_the_stream_start_closes_the_response(waits):
+    closed = []
+
+    class Broken(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield sse(LIFECYCLE[0])
+            raise httpx.ReadError("connection reset")
+
+        async def aclose(self):
+            closed.append(True)
+
+    sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL, transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=Broken())))
+    with pytest.raises((httpx.ReadError, Problem)):
+        asyncio.run(send(sender, body()))
+    assert closed and sender.delivered == 0 and sender.refused_before_output is False and waits == []
+
+
+def test_a_failed_response_without_an_error_event_is_also_read_as_a_throttle(waits):
+    error = {"type": "too_many_requests", "code": "no_capacity", "headers": {"retry-after-ms": "1500"}}
+    failed = sse(*LIFECYCLE, {"type": "response.failed", "response": {"status": "failed", "error": error}})
+    sent = []
+    sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL,
+                                    transport=streams([failed, sse(*LIFECYCLE) + completed()], sent))
+    assert b"response.completed" in asyncio.run(send(sender, body()))
+    assert waits == [1.5] and len(sent) == 2
+
+
+def test_an_in_stream_retry_after_over_the_bound_is_refused_without_waiting(waits):
+    sent = []
+    over = in_stream_failure(headers={"retry-after": str(int(direct.MAX_THROTTLE_WAIT_SECONDS) + 1)})
+    sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL, transport=streams([over], sent))
+    with pytest.raises(Problem):
+        asyncio.run(send(sender, body()))
+    assert waits == [] and len(sent) == 1 and sender.refused_before_output is True

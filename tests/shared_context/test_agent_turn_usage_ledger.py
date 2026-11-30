@@ -204,3 +204,41 @@ def test_lost_cas_races_on_the_shared_cost_row_pause_with_jitter_before_retrying
     conflicts = [r.getMessage() for r in caplog.records if "AGENT_USAGE_LEDGER_CONFLICT" in r.getMessage()]
     assert len(conflicts) == 2 and all(m.endswith(" rid=" + timing_id("native-race")) for m in conflicts)
     assert "native-race" not in caplog.text
+
+
+def test_a_team_enabled_model_is_priced_from_its_row_and_an_unreadable_row_store_writes_nothing(
+        synthetic_standing_v1):
+    """ADR-0015: the real startup wires the Team rows into the control; usage uses them, a read failure writes nothing."""
+    from datetime import datetime, timezone
+    from test_team_models import FACTS, FOUNDRY, NEW, decision
+    from conftest import InMemoryRepository
+    c = synthetic_standing_v1
+    team = c.control.runtime.team_models
+    assert team.rows() == {}
+    # The startup's fake Table transport only takes batch writes; the row itself is written in memory.
+    team.repository = InMemoryRepository()
+    team.decide(team.approval.approver_oid, NEW, None, decision("enable-new", facts=FACTS),
+                builtin=c.control.builtin_models, list_deployments=lambda: tuple(FOUNDRY),
+                now=datetime(2026, 11, 27, tzinfo=timezone.utc))
+    before = ledger(c)
+    usage = report(group(model=NEW))
+
+    def down(*_args, **_kwargs):
+        raise Problem(503, "UPSTREAM_TABLE", "Synthetic Table outage")
+    original, team.repository.list_prefix = team.repository.list_prefix, down
+    with pytest.raises(Problem) as unreadable:
+        record_agent_turn_usage(c.control, rid="team-model", usage=usage)
+    assert unreadable.value.body["error"]["code"] == "TEAM_MODELS_UNAVAILABLE" and ledger(c) == before
+    team.repository.list_prefix = original
+    result = record_agent_turn_usage(c.control, rid="team-model", usage=usage).payload["result"]
+    assert result["metered_microusd"] == price(1000, 200, FACTS["input_microusd_per_million"],
+                                               FACTS["output_microusd_per_million"])
+    assert NEW in {item["id"] for item in c.control.models.public()["models"]}
+    row = team.rows()[NEW][0]
+    team.decide(team.approval.approver_oid, NEW, row.etag, decision("disable-new", "disable"),
+                builtin=c.control.builtin_models, list_deployments=lambda: (),
+                now=datetime(2026, 11, 27, tzinfo=timezone.utc))
+    assert NEW not in {item["id"] for item in c.control.models.public()["models"]}
+    later = record_agent_turn_usage(c.control, rid="team-model-after-disable", usage=usage).payload["result"]
+    assert later["metered_microusd"] == result["metered_microusd"]
+    read_startup(c)

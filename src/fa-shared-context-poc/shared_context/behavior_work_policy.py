@@ -605,11 +605,18 @@ class WorkPolicyControl:
         self._models=None
 
     @property
-    def models(self):
+    def builtin_models(self):
         if self._models is None:
             from .behavior_instruction_models import InstructionModels
             self._models=InstructionModels.from_environment()
         return self._models
+
+    @property
+    def models(self):
+        # ADR-0015: the Team's rows are read on every access, so other Agents see a change without a restart.
+        team=getattr(self.runtime,"team_models",None)
+        builtin=self.builtin_models
+        return builtin if team is None else team.resolve(builtin,self.policy.template.team_id)
 
     def _runtime_scope(self):
         if self.policy.agent_scope is None:

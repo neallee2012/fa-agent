@@ -78,6 +78,7 @@ _SAFE_WORK_ERRORS={
     "NATIVE_RESPONSE_UNCONFIRMED":"The Responses handoff is not confirmed. Reconcile the same original request.",
     "INSTRUCTION_MODEL_CONFIGURATION":"The original project deployment configuration is unavailable.",
     "INSTRUCTION_MODEL_UNAVAILABLE":"Choose an existing chat deployment from this original project.",
+    "TEAM_MODELS_UNAVAILABLE":"The Team's model settings could not be read; nothing was sent. Try again.",
     "INSTRUCTION_DEFAULT_PROMPT_CONFIGURATION":"The server's new-conversation prompt default is unsupported. No work was accepted.",
     "AGENT_ROLE_PROMPT_MISSING":"This agent's role profile has no saved role prompt yet. No work was accepted.",
     "AGENT_ROLE_PROMPT_INVALID":"The saved role prompt could not be verified. No work was accepted.",

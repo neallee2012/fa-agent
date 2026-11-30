@@ -93,9 +93,10 @@ def record_turn_usage(control,*,job_id,rid,usage):
         raise Problem(422,"INSTRUCTION_USAGE_INVALID","a typed turn usage report is required")
     _registered_instruction(control,job_id)
     prices=[]
+    models=control.models if usage.usage else None
     for group in usage.usage:
         try:
-            model=control.models.select(group.model)
+            model=models.select(group.model)
             rates=(model.input_microusd_per_million,model.output_microusd_per_million)
         except Problem as error:
             # Only a deployment absent from the catalog is unpriced; an unreadable catalog raises so the
@@ -208,9 +209,10 @@ def record_agent_turn_usage(control,*,rid,usage,source="model"):
         raise Problem(422,"AGENT_USAGE_INVALID","a typed turn usage report or an explicit unknown is required")
     agent_oid=control.policy.template.agent_oid
     prices=[]
+    models=control.models if usage is not None and usage.usage else None
     for group in () if usage is None else usage.usage:
         try:
-            model=control.models.select(group.model)
+            model=models.select(group.model)
             rates=(model.input_microusd_per_million,model.output_microusd_per_million)
         except Problem as error:
             # As for job turns: only a deployment absent from the catalog is unpriced; an unreadable

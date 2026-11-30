@@ -1,5 +1,35 @@
 # Shared Context POC
 
+<a id="team-models"></a>
+## Team 模型設定（ADR-0015 第 1 階段，2026-11-27；dev 已列出部署，stage 未驗）
+
+依 [ADR-0015](../../docs/adr/0015-team-model-settings.md)，Team 主人不經 release 就能啟用或停用 Foundry project 上的模型部署。
+工作台的「模型」tab（第 2 階段）還沒做；目前只有 API。
+
+- **路由**：`GET /team-models/v1/deployments` 即時列出 project 的 chat 部署（`chat_completion == "true"`），合併這個 Team 的列與 image 內建清單，每筆附狀態、事實、批准、建議值與 ETag；不收 query 與 body。`POST /team-models/v1/deployments/{name}/decisions` 帶 `decision_id`、`action`（`enable`／`disable`），只有第一次啟用不在內建清單的部署要帶 `facts`；body 上限 4096 bytes。
+- **只有 Team 主人**：principal 必須是 human，oid 與 Team 都等於設定的主人，GET 要 `read`、POST 要 `approve`，否則 `403 TEAM_MODELS_OWNER_ONLY`。
+- **第一次與之後的寫入**：還沒有列時不帶 If-Match；已有列時沒帶回 `428 ETAG_REQUIRED`，不符回 `412 ETAG_CONFLICT`。同一個 `decision_id` 重送拿回目前的列，內容不同回 `409 TEAM_MODEL_DECISION_CONFLICT`；兩個不同 `decision_id` 同時第一次寫入，後到的拿到 `409 ALREADY_EXISTS`。
+- **事實一經生效不可改**：帶事實啟用時 `model_name`／`model_version` 取自伺服器列出的部署，不採用 request body；要新事實就建另一個部署名稱。
+- **錯誤碼**：
+  - `503 TEAM_MODELS_UNAVAILABLE`：Table 讀不到、任一 `model:` 列驗證失敗或不符它的 key。**不當成零列**，不退回內建清單；選單、capture、報價與入帳都回這個碼，因為退回會把 Team 啟用的模型記成永久未計價。它在 `_SAFE_WORK_ERRORS`、`NATIVE_TURN_ERRORS` 與工作台兩張訊息表裡。
+  - `503 TEAM_MODELS_LIST_FAILED`：列 Foundry 部署失敗。GET 仍回 Team 的列與 ETag（`foundry_error` 帶這個碼、`in_foundry` 為 null），所以停用照樣能做；只有帶事實的啟用會失敗。
+  - `503 TEAM_MODELS_NOT_CONFIGURED`：這個 API 沒有 `runtime.team_models` 或 `work_policy`。
+  - `422 TEAM_MODELS_INVALID_REQUEST`：部署名稱不合格、GET 帶 query 或 body、多個 If-Match。
+  - `422 TEAM_MODEL_DECISION_INVALID`：停用帶事實、停用或啟用一個 Team 沒事實也不在內建清單的部署、對已有事實（含內建）的部署再帶事實。
+  - `422 TEAM_MODEL_FACTS_INVALID`：上限互相矛盾或沒有輸入預算（用 skill 目錄的同一個算法，現在擋，不留到回合變成 503／413）。
+  - `422 TEAM_MODEL_DEFAULT_REQUIRED`：停用預設模型。
+  - `422 TEAM_MODEL_NOT_DEPLOYED`：帶事實啟用時，名稱不是 project 裡的 chat 部署。
+  - body 本身不合格（多出欄位、價格 0 之類的型別檢查、超過 4096 bytes）在進到上面這些檢查前就被擋，回共用的 `BEHAVIOR_INVALID_REQUEST`／`BEHAVIOR_BODY_LIMIT`。
+- **接線**：`AssistantServer` 建構時設 `runtime.team_models = TeamModels(self.artifacts)`（主 Agent 與每個 peer 各一份，列與 Team Skills 同一個 partition）。`WorkPolicyControl.models` 每次存取都重讀 Team 的列（不快取），同 Team 的其他 Agent 不用重啟就看到變更；沒有列時結果就是內建清單。`InstructionModels.with_team` 讓 Team 的事實優先，停用的模型 `select()` 仍取得到（舊用量照樣計價），`public()` 不列；預設模型一律列出。
+- **`model_reference.json`**：內建清單沒有的模型，表單建議值依（模型、版本、SKU）從 `shared_context/model_reference.json` 帶入，回應附 `suggested_note` 與 `suggested_sources`。要加或改一筆就直接改這個 JSON，附官方目錄與 Retail Prices 的來源，FA 採的值和官方不同時寫在 `note`。它只是建議值，不會改已生效的事實。`FA_DEPLOYED_CORE`（`code_sha256`）只算 `shared_context/*.py`，所以只改這個 JSON 時 core 不變，不要拿 core 判斷它有沒有進 image；它隨 `COPY shared_context` 進 image，要等 release 才生效。API 安裝路由時 `reference_facts()` 會驗證整份檔案，重複的 key 或過不了 `TEAM_MODEL_FACTS_INVALID` 檢查的事實會讓 API 起不來；`tests/shared_context/test_team_models.py` 會驗這份檔案。
+
+### Verified against（Team 模型設定）
+
+- 程式基準：`origin/main` `85623308`。
+- 已讀程式：`shared_context/team_models.py`（`TeamModels.rows`、`resolve`、`decide`、`_get`、`_replay`、`_deployed`、`check_facts`、`reference_facts`）、`team_models_api.py`（`_owner`、`_lister`、`deployments_view`、`_no_query_or_body`、`install_team_models_routes`）、`behavior_instruction_models.py`（`with_team`、`select`、`public`）、`behavior_assistant_server.py`（`AssistantServer.__init__`）、`behavior_work_policy.py`（`builtin_models`、`models`）、`behavior_peer_runtime.py`（peer 的 `AssistantServer`）、`behavior_server.py`（`_install_team_routes`）、`m3_artifacts.py`（`_match`）、`storage.py`（`ALREADY_EXISTS`）、`behavior_code_identity.py`、`Dockerfile.behavior-api`。
+- 實際驗證：2026-11-29 本機跑 `tests/shared_context/test_team_models.py`，34 passed（離線替身，不是 Foundry 或 Table）。
+- dev（2026-11-29）：Team 主人呼叫 dev 的 `GET /team-models/v1/deployments` 回 200，`foundry_error` 為 null，列出 7 個部署（4 個內建、3 個 Foundry 上另加的），所以 dev API 的 managed identity 列得到部署。stage 還沒呼叫過；那邊若回 `TEAM_MODELS_LIST_FAILED`，改角色要 Neal 同意。
+
 <a id="runtime-wire-diff"></a>
 ## 升 runtime 前：比對兩個 runtime 實際送給模型的 body（離線，2026-11-04）
 
@@ -14956,6 +14986,9 @@ API 讀到結束回條後，**先**呼叫 `record_turn_usage(control, job_id=…
   - 重送的是同一個 HTTP 請求、同一份 body，發生在 `_ModelGateway` 的重送指紋檢查之後，不是重送回合，也不會產生第二個結果。
   - 每次 log 一行 `FA_MODEL_DIRECT_RETRY status=429 attempt=N wait_ms=… source=retry-after-ms|retry-after|backoff`。等待可以被取消。
   - 每一次嘗試都照既有規則算一次請求：沒拿到 usage 的嘗試不算已量測，所以重試後成功的回合，用量狀態會是 partial，不會填 0。
+  - **串流裡的限流（ADR-0016）**：Foundry 也可能回 HTTP 200，再在串流裡送 `error`／`response.failed`（`too_many_requests`，例如容量太小時的 `no_capacity`），`usage: null`。Responses 直連在 200 時先讀到 `response.created`／`in_progress` 之後的第一個事件：是 `too_many_requests` 就關掉串流，依 `error.headers` 的 `retry-after-ms`／`retry-after` 照上面的規則重試，log `FA_MODEL_DIRECT_RETRY status=200 in_stream=true …`；用完後和 429 一樣丟 503，帶 `provider_status=429`、`provider_error_code`，回合記成 `NATIVE_MODEL_REFUSED`。其他事件把讀過的位元組原樣接回去交給 runtime；輸出前的其他失敗維持 unknown，只多記一行 `FA_MODEL_DIRECT_HTTP_FAILURE status=200 … in_stream=true`。Chat Completions 直連不做這一步。代價是 runtime 要等到第一個非生命週期事件才拿到回應，`model_first_byte` 也從那時算。
+  - **input item id（ADR-0016 建議 5）**：Responses 直連送出前，拿掉含字母、數字、`_`、`-` 以外字元的 input item `id`，其他欄位原樣送。Kimi 的 `call_id`（例如 `call_functions.run_command:0_agents`）會被 runtime 放進工具回合第二次請求的 `id`（推論，沒看到 runtime 實際送出的 body），Foundry 會回 `400 invalid_value input[N].id`。`store` 是 `false`，拿掉 `id` 不影響內容。
+  - **模型最後沒有文字（ADR-0016 建議 6）**：`_save_result` 組好回覆後，若文字是空的（交接文字也沒有），不存成 `completed`，改記 `unknown／NATIVE_REPLY_EMPTY`，也不保存這回合的 SDK 狀態。dev 上 Kimi 工具回合曾以「只有推理、沒有訊息」結束而存成空回覆（推論；本機重播同樣的串流會得到空的 `final_message`）。工作台顯示「模型這次沒有給出文字回覆。過程中可能已經用了工具，助理不會記得這次的結果；請先確認，再決定要不要再問一次。」。測試：`test_a_turn_whose_model_ends_with_no_text_is_not_saved_as_a_completed_empty_reply`。
 - **模型在任何輸出之前明確拒絕**：provider 回的是 `400/401/403/404/405/409/413/415/422/429`（429 是重試後仍失敗），而且這回合還沒有任何模型回應交給 runtime 時，代表模型沒有產生內容，也還沒呼叫任何工具。這時回合記成 `unknown／NATIVE_MODEL_REFUSED`；wire 仍是 unknown，failure_code 本來就是自由格式，舊程式也能讀。
   - 8765 會顯示「模型服務拒絕了這次請求…沒有執行任何動作。可以換模型再問一次」，並允許同一段對話送出新的 RID。下一回合依 `_allocate` 規則，從最後一個 completed 的 checkpoint 接續。
   - 只要已經有回應交給 runtime（可能已經呼叫過工具），或錯誤是 5xx／408／斷線，就維持原本的 unknown 碼，不會改成可重送。這個判斷在 runtime 結束後才做：同回合的其他請求（例如背景壓縮和主請求同時遇到 429）只要有一個後來成功交出回應，整回合就維持 unknown。

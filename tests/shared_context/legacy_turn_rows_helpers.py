@@ -34,8 +34,10 @@ TABLE = "Behavior"
 class StartupTableTransport(WireTransport):
     def send(self, request, **kwargs):
         if request.method == "GET" and urlsplit(request.url).path.rstrip("()") == "/Behavior":
-            self.requests.append(request)
             query = parse_qs(urlsplit(request.url).query)
+            if query["$filter"][0].startswith("PartitionKey eq 'm3-"):
+                return super().send(request, **kwargs)
+            self.requests.append(request)
             if query["$filter"][0].startswith(DISCOVERY_FILTER):
                 return self._discovery_page(request, query)
             assert query["$filter"] == ["PartitionKey eq 'authority'"]
