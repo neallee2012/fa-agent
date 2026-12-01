@@ -2,6 +2,28 @@
 
 第一次用工作台：部署後怎麼打開、送第一則訊息、看批准卡和回條，見根目錄 README 的 [前 10 分鐘](../../../README.md#first-10-minutes)。本頁下面是逐次變更紀錄。
 
+<a id="team-models-tab"></a>
+## Agent Team 設定的「模型」分頁（ADR-0015 第 2 階段，2026-11-30，CODE/offline＋替身頁面操作，未部署）
+
+Team 主人以前只能直接呼叫 `/team-models/v1` 啟用或停用 Foundry 上的模型。現在左下 ⚙ →「Agent Team 設定」→「模型」（`#settings-tab-team-models`，在 Team Skills 後面）可以同步清單、填事實並啟用、停用與再啟用，對話的模型選單隨即重讀。規則見 [ADR-0015](../../../docs/adr/0015-team-model-settings.md)，API 見[共用 README](../README.md#team-models)。
+
+- **誰看得到**：讀清單回 `TEAM_MODELS_OWNER_ONLY` 時整個區塊不顯示，副標寫「模型設定只有 Team 主人看得到；這個登入看不到。」只讀一次，切分頁不重問。主人登入沒有 `Behavior.Approve` 時（`can_manage: false`）只看清單，沒有按鈕。
+- **清單**：每個部署一列，列出名稱、Foundry 的模型與版本和狀態標籤。標籤由 `TEAM_MODEL_LABELS` 查表：已啟用（內建）、已啟用、已停用、可啟用（有建議值）、需要填事實、不能用（release 已拿掉，可填事實再啟用）。預設模型標「預設」、沒有按鈕。`in_foundry: false` 標「Foundry 已沒有這個部署」，`model_changed` 標「這個名稱底下的模型已變；事實不能改，要用新事實請另建部署」。`foundry_error` 有值時上方顯示說明，停用與再啟用照樣能按。
+- **動作**（`TEAM_MODEL_ACTIONS`）：已啟用的「停用」，已停用的「啟用」（不帶事實），需要填事實或不能用的「填事實並啟用」。每個動作都先經頁內確認一次。停用的確認列出 ADR「要注意的地方」的三個後果。
+- **填事實的表單**：用建議值預填，並把 `suggested_note` 與 `suggested_sources` 當純文字顯示；只有 `https://` 的來源變成連結（`rel="noopener noreferrer"`）。單價以「美元／每百萬 token」輸入，用字串換算成整數 microusd（不用浮點；0 或超過 6 位小數擋下）。最大輸出 token 必填，context 上限與 prompt 上限至少填一個。「支援 reasoning effort」一律送出 true／false，表單說明勾錯會讓每個回合失敗；推理摘要與看圖勾了送 true，沒勾時只有建議值明寫 false 才送 false，否則不送。確認框以美元顯示兩個單價，和建議值不同的欄位標「（和建議值不同）」。
+- **送出與重送**：決定編號是頁面產生的 32 位 hex。列有 `etag` 才帶給 bridge，由 bridge 轉成 If-Match；第一次啟用沒有 etag，不帶。`teamModels.pending` 存原樣送出的 body，只有結果不明時保留（`BACKEND_OFFLINE`、`BACKEND_UNAVAILABLE`、`RESULT_UNKNOWN`、`RESPONSE_LIMIT`、`LOCAL_OFFLINE`、`LOCAL_FAILURE`、`TEAM_MODEL_RESPONSE_INVALID`）。這時只提供「用原編號重送」，其他按鈕停用；API 列出的錯誤碼都在寫入前拒絕，所以照 `TEAM_MODEL_TEXT` 顯示分頁自己的句子後重讀清單，不提供重送；上游狀態是 bridge 認定寫入前就拒絕的 400、401、403、404、413、415、422（`agent_template.PRE_WRITE_STATUSES`）時，即使錯誤碼不在表上（例如 `BACKEND_UNAVAILABLE` 帶 `upstream_status: 422`）也算拒絕；沒列出錯誤碼的 409、412 會變成 `RESULT_UNKNOWN`，照樣保留原編號重送。成功後重讀清單，再走既有的 `GET /api/instructions/models`（`rereadModels`，和選單旁的「更新模型清單」同一條）讓輸入框的模型選單更新；提示寫「已啟用「名稱」。對話的模型選單已更新。」，選單或清單沒讀到時改請使用者按對應的按鈕。
+- **Bridge**（`team_models.py`）：`GET /api/team-models/deployments` 轉送 `GET /team-models/v1/deployments`，用共用的 `TeamModelsView` 嚴格解碼，要求 `Cache-Control: no-store`，再加 `can_manage`。`POST /api/team-models/deployments/{name}/decisions` 收 `{decision_id, action, facts?, etag?}`，名稱用 API 的 `deployment_name` 規則、其餘用 `TeamModelDecisionInput` 先驗，不合格回 `TEAM_MODEL_INPUT_INVALID`、不往上游送。沒有 `Behavior.Approve` 回 `TEAM_MODELS_OWNER_ONLY`，也不送。回應用 `TeamModelRow` 解碼，要求部署名稱相同、`decisions` 裡有這次的編號與動作、有 ETag 標頭，否則 `TEAM_MODEL_RESPONSE_INVALID`。API 回 404 時轉成 `TEAM_MODELS_NOT_CONFIGURED`（409）。adapter 只放行 `/team-skills/v1/` 與 `/team-models/v1/` 的 POST 帶 If-Match。
+- **文案**：`ETAG_CONFLICT`、`ETAG_REQUIRED`、`TEAM_MODELS_UNAVAILABLE` 在 bridge 的共用訊息表已有 Team Skills 或聊天送出的句子，bridge 不改它們；分頁用自己的 `TEAM_MODEL_TEXT`。
+- **測試**：`test_web_test_console_team_models.py`（bridge 轉送到真的 `/team-models/v1` app，假的只有 Foundry 部署清單）、`test_web_test_console_adapter_send.py` 與 `test_web_test_console_routes.py` 加了 team-models 路徑，`test_web_test_console_workbench.cjs` 新增 6 案（`model tab:` 開頭）。
+- **替身**：`standin.sh start <port> --team-models` 讓替身 API 掛上真的 `/team-models/v1` 路由與記憶體裡的列，Foundry 清單是假的。操作步驟見 `.claude/skills/verify-workbench/features/team-settings.md` 的 `team-models`。dev、stage 還沒驗。
+
+### Verified against（模型分頁）
+
+- 程式基準：`origin/main` `10ffd4a2`，加上本次未提交的差異（`shared_context/team_models.py`、`team_models_api.py`、`web_test_console/` 的 `team_models.py`、`adapter.py`、`bridge.py`、`index.html` 與替身腳本）。
+- 已讀程式：`team_models_api.py` 的 `deployments_view` 與 `install_team_models_routes`；`adapter.py` 的 `_check_if_match`、`_raise_service_error`；`bridge.py` 的 `expected_error`、`is_standing_input`；`index.html` 的 `teamMcpCall`、`confirmInPage`、選單的重新整理。
+- 實際驗證：離線測試（`test_team_models.py`、`test_web_test_console_team_models.py`、`_adapter_send.py`、`_routes.py`、`test_web_test_console_workbench.cjs`）。替身 `standin.sh start 8811 --team-models`：2026-11-30 在內建瀏覽器走過讀清單、Kimi 填事實並啟用（輸出單價改成 4.5，確認畫面標出和建議值不同）、停用（確認畫面列三個後果）、再啟用，每次聊天的模型選單都跟著變，讀回的事實是 950000／4500000 microusd；表單欄位用真鍵盤，按鈕有的用 `.click()`。替身的 Foundry 部署清單是假的，真 Foundry、Table 儲存與 Entra 都沒碰。
+- 限制：Foundry 部署清單是假的；真 Foundry、Table 儲存、Entra token 與 dev、stage 都沒驗。
+
 <a id="attachments-only-send"></a>
 ## 只附檔、沒打字也能送出（Neal 2026-11-24，CODE/standin，未部署）
 
@@ -464,7 +486,7 @@ API、bridge、權限與請求內容都沒變。設定頁還是同一頁（`#set
 設計、官方依據與 API／Hosted 的界線見 [Shared Context README](../README.md#native-routine-proposals)；這裡只記工作台的部分。
 
 - **批准卡**：助理呼叫 `propose_routine` 時，既有批准卡的類別是 `routine`。摘要寫「要排程：每天 HH:MM（時區）在這個對話執行：「…」」
-  （10-23 起改成「開新對話執行」，見[下方 10-23](#routine-fresh-conversation-workbench)），
+  （10-23～12-01 是「開新對話執行」，見[下方 10-23](#routine-fresh-conversation-workbench)；12-01 起改回，見[下方 12-01](#routine-same-conversation-workbench)），
   理由寫明只有主人在卡上按「允許這次」才算、助理的話或對話裡的回覆都不算，並指到「助理清單右側的 ⚙ → 排程」（10-08 前是「設定 → 排程」）。沒有「以後允許這類」
   （和 Toolbox 的 always 一樣），按一下就送，不另跳確認。按完卡片變成紀錄「助理要排程：…／你允許了這次」；
   bridge 把同一份白話（`display.routine`：時間、時區、內容，各截 500 字）存在決定旁邊，重新整理後一樣顯示，不進 command。
@@ -486,16 +508,36 @@ API、bridge、權限與請求內容都沒變。設定頁還是同一頁（`#set
   現在 `switchThread`／`switchAgent` 讀完本機狀態後，標記讀一次整段對話（`/api/instructions/progress`）；第一次打開的對話仍先快速讀最新回合，
   之後才整段讀一次。有推送時，這位助理的 `turn.finished` 若不是這頁送的回合（例如排程回合），也讀一次目前對話；別的助理只標未讀，照舊。
 
+<a id="routine-same-conversation-workbench"></a>
+- **排程接在原對話（12-01）**：排程又在批准它的對話執行（見 [Shared Context README](../README.md#native-routine-same-conversation)），
+  執行的回合照 10-08 的方式標「排程觸發（不是你的新訊息）」顯示在那段對話裡，不進「排程」分組（分組只剩 10-23～12-01 的舊執行）。
+  - **打開時整段讀一次**：排程可能在沒有頁面開著時跑完，所以頁面每次登入（載入或按「連線」，`attachmentAuthRevision` 換一次）、
+    已連線且 `composer.routines.enabled` 時，標記整段讀一次目前對話（`readRoutineTurnsOnOpen`，和 `switchThread` 相同的 `/api/instructions/progress`）。
+    這頁自己送的回合在打開時還沒結束的，先照舊快速讀那個回合，等它結束後仍會整段讀那一次（`routineOpenReadOwed`）。
+  - 卡片理由改成「批准後每天到點在這個對話自動執行（會接著這段對話的內容），執行中這段對話要等它跑完才能送新訊息」，摘要是「在這個對話執行」。
+  - 證據（standin：真 bridge＋真簽章 API＋假 Hosted、固定回覆；dev 未實測）：連線後批准對話依序顯示原訊息與 10 次排程執行、各有回覆，沒有「排程」分組；
+    之後用鍵盤送的追問記在同一個 `conversation_id`、排在排程後面並完成。
+
 <a id="routine-fresh-conversation-workbench"></a>
-- **每次執行一個對話（10-23）**：排程不再接在批准它的對話，而是每次開新對話（見 [Shared Context README](../README.md#native-routine-fresh-conversation)）。
+- **每次執行一個對話（10-23～12-01）**：排程不再接在批准它的對話，而是每次開新對話（見 [Shared Context README](../README.md#native-routine-fresh-conversation)）。
   - **匯入**：沿用匯入「其他助理開的對話」的同一條路（`received` 清單的 `routine_runs`、thread＝第一個 RID）。
     打開或切換助理時，`received` 依 `next_after` 往下讀，讀到含已匯入 RID 的那一頁就停，最多 10 頁（`RECEIVED_PAGES`）；第一頁沒有任何匯入對象（其他助理開的對話或排程執行）就只讀這一頁。
     所以排在已匯入 RID 或這種第一頁後面、還沒匯入的較舊執行不會進清單，要用提醒按鈕或 `progress?thread_id=<RID>` 打開；
     adapter 只放行這條路徑的 `after`（官方 State store 游標，原樣帶回）。
   - **推送**：這位助理的 `turn.finished` 若不是這頁送的回合，除了讀一次目前對話，也用既有 `readReceivedConversation(RID)` 匯入那個 RID；
     已在清單就不讀，所以新的「排程」對話不用切換或重新整理就出現。其他對話的追問 RID 會多一次被拒的回條讀取（bridge 回 `INSTRUCTION_SCOPE`，頁面忽略）。
-  - **對話選單**：排程對話放在 `<optgroup label="排程">`，新的在前，只列最近 30 個（`ROUTINE_THREADS`）和目前打開的那個；
-    標籤「排程 MM-DD HH:MM：內容」（排程時區），不是今年的加年份「排程 YYYY-MM-DD HH:MM：…」。
+  - **對話選單（11-30 起一個排程一項）**：`<optgroup label="排程">` 裡每個排程（`routine_id`）只列一項「排程：內容」，
+    選了就打開最近一次執行（那次自己的對話，追問也送到那次），排程之間依最近一次執行新的在前。
+    `composer.threads` 的這一項帶 `routine.runs`：同一排程最近 30 次（`ROUTINE_THREADS`）和目前打開的那次，舊的在前，
+    每次有 `thread_id`、`scheduled_for`、`local_time`（排程時區 MM-DD HH:MM，不是今年的加年份 YYYY-MM-DD HH:MM）。
+    舊版 bridge 寫的匯入列意圖裡沒有 `routine_id` 時，改用已保存回條裡的；都沒有就自成一項。
+    打開的是較早那次（提醒按鈕或分隔線上的「打開這次執行」）時，選單在該排程下多列一項「排程 MM-DD HH:MM：內容」。
+  - **一條線的畫面（11-30）**：打開的對話是排程執行時，對話上方先有分隔線「排程 MM-DD HH:MM」；
+    還有更早的執行就多一個「顯示較早的執行」，每按一次往前多顯示 5 次，舊的在上、各有分隔線與「打開這次執行」。
+    打開對話時不讀較早的執行；按下才對每個沒讀過的那次送一次 `GET /api/instructions/{RID}/status`（RID＝那次的對話；
+    bridge 照既有單一回合讀取向 API 讀那次的回條與回覆，都是 GET），只取那次對話的回合，不換掉目前的對話。
+    讀失敗或讀到一半切走的那次顯示「重新讀取」，按了才再讀。較早的執行只顯示排程內容與回覆，沒有追加、追問或選單；
+    沒帶回覆的回合（例如那次裡的追問）請打開那次查看。
     更舊的仍可打開：需要處理的那次由批准對話的提醒按鈕打開；其他的用 bridge 既有的 `GET /api/instructions/progress?thread_id=<RID>`
     （或 `/api/instructions/received?request_id=<RID>`），它會先依 RID 讀回條匯入；RID 可從 API 的 due／reminders 或 Hosted 回條取得。
   - **批准對話的提醒**：仍需要處理（批准卡、提問或還沒有最終狀態）的那次，API 也列在批准排程的對話（`routine_turns`，CID 是那次自己的）。
@@ -1187,7 +1229,8 @@ UNKNOWN；所以路線固定後的 options 讀取已拿掉，第一則訊息仍�
 
 | 請求 | 為什麼留 |
 |---|---|
-| `GET /api/state`（Agent 模式是 `GET /api/agents` 加 `GET /api/instructions/models`） | 對話內容與可選模型；models 路由也順帶列出其他助理開來的對話（最多 15 秒一次）並讀 routing。 |
+| `GET /api/state`（Agent 模式是 `GET /api/agents` 加 `GET /api/instructions/models`） | 對話內容與可選模型；models 路由也讀 routing。 |
+| `GET /api/instructions/received?thread_id=`（Agent 模式） | 對話顯示後才列出其他助理開來的對話（最多 15 秒一次）；這是 Hosted 讀取，dev 量到 2～8 秒，所以不擋開對話（[量測](../../../docs/progress.md#perf-received-1201)）。 |
 | `GET /api/agents/onboarding` | 建立到一半的助理要自動用原編號續做。 |
 | `GET /api/native-hitl/team/attention` | Team 待辦，之後 60 秒一次（[不跳動](#no-jump-background-reads)）；有 Web PubSub 推送時，載入讀一次，之後只在新卡事件與 5 分鐘安全讀時讀（[即時推送](#realtime-push)）。 |
 | `GET /api/realtime/negotiate`（只在設定 `FA_REALTIME_ENDPOINT` 時） | 取得 Web PubSub 連線網址；每次重連重打（[即時推送](#realtime-push)）。 |
@@ -1382,7 +1425,7 @@ A 用 `send_agent_message` 交辦時，B 在自己的 Hosted session 開一段**
 - **從 B 自己的回條讀清單**：B 的工作台呼叫新的
   [`GET /work-policy/v1/native-turns/received`](../README.md#agent-received-conversations)，
   只拿到「其他助理在 B 開的對話」的 RID、CID、狀態、寄件助理與種類，不含內容。
-  工作台每 15 秒最多讀一頁（最新 50 筆 key），只在載入或切換到這位助理時讀（2026-10-05 起不再於更新進度時順便讀，見[背景少讀](#no-jump-background-reads)）。
+  工作台每 15 秒最多讀一頁（最新 50 筆 key），只在載入、切換到這位助理或登入後讀（2026-10-05 起不再於更新進度時順便讀，見[背景少讀](#no-jump-background-reads)）。2026-12-01 起對話先顯示，頁面再另外打 `GET /api/instructions/received?thread_id=` 讀清單，結果只加進清單（[量測](../../../docs/progress.md#perf-received-1201)）。
   只讀最新一頁：`fa/v1/turns` 每回合有數個 key，所以這頁約涵蓋最近十幾個回合；更早的收件對話不會自動列出，
   但 A 那邊顯示 B 的回覆時（見下方側欄）或用網址指定 RID 時，仍會用原 RID 讀回條後掛入。
 - **掛進對話清單**：新的收件對話用它的原 RID 當 thread，沿用群組觀察既有的 `observe_native` 掛進清單，
@@ -1391,7 +1434,7 @@ A 用 `send_agent_message` 交辦時，B 在自己的 Hosted session 開一段**
   網址或側欄指定的 thread 本機還沒有時，先用該 RID 讀原回條，確認是別的助理開的對話才掛入；否則照舊 `INSTRUCTION_SCOPE`。
   讀不到清單（較舊的 API 或 image）只記 `received_error`，不影響自己的對話。
 - **唯讀**：收件對話不能送出、追問或追加，畫面與工作台 server 端都擋（`AGENT_CONVERSATION_READ_ONLY`）。
-  沒指定 thread 的頁面不開收件對話，要點清單或帶 `thread_id` 才開；排程對話是主人自己的，照舊可以當預設。
+  沒指定 thread 的頁面不開收件對話，要點清單或帶 `thread_id` 才開；排程對話是主人自己的，照舊可以當預設；但清單在對話顯示後才讀，還沒匯入的較新排程執行（只有 10-23～12-01 那種自己一段對話的執行）這次只加進清單，下次開這位助理才成為預設。
   理由：這段工作屬於 A 的原請求，B 的回覆已自動送回 A；在 B 這邊用真人訊息接續不會回到 A，
   還會把 Agent 交辦與真人指令混在同一段對話。這是最小做法：不改 API 授權（owner 本來就能讀 B 的對話），
   只是工作台不提供接續入口；批准卡、停止回覆等 owner 原有動作照舊。要接著談就回 A 的原對話，或開新對話。
@@ -1518,7 +1561,8 @@ Neal 2026-10-04 晚間提出的工作台 UI 修正。全部只在瀏覽器端，
 所有資料列（每頁 20 列，各種紀錄都算，不只批准／提問），只回本 Team 未結束、未過期的批准／提問；工作台每 5 秒重掃一次（2026-10-05 起改 60 秒背景；2026-10-06 起有推送時只在事件時讀），
 切換對話（含新對話）時待辦檢視跟著清空並立刻重掃，紀錄越多頁數越多。舊程式每讀一頁就重繪整個工作台，連帶重建模型選單並重設`model.value`（多餘）。現在只有該頁讓待辦清單
 改變時才重繪，模型選單只在清單改變時重建、值不同才寫入。頁數由後端另一片處理：只讀等待期限內寫入的列，
-見[Team 待處理的時間窗](../README.md#team-hitl-attention-window)；工作台不用改。
+見[Team 待處理的時間窗](../README.md#team-hitl-attention-window)；工作台不用改。2026-11-30 起後端改讀
+[開著的卡片索引列](../README.md#team-hitl-open-cards)，一輪通常一頁；換助理或連線後清掉重讀的那一輪因此只多一兩個請求，工作台仍不用改。
 
 ### Verified against（新對話切換）
 
@@ -4275,6 +4319,12 @@ CLI不允許同時指定`--tenant`與`--subscription`；由固定subscription選
 `POST /api/authenticate/refresh`。隱藏頁面先暫停計時，回到頁面時再核對；如果已到期但這個
 bridge 仍保有先前的連線，就嘗試更新一次。從未成功連線、bridge 重啟或 legacy scope 到期時，
 不會自動登入，也不會延長 scope。
+
+本機模式（非遠端）下，bridge 自己也在更新時間過後 1 分鐘補一次更新，頁面關著時也照做，
+所以隔天第一次開頁不用等 CLI 取 token（dev 量測見
+[progress](../../../docs/progress.md#perf-coldopen-1201)）。頁面開著時由頁面先更新，它會等進行中的讀取。
+背景這次失敗時不清掉連線、不顯示 `LOGIN_EXPIRED`，1 分鐘後再試；它也不讀助理目錄，開頁時才讀，
+所以頁面關著時不打 API。遠端模式的 token 來自頁面請求，不做背景更新。
 
 自動與手動連線共用 `Console.authenticate`、原 `CliTokenProvider` 和相同的 `TokenVault`
 身份／到期檢查。bridge 原有 lock 保證同時最多一個 CLI 取 token；重疊的自動要求在取得 lock

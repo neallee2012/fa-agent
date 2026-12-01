@@ -17,7 +17,7 @@ from shared_context.behavior_native_turn_wire import NativeCancel
 from test_native_responses_api import responses_api
 from test_native_stream_api import platform
 from test_web_test_console_native import (
-    first, instruction_models, jwk_client, native_api, native_console, progress, read_behind_a_stuck_read, send,
+    first, instruction_models, jwk_client, native_api, native_console, post, progress, read_behind_a_stuck_read, send,
     signing_key, synthetic_standing_v1,
 )
 
@@ -306,6 +306,67 @@ def test_a_follow_up_in_a_pinned_responses_conversation_goes_straight_to_its_sub
     assert sent.json()["task"]["state_profile"] == RESPONSES_PROFILE
     assert not any("/agent-template" in path for _method, path, _body in c.calls[before:])
     assert c.calls[before][:2] == ("POST", "/work-policy/v1/responses-turns/submit")
+
+
+# dev 12-01: a first message read the template, then its options (0.4 + 0.6 s), before its submit. Once this Agent's
+# template is known to be Responses, the options are asked while the template read is still open.
+def test_a_first_message_asks_the_options_while_the_template_is_read(responses_console):
+    import threading
+
+    c, _env = responses_console
+    first(c)
+    # 新對話 reads this Agent's routing, as the page does before the owner types.
+    draft = post(c, "/api/instructions/conversations/new", {}).json()["composer"]
+    asked = threading.Event()
+
+    def hold(request):
+        if request.url.path.endswith("/agent-template/options"):
+            asked.set()
+        elif request.url.path.endswith("/agent-template"):
+            assert asked.wait(5), "the options read waited for the template read"
+    c.before[0] = hold
+    sent = send(c, draft, "The first message picks the lane.")
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["task"]["state_profile"] == RESPONSES_PROFILE
+
+
+def test_selecting_an_agent_asks_the_models_while_the_template_is_read(responses_console):
+    import threading
+
+    c, _env = responses_console
+    first(c)
+    asked = threading.Event()
+
+    def hold(request):
+        if request.url.path.endswith("/agent-template"):
+            asked.set()
+        elif request.url.path.endswith("/work-policy/v1/models"):
+            assert asked.wait(5), "the template read waited for the models read"
+    c.before[0] = hold
+    shown = c.ui.client.get("/api/instructions/models")
+    assert shown.status_code == 200, shown.text
+    assert shown.json()["composer"]["state_profile"] == RESPONSES_PROFILE
+
+
+def test_after_a_restart_the_first_selection_asks_the_options_while_the_template_is_read(responses_console):
+    import threading
+    from web_test_console.native import NativeInstructionControl
+
+    c, _env = responses_console
+    first(c)
+    # A console restart: nothing knows yet whether this Agent's template says Responses.
+    c.ui.console.native_instructions = NativeInstructionControl(c.ui.console, c.ui.console.instructions)
+    asked = threading.Event()
+
+    def hold(request):
+        if request.url.path.endswith("/agent-template/options"):
+            asked.set()
+        elif request.url.path.endswith("/agent-template"):
+            assert asked.wait(5), "the options read waited for the template read"
+    c.before[0] = hold
+    shown = c.ui.client.get("/api/instructions/models")
+    assert shown.status_code == 200, shown.text
+    assert shown.json()["composer"]["state_profile"] == RESPONSES_PROFILE
 
 
 # azd new-user test 2026-10-15 #10: after a redeploy (console restart) an open Responses conversation showed
@@ -928,7 +989,6 @@ def test_missing_platform_phase_keeps_unconfirmed_items_and_reads_only_an_explic
 def test_attached_images_use_the_server_selected_responses_lane(responses_console):
     """B1 PA-08 on N6: the same upload, then the Responses submit carries only the image references."""
     from test_user_images_native import encoded
-    from test_web_test_console_native import post
 
     c, _env = responses_console
     draft = first(c)

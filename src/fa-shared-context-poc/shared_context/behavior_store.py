@@ -624,11 +624,12 @@ class BehaviorStore:
             raise Problem(502, "BEHAVIOR_PROTOCOL_ERROR", "predicate row identity differs")
         return self._snapshot_records({key: value})[key]
 
-    def read_record_page(self, *, limit=20, continuation=None, modified_since=None):
+    def read_record_page(self, *, limit=20, continuation=None, modified_since=None, key_range=None):
         """One physical data-row page for discovery; callers must re-read selected records before acting.
 
         modified_since keeps only rows the Table server last wrote at or after that UTC time (its system
-        Timestamp; a partition scan, not a key range). Pass the same value on every continuation page.
+        Timestamp; a partition scan, not a key range). key_range=(start, end) keeps row IDs start <= ID < end,
+        which the Table serves from its key index. Pass the same values on every continuation page.
         """
         self._reject_read_view()
         if type(limit) is not int or not 1 <= limit <= 20:
@@ -636,6 +637,11 @@ class BehaviorStore:
         if modified_since is not None and (
                 type(modified_since) is not datetime or modified_since.utcoffset() != timedelta(0)):
             raise Problem(422, "BEHAVIOR_INVALID_DATA", "record discovery takes one UTC modification bound")
+        if key_range is not None and (type(key_range) is not tuple or len(key_range) != 2
+                                      or any(type(key) is not str for key in key_range) or key_range[0] >= key_range[1]):
+            raise Problem(422, "BEHAVIOR_INVALID_DATA", "record discovery takes one ordered row-ID range")
+        start, end = (("behavior:v1:row:", "behavior:v1:row;") if key_range is None
+                      else tuple("behavior:v1:row:" + key for key in key_range))
         self._check_client()
         self._guard()
         request_gate = _RequestGate("GET", self._origin)
@@ -647,7 +653,7 @@ class BehaviorStore:
                 raise Problem(502, "BEHAVIOR_PROTOCOL_ERROR", "record discovery escaped its original Table")
 
         query_filter = "PartitionKey eq @partition and RowKey ge @start and RowKey lt @end"
-        parameters = {"partition": self._scope.partition_key, "start": "behavior:v1:row:", "end": "behavior:v1:row;"}
+        parameters = {"partition": self._scope.partition_key, "start": start, "end": end}
         if modified_since is not None:
             query_filter += " and Timestamp ge @since"
             parameters["since"] = modified_since
@@ -661,7 +667,7 @@ class BehaviorStore:
             for entity in next(pages, ()):
                 key, raw = entity["RowKey"], entity["Payload"]
                 if (len(rows) >= limit or entity["PartitionKey"] != self._scope.partition_key
-                        or not isinstance(key, str) or not key.startswith("behavior:v1:row:")
+                        or not isinstance(key, str) or not key.startswith("behavior:v1:row:") or not start <= key < end
                         or not isinstance(raw, bytes) or len(raw) > self._scope.max_payload_bytes):
                     raise ValueError("invalid discovery row")
                 value = _validated(_Row.model_validate_json(raw), _Row)

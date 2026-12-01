@@ -1,5 +1,6 @@
 """Native conversation client. Local records pin routing and requests, never execution authority."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from datetime import datetime, timedelta
@@ -27,6 +28,8 @@ from shared_context.native_continuation_wire import NativeContinuationView, MAX_
 from shared_context.errors import Problem
 from .adapter import ConsoleError, PullAdapter, canonical, require, sha, strict_json
 from .instructions import NATIVE_LANE, RECEIVED_PHASE, lane_of
+
+ROUTING_READS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="routing-read")
 
 PREFIX = "/work-policy/v1/native-turns"
 _NOT_ACCEPTED = frozenset({"AGENT_VERSION_FOLLOWING", "NATIVE_ADMISSION_PENDING"})
@@ -512,6 +515,7 @@ class NativeInstructionControl:
         from .responses import ResponsesAdapter
         self.responses_adapter = ResponsesAdapter(console.config, console.backend, api_prefix=console.api_prefix)
         self.server_profile = None
+        self.template_profile = None  # the last template read's profile; unlike server_profile, kept on pinned lanes
         self.responses_options = None
         self.platform_pages, self.platform_seen = {}, {}
         self.platform_observed = {}
@@ -545,6 +549,10 @@ class NativeInstructionControl:
                 self.responses_options = options(self.adapter, token).responses
             self._current(token)
             return
+        # Unless the last read said native, ask the options alongside the template instead of after it; after a
+        # restart nothing is known yet, and a template that turns out native just leaves that one read unused.
+        early = (ROUTING_READS.submit(options, self.adapter, token)
+                 if self.template_profile in {None, NATIVE_RESPONSES_PROFILE} else None)
         self.server_profile, self.responses_options = None, None
         try:
             raw = download(self.adapter, token)
@@ -557,8 +565,14 @@ class NativeInstructionControl:
             self._current(token)
             return
         template = parse_template(raw, code="TEMPLATE_RESPONSE_INVALID", status=502)
+        self.template_profile = template.settings.state_profile
         needed = template.settings.state_profile == NATIVE_RESPONSES_PROFILE
-        offered = options(self.adapter, token) if needed else None
+        if not needed:
+            offered = None
+        elif early is not None:
+            offered = early.result()
+        else:
+            offered = options(self.adapter, token)
         self._current(token)
         self.server_profile = template.settings.state_profile
         self.responses_options = None if offered is None else offered.responses
@@ -773,14 +787,13 @@ class NativeInstructionControl:
                     raise
                 raise ConsoleError("INSTRUCTION_SCOPE") from None
 
-    def refresh_received(self, token, *, thread_id=None):
+    def refresh_received(self, token):
         """List conversations other Agents opened here from this Agent's own receipts; never submits.
 
-        Opens a named thread first (see open_received). The listing itself is a best-effort page, at most every
-        RECEIVED_SECONDS, read when this Agent is loaded (not on progress reads) so an older API or image never
-        blocks or slows this Agent's own chat.
+        A best-effort page, at most every RECEIVED_SECONDS, that the page reads after this Agent's conversation is
+        shown (not on agent load or progress reads): it is a Hosted read that took 2-8 s on dev, and an older API or
+        image must never block or slow this Agent's own chat.
         """
-        self.open_received(token, thread_id)
         now = self.clock()
         if self.preferred is None and self.server_profile is None:
             return  # A job-bound console has no native conversations to list.
@@ -810,7 +823,7 @@ class NativeInstructionControl:
             self.received_error = error.code
 
     def routine_runs(self, values=None):
-        """Imported routine-run conversations by thread ID (the run's RID): label and local scheduled time."""
+        """Imported routine-run conversations by thread ID (the run's RID): routine, label and local scheduled time."""
         runs, now = {}, self.clock()
         for value in self.store.threads() if values is None else values:
             saved = self.journal.get(value["thread_id"], RECEIVED_PHASE)
@@ -820,29 +833,43 @@ class NativeInstructionControl:
             zone = ZoneInfo(routine["time_zone"])
             when = datetime.fromisoformat(routine["scheduled_for"]).astimezone(zone)
             local = f"{when:%m-%d %H:%M}" if when.year == now.astimezone(zone).year else f"{when:%Y-%m-%d %H:%M}"
+            # Rows the previous head wrote have no routine_id in their intent; their finished receipt still names it.
+            receipt = saved.get("native_receipt")
+            routine_id = routine.get("routine_id") or (receipt and receipt["routine"]["occurrence"]["routine_id"])
             runs[value["thread_id"]] = {
-                "scheduled_for": routine["scheduled_for"], "local_time": local, "label": f"排程 {local}：{value['label']}"}
+                "routine_id": routine_id, "scheduled_for": routine["scheduled_for"], "local_time": local,
+                "label": f"排程 {local}：{value['label']}"}
         return runs
 
     def threads(self, selected=None, values=None):
-        """Own and other Agents' conversations in list order, then routine runs newest first: the latest
-        ROUTINE_THREADS and ``selected`` (the page groups them under 「排程」). ``values``: ``store.threads()``."""
+        """Own and other Agents' conversations in list order, then one entry per routine, newest run first. Each opens
+        its routine's latest run and carries ``routine.runs`` oldest first: the newest ROUTINE_THREADS and ``selected``
+        (the page shows the earlier runs above the open one). ``values``: ``store.threads()``."""
         values = self.store.threads() if values is None else values
         runs = self.routine_runs(values)
+        series = {}
         for value in values:
             run = runs.get(value["thread_id"])
             if run is not None:
-                # Each routine run is its own conversation; the list names it by its scheduled local time.
-                value["label"] = run["label"]
-                value["routine"] = {"scheduled_for": run["scheduled_for"]}
+                # A run whose routine is unknown (an unfinished legacy row) stands alone.
+                series.setdefault(run["routine_id"] or value["thread_id"], {"routine_id": run["routine_id"], "runs": []})[
+                    "runs"].append({"thread_id": value["thread_id"], "label": value["label"],
+                                    **{key: run[key] for key in ("scheduled_for", "local_time")}})
                 continue
             saved = self.journal.get(value["thread_id"], RECEIVED_PHASE)
             if saved is not None:
                 value["sender_agent_id"] = saved["intent"]["sender_agent_id"]
-        newest = sorted((value for value in values if value["thread_id"] in runs),
-                        key=lambda value: datetime.fromisoformat(value["routine"]["scheduled_for"]), reverse=True)
-        shown = [value for index, value in enumerate(newest) if index < ROUTINE_THREADS or value["thread_id"] == selected]
-        return [value for value in values if value["thread_id"] not in runs] + shown
+        listed = []
+        for routine in series.values():
+            ordered = sorted(routine["runs"], key=lambda run: datetime.fromisoformat(run["scheduled_for"]))
+            latest = ordered[-1]
+            kept = [{key: run[key] for key in ("thread_id", "scheduled_for", "local_time")}
+                    for index, run in enumerate(ordered)
+                    if index >= len(ordered) - ROUTINE_THREADS or run["thread_id"] == selected]
+            listed.append({"thread_id": latest["thread_id"], "label": f"排程：{latest['label']}", "routine": {
+                "routine_id": routine["routine_id"], "label": latest["label"], "runs": kept}})
+        listed.sort(key=lambda entry: datetime.fromisoformat(entry["routine"]["runs"][-1]["scheduled_for"]), reverse=True)
+        return [value for value in values if value["thread_id"] not in runs] + listed
 
     def _saved(self, thread_id):
         for local in self.store.all(thread_id):
@@ -1895,6 +1922,9 @@ class NativeInstructionControl:
         }
 
     def view(self, thread_id=None):
+        return self.view_and_tasks(thread_id)[0]
+
+    def view_and_tasks(self, thread_id=None):
         draft = self.store.current(thread_id)
         rid, thread = draft["request_id"], draft["thread_id"]
         profile = self.profile(thread)
@@ -1938,4 +1968,4 @@ class NativeInstructionControl:
             **self._attention_view(thread, runs),
             "platform_history": self.platform_history_view(thread) if responses_lane else None,
             "responses": None if self.responses_options is None else self.responses_options.model_dump(mode="json"),
-        }
+        }, tasks

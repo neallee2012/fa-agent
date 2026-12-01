@@ -209,7 +209,7 @@ def submit_native_turn(composition, client, command, capture, *, before_send=Non
                 if profile == NATIVE_RESPONSES_PROFILE and not read_only else None)
     new_cid = None
     if profile == NATIVE_RESPONSES_PROFILE and command.conversation_id is None:
-        # A routine run's own conversation was opened before its intent was saved (native_routines.trigger).
+        # A routine run saved 2026-10-23..12-01 names its own conversation, opened before its intent was saved.
         new_cid = (original.conversation_id if original is not None else
                    routine.conversation_id if routine is not None else
                    open_conversation(platform, before_send=before_send))

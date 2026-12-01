@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 import secrets
 import sqlite3
-from threading import RLock
+from threading import Event, RLock, Thread, local
 
 import httpx
 from fastapi import FastAPI, Request
@@ -25,12 +25,13 @@ from .pull_continuation import PullContinuationSidecar
 from .instructions import NATIVE_LANE, InstructionConnection
 from .agent_connections import AgentConnections, AgentConsoles, MESSAGES as AGENT_MESSAGES, validate_default
 from .agent_onboarding import AgentOnboarding, MESSAGES as ONBOARDING_MESSAGES
-from .native import NativeInstructionControl, MESSAGES as NATIVE_MESSAGES
+from .native import ROUTING_READS, NativeInstructionControl, MESSAGES as NATIVE_MESSAGES
 from .native_hitl import MESSAGES as HITL_MESSAGES, install_hitl_routes
 from .groups import GroupControl, MESSAGES as GROUP_MESSAGES, install_group_routes
 from .native_questions import MESSAGES as QUESTION_MESSAGES, install_question_routes
 from .native_consents import install_consent_routes
 from .team_skills import MESSAGES as TEAM_SKILL_MESSAGES, install_team_skill_routes, is_team_skill_write
+from .team_models import MESSAGES as TEAM_MODEL_MESSAGES, install_team_models_routes, is_team_model_write
 from .team_mcp import MESSAGES as TEAM_MCP_MESSAGES, install_team_mcp_routes, is_team_mcp_write
 from .team_connectors import MESSAGES as TEAM_CONNECTOR_MESSAGES, install_team_connector_routes, is_connector_write
 from .routine_settings import MESSAGES as ROUTINE_SETTINGS_MESSAGES, install_routine_settings_routes, routines_available
@@ -56,6 +57,7 @@ MESSAGES = {
     **GROUP_MESSAGES,
     **QUESTION_MESSAGES,
     **TEAM_SKILL_MESSAGES,
+    **TEAM_MODEL_MESSAGES,
     **TEAM_MCP_MESSAGES,
     **TEAM_CONNECTOR_MESSAGES,
     **ROUTINE_SETTINGS_MESSAGES,
@@ -181,6 +183,10 @@ MESSAGES = {
 }
 
 
+class _KeptConnection(local):
+    db = None
+
+
 class Journal:
     # Remote mode only: called after a commit that changed rows; raising stops the caller before its next POST.
     after_commit = None
@@ -208,6 +214,7 @@ class Journal:
         self.check_existing(path, config)
         self.path = Path(path).resolve()
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.kept = _KeptConnection()
         with self.connect() as db:
             db.execute("CREATE TABLE IF NOT EXISTS config (id INTEGER PRIMARY KEY CHECK(id=1), sha TEXT NOT NULL)")
             db.execute("""CREATE TABLE IF NOT EXISTS intents (
@@ -218,15 +225,30 @@ class Journal:
 
     @contextmanager
     def connect(self):
-        db = sqlite3.connect(self.path, timeout=5)
+        # Opening the file was most of a read (a 30-turn view made ~600 connects), so each thread keeps one between
+        # calls. A call nested inside another on the same thread gets its own, so an inner commit never ends the outer
+        # transaction; a connection that raised or still holds a transaction is closed, never kept.
+        # shortcut: a kept connection stays open until its Journal is collected (one per pool thread); nothing deletes
+        # or replaces a journal file while the bridge runs, add a close() if something ever must.
+        db, self.kept.db = self.kept.db, None
+        fresh = db is None
+        if fresh:
+            db = sqlite3.connect(self.path, timeout=5)
+        reuse = False
         try:
-            db.execute("PRAGMA synchronous=FULL")
+            if fresh:
+                db.execute("PRAGMA synchronous=FULL")
+            before = db.total_changes
             with db:
                 yield db
-            if Journal.after_commit is not None and db.total_changes:
+            if Journal.after_commit is not None and db.total_changes != before:
                 Journal.after_commit(self.path)
+            reuse = not db.in_transaction
         finally:
-            db.close()
+            if reuse and self.kept.db is None:
+                self.kept.db = db
+            else:
+                db.close()
 
     def get(self, task, phase):
         with self.connect() as db:
@@ -431,9 +453,14 @@ class Console:
             except ConsoleError as error:
                 reason = MESSAGES[error.code]
             native = self.native_thread(thread_id) if self.instructions is not None else False
-            composer = (None if self.instructions is None else
-                        self.native_instructions.view(thread_id) if native else self.instructions.view(thread_id))
-            tasks=[] if composer is None or native else self.instructions.tasks(composer["thread_id"])
+            tasks, native_tasks = [], []
+            if self.instructions is None:
+                composer = None
+            elif native:
+                composer, native_tasks = self.native_instructions.view_and_tasks(thread_id)
+            else:
+                composer = self.instructions.view(thread_id)
+                tasks = [] if composer is None else self.instructions.tasks(composer["thread_id"])
             selection_error = None
             try:
                 selections = self.template_selection_history()
@@ -457,8 +484,7 @@ class Console:
                     "id": self.config.standing_policy.template.agent_oid,
                     "name": "FA 助理", "description": "目前配置的工作助理",
                 }]),
-                "tasks": [self.task_view(t) for t in tasks] + (
-                    self.native_instructions.views(composer["thread_id"]) if native else []),
+                "tasks": [self.task_view(t) for t in tasks] + native_tasks,
                 "composer": composer, "groups_available": self.groups is not None and self.groups.enabled
                 and self.native_instructions is not None, "routines_available": routines_available(self)}
 
@@ -467,7 +493,7 @@ class Console:
         return {"authentication": "LOGIN_EXPIRED" if self.authentication_refresh_failed else state,
                 "authentication_refresh_at": None if state == "LOGIN_REQUIRED" else self.authentication_refresh_at}
 
-    def authenticate(self, *, automatic=False, load_models=True):
+    def authenticate(self, *, automatic=False, load_models=True, background=False):
         with self.lock:
             self.active()
             due = self.authentication()["authentication_refresh_at"]
@@ -481,8 +507,13 @@ class Console:
             vault = TokenVault(self.config, clock=self.clock) if automatic else self.vault
             try:
                 vault.set(self.token_provider())
-            except ConsoleError:
-                if not automatic:
+            except Exception as error:
+                if background:
+                    # Nobody waits on this try: keep the sign-in and the due time, so the next try or the page's own
+                    # renewal still runs; only a renewal someone asked for reports LOGIN_EXPIRED.
+                    self.authentication_refresh_at = due
+                    raise
+                if not automatic or not isinstance(error, ConsoleError):
                     raise
                 self.vault.clear()
                 self.authentication_refresh_failed = True
@@ -701,10 +732,14 @@ class Console:
         with self.lock:
             self.active()
             require(self.instructions is not None, "ACTION_NOT_ALLOWED", 403)
-            self.native_instructions.refresh_received(self.vault.get(), thread_id=thread_id)
+            self.native_instructions.open_received(self.vault.get(), thread_id)
             thread_id = self.instructions.store.current(thread_id)["thread_id"]
-            self.instructions.refresh_models(self.vault.get())
-            self.native_instructions.refresh_routing(self.vault.get(), thread_id=thread_id)
+            token = self.vault.get()
+            models = ROUTING_READS.submit(self.instructions.refresh_models, token)
+            try:
+                self.native_instructions.refresh_routing(token, thread_id=thread_id)
+            finally:
+                models.result()  # a models failure still wins, as when it was read first
             return self.state(thread_id)
 
     def instruction_progress(self, thread_id=None):
@@ -729,11 +764,16 @@ class Console:
                     pass  # the composer keeps 「尚無可用模型」 and the next poll reads again
             return self.state(thread_id)
 
-    def instruction_received(self, request_id, thread_id=None):
+    def instruction_received(self, request_id=None, thread_id=None):
         """A push hint named a conversation another Agent just opened here: import only that RID (one receipt
-        read, as open_received does for a named thread) and return the page's own conversation unchanged."""
+        read, as open_received does for a named thread) and return the page's own conversation unchanged. Without a
+        RID: the received listing, which the page asks for once this Agent's conversation is shown. Neither holds
+        self.lock while it reads, so a slow Hosted read never holds the page's other reads or a send."""
         require(self.instructions is not None, "ACTION_NOT_ALLOWED", 403)
         self.active()
+        if request_id is None:
+            self.native_instructions.refresh_received(self.vault.get())
+            return self.state(thread_id)
         from shared_context.behavior_wire import Command
         try:
             Command(request_id=request_id)
@@ -1151,9 +1191,10 @@ def is_instruction_input(path):
 
 
 def is_standing_input(path):
-    # Team skill, MCP and connector writes are bounded in their own modules; the API still decides.
+    # Team skill, model, MCP and connector writes are bounded in their own modules; the API still decides.
     return (path in {"/api/agent-template/inspect", "/api/agent-template/select", "/api/agent-template/selection-reconcile"}
-            or is_team_skill_write(path) or is_team_mcp_write(path) or is_connector_write(path))
+            or is_team_skill_write(path) or is_team_model_write(path) or is_team_mcp_write(path)
+            or is_connector_write(path))
 
 
 def takes_input(path, console, onboarding):
@@ -1217,6 +1258,7 @@ def install_feature_routes(app, boundary, agents, requested_console):
     install_question_routes(app, requested_console)
     install_consent_routes(app, requested_console)
     install_team_skill_routes(app, requested_console)
+    install_team_models_routes(app, requested_console)
     install_team_mcp_routes(app, requested_console)
     install_team_connector_routes(app, requested_console)
     install_routine_settings_routes(app, requested_console)
@@ -1231,12 +1273,40 @@ def check_agent_start(agent_connections, config, instruction_connection, journal
     validate_default(agent_connections, config, journal_path, instruction_connection)
 
 
-def release_on_shutdown(console, agents):
+RENEW_CHECK_SECONDS = 60
+RENEW_AFTER_PAGE_SECONDS = 60
+
+
+def keep_signed_in(console, agents, stop):
+    # Renews a minute after the page would (about four minutes before expiry), so an open page renews first and keeps
+    # its wait for a read in flight (index.html refreshAuthentication), and a hidden tab, which does not renew, makes no
+    # timed reads to fail with the old token (native._current); this covers a closed page, so the first page
+    # after a long idle finds a live token instead of waiting on az. Checks at most a minute apart, so a laptop waking
+    # from sleep catches up; a failed try keeps the sign-in and tries again a minute later, until the token expires
+    # (then the next page renews, as before), so a lapsed az login is not retried all night.
+    while not stop.is_set():
+        current = console.authentication()
+        due = current["authentication_refresh_at"] if current["authentication"] == "AVAILABLE" else None
+        left = None if due is None else due + RENEW_AFTER_PAGE_SECONDS - console.clock().timestamp()
+        if left is None or left > 0:
+            stop.wait(RENEW_CHECK_SECONDS if left is None else min(RENEW_CHECK_SECONDS, left))
+            continue
+        try:
+            (console if agents is None else agents).authenticate(automatic=True, background=True)
+        except Exception:
+            stop.wait(RENEW_CHECK_SECONDS)
+
+
+def release_on_shutdown(console, agents, renew):
     @asynccontextmanager
     async def lifespan(_app):
+        stop = Event()
+        if renew:
+            Thread(target=keep_signed_in, args=(console, agents, stop), name="fa-console-sign-in", daemon=True).start()
         try:
             yield
         finally:
+            stop.set()
             if console.vault is not None:
                 console.vault.clear()
             for context in ([console] if agents is None else agents.consoles.values()):
@@ -1273,7 +1343,9 @@ def create_app(config: ConsoleConfig | SteadyConsoleConfig | None = None, journa
     realtime_host = realtime.endpoint_host(realtime_endpoint)
     boundary = browser_boundary(port, remote, realtime_host)
     scope = AgentScope(console, agents)
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=release_on_shutdown(console, agents))
+    # Remote mode takes the token from the page's own request (EasyAuth), so only local mode can renew alone.
+    lifespan = release_on_shutdown(console, agents, renew=remote is None and config is not None)
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.console = console
     app.state.agent_consoles = agents
     install_boundary(app, boundary, console, onboarding)

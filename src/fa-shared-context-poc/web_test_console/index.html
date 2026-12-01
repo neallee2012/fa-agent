@@ -145,9 +145,10 @@ button.primary:hover:not(:disabled){background:var(--cp-accent-hover)}
 .settings-review pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:min(320px,50dvh);overflow:auto;background:var(--cp-surface-soft);padding:8px;border-radius:.625rem}
 .settings-review .actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 #skill-new{margin:8px 0 12px}
-#skill-new label,#team-mcp-form label{display:block;margin:10px 0 4px}
-#skill-new input:not([type=file]),#skill-new textarea,#team-mcp-form input,#team-mcp-form select{width:100%;box-sizing:border-box}
-#skill-new button,#team-mcp-form button{margin-top:10px;margin-right:8px}
+#skill-new label,#team-mcp-form label,#team-models-form label{display:block;margin:10px 0 4px}
+#skill-new input:not([type=file]),#skill-new textarea,#team-mcp-form input,#team-mcp-form select,
+#team-models-form input:not([type=checkbox]){width:100%;box-sizing:border-box}
+#skill-new button,#team-mcp-form button,#team-models-form button{margin-top:10px;margin-right:8px}
 .connector-card label{display:block;margin:10px 0 4px}
 .connector-card select,.connector-card input{width:100%;box-sizing:border-box}
 .chat-pane{display:flex;flex-direction:column;min-height:0;min-width:0;position:relative}
@@ -407,7 +408,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;margin:8px 0;backgr
 <section id="settings-page" class="settings-page" hidden aria-label="設定">
 <header><h2 id="settings-title">設定</h2><button id="close-settings">返回對話</button><p id="settings-agent" class="muted"></p></header>
 <div id="settings-tabs" class="settings-tabs" role="tablist" aria-label="設定分頁">
-<button id="settings-tab-installed" role="tab">已安裝</button><button id="settings-tab-skills" role="tab">Skills</button><button id="settings-tab-mcp" role="tab">MCP</button><button id="settings-tab-plugins" role="tab">Plugins</button><button id="settings-tab-routines" role="tab" hidden>排程</button><button id="settings-tab-team-mcp" role="tab" hidden>Team MCP</button><button id="settings-tab-team-connectors" role="tab" hidden>Connectors</button><button id="settings-tab-team-skills" role="tab" hidden>Team Skills</button><button id="settings-tab-rules" role="tab" hidden>批准規則</button>
+<button id="settings-tab-installed" role="tab">已安裝</button><button id="settings-tab-skills" role="tab">Skills</button><button id="settings-tab-mcp" role="tab">MCP</button><button id="settings-tab-plugins" role="tab">Plugins</button><button id="settings-tab-routines" role="tab" hidden>排程</button><button id="settings-tab-team-mcp" role="tab" hidden>Team MCP</button><button id="settings-tab-team-connectors" role="tab" hidden>Connectors</button><button id="settings-tab-team-skills" role="tab" hidden>Team Skills</button><button id="settings-tab-team-models" role="tab" hidden>模型</button><button id="settings-tab-rules" role="tab" hidden>批准規則</button>
 </div>
 <div id="settings-catalog" role="tabpanel">
 <p id="settings-intro" class="reason"></p>
@@ -449,6 +450,30 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;margin:8px 0;backgr
 <div class="settings-tools"><button id="settings-skill-review-read">重新讀取審核清單</button><button id="settings-skill-review-more" hidden>載入更多</button></div>
 <p id="settings-skill-review-note" class="reason" role="status"></p>
 <div id="settings-skill-review-list"></div>
+</section>
+<section id="settings-team-models" class="settings-reviews" role="tabpanel" hidden aria-label="模型">
+<h3>模型（整個 Team，只有 Team 主人看得到）</h3>
+<p class="reason">這裡決定 Team 的對話能選 Foundry 上的哪些部署。啟用就是批准；事實一經啟用就不能改，要換事實請在 Foundry 另建部署，用新名稱填新的上限、單價與能力。停用後部署從模型選單消失，紀錄保留，之後可以再啟用。清單可能含還在建立或建立失敗的部署，這種部署啟用後，回合會在呼叫模型時失敗。建立或刪除 Foundry 部署仍要到 Foundry 入口網站。</p>
+<div class="settings-tools"><button id="team-models-read">重新讀取模型</button><button id="team-models-retry" hidden>用原編號重送</button></div>
+<p id="team-models-foundry" class="reason" role="alert" hidden></p>
+<p id="team-models-note" class="reason" role="status"></p>
+<div id="team-models-list"></div>
+<div id="team-models-form" hidden>
+<h4 id="team-models-form-title"></h4>
+<p id="team-models-suggestion" class="reason"></p>
+<ul id="team-models-sources"></ul>
+<label for="team-models-input-price">輸入單價（美元／每百萬 token，最多 6 位小數）</label><input id="team-models-input-price" inputmode="decimal" autocomplete="off">
+<label for="team-models-output-price">輸出單價（美元／每百萬 token，最多 6 位小數）</label><input id="team-models-output-price" inputmode="decimal" autocomplete="off">
+<label for="team-models-max-output">最大輸出 token（必填）</label><input id="team-models-max-output" inputmode="numeric" autocomplete="off">
+<label for="team-models-context">context 上限（token；和 prompt 上限至少填一個）</label><input id="team-models-context" inputmode="numeric" autocomplete="off">
+<label for="team-models-prompt">prompt 上限（token）</label><input id="team-models-prompt" inputmode="numeric" autocomplete="off">
+<label><input id="team-models-reasoning" type="checkbox"> 支援 reasoning effort</label>
+<p class="reason">勾了以後，這個模型的對話一律走 Responses provider；模型其實不支援卻勾了，每個回合都會失敗。</p>
+<label><input id="team-models-summary" type="checkbox"> 推理摘要</label>
+<label><input id="team-models-image" type="checkbox"> 看圖</label>
+<button id="team-models-submit" class="primary">確認並啟用</button><button id="team-models-cancel">取消</button>
+<p id="team-models-form-note" class="reason" role="status"></p>
+</div>
 </section>
 <section id="settings-team-mcp" class="settings-reviews" role="tabpanel" hidden aria-label="Team MCP">
 <h3>Team MCP（整個 Team，只有 Team 主人看得到）</h3>
@@ -736,6 +761,15 @@ let progressRetryMs=1000;
 // observed_at) keep the usual 1 s pace for 30 s, then double up to 5 s (push open or not). Backing off from the first
 // unchanged read showed the reply up to 8 s late (release 30 dev test). A change, push hint or visible tab resets it.
 let lastProgressSignature=null,progressSameSince=0;
+// 2026-12-01: a routine run is a turn of the owner's conversation and may have run while no page was open, so a state
+// that is connected owes one whole-conversation read per login (page load or 連線), as switchThread does. It stays
+// owed past a read of this page's own turn until that turn has ended.
+let routineOpenReadOwed=false,routineOpenReadAuth=null;
+function readRoutineTurnsOnOpen(){
+  if(routineOpenReadAuth===attachmentAuthRevision||state?.authentication!=="AVAILABLE"||
+    state.composer?.routines?.enabled!==true)return;
+  routineOpenReadAuth=attachmentAuthRevision;routineOpenReadOwed=true;realtime.progressDue=true;render();
+}
 // Audit round 1 (2026-10-14): a pending progress timer keeps its due time (progressDueAt), so the renders that every
 // 60 s team read, auth refresh or push reconnect triggers no longer restart a long error backoff. A tab that becomes
 // visible reads at the usual pace at once (progressKick).
@@ -1965,7 +1999,7 @@ function templateSelectionConfirmed(value,command,expectedHash){
 // Settings page: one Agent's own settings (its ⚙ in the Agent list: new-conversation skills and capabilities, role,
 // routines) or the Team's shared settings (the ⚙ menu at the bottom left: Team MCP, Team skills, Team rules). The two
 // never show each other's tabs. Every permission stays with the API; this page stages one selection at a time.
-const AGENT_SETTINGS_TABS=["installed","skills","mcp","plugins","routines"],TEAM_SETTINGS_TABS=["team-mcp","team-connectors","team-skills","rules"];
+const AGENT_SETTINGS_TABS=["installed","skills","mcp","plugins","routines"],TEAM_SETTINGS_TABS=["team-mcp","team-connectors","team-skills","team-models","rules"];
 const SETTINGS_TABS=[...AGENT_SETTINGS_TABS,...TEAM_SETTINGS_TABS];
 const SETTINGS_SKILL_READER="fa-skills-v1",SETTINGS_SKILL_RESOURCES="fa-skill-resources-v1";
 const SETTINGS_BUILTIN_NAMES={
@@ -2002,7 +2036,8 @@ function settingsTeamNote(ready){
   const shared="整個 Team 共用，不屬於任何一位助理。";
   if(agentMode&&!selectedAgent)return shared+"請先在左側選一位助理：這頁經由它連到你的 Team。";
   const via=`這頁經由目前選中的助理「${settingsAgentName()||"這位助理"}」讀寫你的 Team`;
-  const hidden=settingsTab==="team-mcp"&&teamMcpHidden?"Team MCP 只有 Team 主人看得到；這個登入看不到。":"";
+  const hidden=settingsTab==="team-mcp"&&teamMcpHidden?"Team MCP 只有 Team 主人看得到；這個登入看不到。":
+    settingsTab==="team-models"&&teamModels.hidden?"模型設定只有 Team 主人看得到；這個登入看不到。":"";
   return shared+via+(ready?"。":"；它現在還不能讀（正在載入、正在回覆，或這個環境沒有開放），好了會自動讀取。")+hidden;
 }
 function settingsReady(){
@@ -2013,7 +2048,7 @@ function settingsLive(revision,agent){
 }
 function clearSettingsView(){
   settingsRevision++;settingsBusy=false;settingsAction="";settingsLoaded=false;settingsView=null;settingsDraft=null;
-  clearSkillReviews();clearTeamMcp();clearTeamConnectors();clearAgentConnectors();clearRoutineSettings();
+  clearSkillReviews();clearTeamModels();clearTeamMcp();clearTeamConnectors();clearAgentConnectors();clearRoutineSettings();
 }
 function settingsGroup(entry){
   return entry.kind==="fa-builtin"||!entry.kind&&entry.entry_id in SETTINGS_BUILTIN_NAMES?"plugin":"mcp";
@@ -2309,6 +2344,7 @@ function renderSettings(){
   const rules=settingsTab==="rules",routines=settingsTab==="routines";
   el("settings-catalog").hidden=team||routines;el("settings-rules").hidden=!rules;el("settings-routines").hidden=!routines;
   renderSkillReviews(ready);
+  renderTeamModels(ready);
   renderTeamMcp(ready);
   renderTeamConnectors(ready);
   renderAgentConnectors(ready);
@@ -2328,6 +2364,8 @@ function renderSettings(){
   if(team){
     if(settingsTab==="team-skills"&&ready&&skillReviews===null&&!skillReviewBusy&&!skillReviewError)
       skillTask("read",(revision,agent)=>loadSkillReviews(revision,agent));
+    if(settingsTab==="team-models"&&ready&&teamModels.view===null&&!teamModels.busy&&!teamModels.error&&!teamModels.hidden)
+      teamModelsTask("read",loadTeamModels);
     if(settingsTab==="team-mcp"&&ready&&teamMcp===null&&!teamMcpBusy&&!teamMcpError&&!teamMcpUnavailable&&!teamMcpHidden)
       teamMcpTask("read",(revision,agent)=>loadTeamMcp(revision,agent));
     if(settingsTab==="team-connectors"&&ready&&teamConnectors===null&&!teamConnectorsBusy&&!teamConnectorsError
@@ -2751,7 +2789,241 @@ function renderSkillNew(idle=settingsReady()&&!skillReviewBusy&&!settingsBusy){
 // Team MCP servers live in the Team's own Foundry toolbox: its default version is the only record. Each change carries
 // one request ID; a change the page could not confirm is resent with that same ID (its version is reused, never doubled).
 // A key typed for a new connection stays only in this page's memory until that one change is settled.
-const TEAM_MCP_LABEL=/^[A-Za-z][A-Za-z0-9_]{0,20}$/,TEAM_MCP_TOOL=/^[A-Za-z0-9_-]{1,32}$/,TEAM_MCP_HEADER=/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+const TEAM_MCP_LABEL=/^[A-Za-z][A-Za-z0-9_]{0,20}$/,TEAM_MCP_TOOL=/^[A-Za-z0-9_-]{1,64}$/,TEAM_MCP_HEADER=/^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+// 模型 tab (ADR-0015): the Team owner enables or disables the project's Foundry deployments. Enabling is the approval
+// and fixes the facts. One decision at a time; pending is the exact body sent, kept only while its outcome is unknown,
+// so 「用原編號重送」 resends it unchanged and the API's replay returns the current row instead of deciding twice.
+const teamModels={view:null,busy:"",error:null,hidden:false,note:"",pending:null,form:null,revision:0};
+// A label per status; being built in qualifies only an enabled row, a suggestion only a row that needs facts.
+const TEAM_MODEL_LABELS={enabled:{plain:"已啟用",builtin:"已啟用（內建）"},disabled:{plain:"已停用"},
+  needs_facts:{plain:"需要填事實",suggested:"可啟用（有建議值）"},unusable:{plain:"不能用（release 已拿掉，可填事實再啟用）"}};
+// What each status offers; the default model is always enabled and offers nothing.
+const TEAM_MODEL_ACTIONS={enabled:["停用","disable"],disabled:["啟用","enable"],needs_facts:["填事實並啟用","facts"],
+  unusable:["填事實並啟用","facts"]};
+const TEAM_MODEL_FIELDS=[
+  {key:"input_microusd_per_million",id:"team-models-input-price",label:"輸入單價",kind:"usd"},
+  {key:"output_microusd_per_million",id:"team-models-output-price",label:"輸出單價",kind:"usd"},
+  {key:"max_output_tokens",id:"team-models-max-output",label:"最大輸出 token",kind:"tokens"},
+  {key:"context_window_tokens",id:"team-models-context",label:"context 上限",kind:"tokens",optional:true},
+  {key:"max_prompt_tokens",id:"team-models-prompt",label:"prompt 上限",kind:"tokens",optional:true},
+  {key:"supports_reasoning_effort",id:"team-models-reasoning",label:"支援 reasoning effort",kind:"flag",required:true},
+  {key:"supports_reasoning_summary",id:"team-models-summary",label:"推理摘要",kind:"flag"},
+  {key:"supports_image_input",id:"team-models-image",label:"看圖",kind:"flag"}];
+const TEAM_MODEL_TEXT={
+  TEAM_MODELS_NOT_CONFIGURED:"這個環境還沒開放 Team 模型設定；要加模型請找部署線。",
+  TEAM_MODELS_OWNER_ONLY:"只有這個 Team 的真人主人，且目前登入具備 Behavior.Approve，才能啟用或停用模型。",
+  TEAM_MODELS_LIST_FAILED:"暫時列不出 Foundry 上的部署，這次沒有啟用；已有事實的模型仍可停用或再啟用。請稍後重新讀取。",
+  TEAM_MODELS_UNAVAILABLE:"Team 的模型設定暫時讀不到。剛才若送出了決定，結果未確認，可以用原編號重送，同一編號只會記一次。",
+  TEAM_MODELS_INVALID_REQUEST:"部署名稱或請求格式不符；沒有寫入。請重新讀取後再操作。",
+  TEAM_MODEL_DECISION_CONFLICT:"這個決定編號已用在另一個決定；不會覆寫。請重新讀取後再操作。",
+  TEAM_MODEL_DECISION_INVALID:"這個部署現在不能這樣操作（例如事實已生效就不能再填）；沒有寫入。已重新讀取。",
+  TEAM_MODEL_DEFAULT_REQUIRED:"預設模型不能停用；沒有寫入。",
+  TEAM_MODEL_FACTS_INVALID:"上限互相矛盾，或留給輸入的空間太小；沒有啟用。請核對 context、prompt 與最大輸出 token。",
+  TEAM_MODEL_NOT_DEPLOYED:"Foundry 上沒有這個名稱的對話部署；沒有啟用。已重新讀取清單。",
+  TEAM_MODEL_INPUT_INVALID:"模型設定的內容不完整或格式不符；沒有送出。",
+  TEAM_MODEL_RESPONSE_INVALID:"模型設定的回應格式不符；請重新讀取。",
+  ALREADY_EXISTS:"這個部署剛被另一個操作啟用；沒有覆寫。已重新讀取，請確認後再決定。",
+  ETAG_CONFLICT:"這個部署的設定剛被其他操作改過；沒有寫入。已重新讀取，請確認後再操作。",
+  ETAG_REQUIRED:"缺少讀取時的版本標記；沒有寫入。已重新讀取，請再操作一次。",
+};
+// Only these leave a decision's outcome unknown. TEAM_MODELS_UNAVAILABLE can follow a write: after a create or
+// replace conflict the API re-reads the row to match a replay, and that read can fail.
+const TEAM_MODEL_UNKNOWN=new Set(["BACKEND_OFFLINE","BACKEND_UNAVAILABLE","RESULT_UNKNOWN","RESPONSE_LIMIT",
+  "LOCAL_OFFLINE","LOCAL_FAILURE","TEAM_MODEL_RESPONSE_INVALID","TEAM_MODELS_UNAVAILABLE"]);
+function clearTeamModels(){
+  teamModels.revision++;
+  Object.assign(teamModels,{view:null,busy:"",error:null,hidden:false,note:"",pending:null});
+  closeTeamModelForm();
+}
+function teamModelsLive(revision,agent){
+  return revision===teamModels.revision&&agent===selectedAgent&&state.authentication==="AVAILABLE";
+}
+async function teamModelsTask(label,work){
+  if(teamModels.busy||!settingsReady())return;
+  const revision=teamModels.revision,agent=selectedAgent;
+  teamModels.busy=label;teamModels.error=null;renderSettings();
+  try{await work(revision,agent)}
+  catch(error){
+    if(!teamModelsLive(revision,agent))return;
+    if(label==="read"&&error?.code==="TEAM_MODELS_OWNER_ONLY")teamModels.hidden=true;
+    else teamModels.error=error?.code?error:{code:"LOCAL_OFFLINE"};
+  }
+  finally{if(teamModelsLive(revision,agent)){teamModels.busy="";renderSettings()}}
+}
+async function loadTeamModels(revision,agent){
+  const view=await teamMcpCall("/api/team-models/deployments",undefined,agent,"TEAM_MODEL_RESPONSE_INVALID");
+  if(!teamModelsLive(revision,agent))return;
+  if(view.schema_version!=="fa-team-models-v1"||!Array.isArray(view.deployments))throw {code:"TEAM_MODEL_RESPONSE_INVALID"};
+  teamModels.view=view;teamModels.hidden=false;
+}
+function teamModelUsd(microusd){
+  const fraction=String(microusd%1000000).padStart(6,"0").replace(/0+$/,"");
+  return String(Math.floor(microusd/1000000))+(fraction?"."+fraction:"");
+}
+// Decimal text to integer microusd without floating point (0.95 × 1e6 is not 950000 in binary).
+function teamModelMicrousd(text){
+  const match=/^(\d{1,4})(?:\.(\d{1,6}))?$/.exec(text);
+  const value=match?Number(match[1])*1000000+Number((match[2]||"").padEnd(6,"0")):0;
+  return value>0?value:null;
+}
+function teamModelShown(field,value){
+  if(value===undefined)return "不填";
+  if(field.kind==="usd")return `每百萬 token ${teamModelUsd(value)} 美元`;
+  return field.kind==="flag"?(value?"是":"否"):String(value);
+}
+function teamModelFactsInput(item){
+  const suggested=item?.suggested_facts||{},facts={},problems=[];
+  for(const field of TEAM_MODEL_FIELDS){
+    const node=el(field.id),raw=field.kind==="flag"?"":node.value.trim();
+    if(field.kind==="usd"){const value=teamModelMicrousd(raw);if(value===null)problems.push(field.label);else facts[field.key]=value}
+    else if(field.kind==="tokens"){
+      if(/^[1-9]\d{0,8}$/.test(raw)&&Number(raw)<=1e8)facts[field.key]=Number(raw);else if(raw||!field.optional)problems.push(field.label);
+    }
+    // Unchecked is false only where the API needs the answer or the suggestion said false; otherwise it is left out.
+    else if(node.checked||field.required||suggested[field.key]===false)facts[field.key]=node.checked===true;
+  }
+  if(!("context_window_tokens" in facts)&&!("max_prompt_tokens" in facts))problems.push("context 上限或 prompt 上限（至少一個）");
+  return {facts,problems};
+}
+function teamModelFactsText(item,facts){
+  const suggested=item.suggested_facts;
+  const lines=TEAM_MODEL_FIELDS.map(field=>`${field.label}：${teamModelShown(field,facts[field.key])}`+
+    (suggested&&(suggested[field.key]??undefined)!==facts[field.key]?"（和建議值不同）":""));
+  return `用這組事實啟用「${item.deployment}」？\n啟用就是批准；事實一經啟用就不能改，要換事實請在 Foundry 另建部署。\n`+
+    (suggested?"":"這個部署沒有建議值，每一欄都是你填的。\n")+lines.join("\n");
+}
+function teamModelDecisionText(item,action){
+  return action==="enable"?`啟用「${item.deployment}」？\n用原本的事實回來，不用重填。啟用就是批准；之後對話的模型選單會列出它。`:
+    `停用「${item.deployment}」？\n停用後它從對話的模型選單消失；紀錄和事實保留，之後按「啟用」就用原本的事實回來。\n要注意：\n`+
+    "1. 正在用它的真人對話，要換一個模型才能送出。\n"+
+    "2. 不能換模型的對話（那位助理沒有開放換模型），只能開新對話。\n"+
+    "3. 排程和助理之間的回覆會繼續用它、繼續花錢；要停，請改排程。";
+}
+async function sendTeamModel(pending,revision,agent){
+  try{
+    const result=await teamMcpCall(`/api/team-models/deployments/${encodeURIComponent(pending.deployment)}/decisions`,
+      pending.body,agent,"TEAM_MODEL_RESPONSE_INVALID");
+    if(!teamModelsLive(revision,agent))return;
+    if(result.decision_id!==pending.body.decision_id||result.original_request_resent!==false
+        ||result.row?.deployment!==pending.deployment)throw {code:"TEAM_MODEL_RESPONSE_INVALID"};
+  }catch(error){
+    if(!teamModelsLive(revision,agent))return;
+    teamModels.error=error?.code?error:{code:"LOCAL_OFFLINE"};
+    // The bridge's pre-write statuses (agent_template.PRE_WRITE_STATUSES) are a refusal under any code; 409 and 412
+    // without a listed code stay unknown, as the bridge's RESULT_UNKNOWN says.
+    const refused=[400,401,403,404,413,415,422].includes(teamModels.error.upstream_status);
+    teamModels.pending=TEAM_MODEL_UNKNOWN.has(teamModels.error.code)&&!refused?pending:null;
+    try{await loadTeamModels(revision,agent)}catch{}
+    return;
+  }
+  teamModels.pending=null;closeTeamModelForm();
+  const done=`已${pending.body.action==="enable"?"啟用":"停用"}「${pending.deployment}」。`;
+  let listed=true;
+  try{await loadTeamModels(revision,agent)}catch{listed=false}
+  const menu=await rereadModels();
+  if(!teamModelsLive(revision,agent))return;
+  teamModels.note=done+(menu?"對話的模型選單已更新。":"對話的模型選單還沒更新，請按「更新模型清單」。")+
+    (listed?"":"這裡的清單沒有重新讀到，請按「重新讀取模型」。");
+}
+function decideTeamModel(item,action,facts=null){
+  teamModelsTask("change",async(revision,agent)=>{
+    if(!await confirmInPage(facts?teamModelFactsText(item,facts):teamModelDecisionText(item,action))
+        ||!teamModelsLive(revision,agent))return;
+    teamModels.note="";
+    // A row the Team already has carries its ETag; a first enable has none, so no If-Match is sent.
+    const body={decision_id:crypto.randomUUID().replaceAll("-",""),action,...(facts?{facts}:{}),
+      ...(item.etag?{etag:item.etag}:{})};
+    await sendTeamModel({deployment:item.deployment,body},revision,agent);
+  });
+}
+function retryTeamModel(){
+  const pending=teamModels.pending;
+  if(!pending)return;
+  teamModelsTask("change",async(revision,agent)=>{
+    if(!await confirmInPage(`用原編號重送上一個決定（${pending.deployment}）？\n內容和編號都和原本相同；若原本其實已完成，只會讀回同一個結果，不會記成兩次。`)
+        ||!teamModelsLive(revision,agent))return;
+    teamModels.note="";
+    await sendTeamModel(pending,revision,agent);
+  });
+}
+function openTeamModelForm(item){
+  teamModels.form=item;
+  const suggested=item.suggested_facts||{};
+  for(const field of TEAM_MODEL_FIELDS){
+    const node=el(field.id),value=suggested[field.key];
+    // The suggestion is the fields' default, so only an edit counts as an unsent draft (pageHasDraft).
+    if(field.kind==="flag")node.checked=value===true;
+    else node.value=node.defaultValue=value==null?"":field.kind==="usd"?teamModelUsd(value):String(value);
+  }
+  renderSettings();
+}
+function closeTeamModelForm(){
+  teamModels.form=null;
+  for(const field of TEAM_MODEL_FIELDS){
+    if(field.kind==="flag")el(field.id).checked=false;else el(field.id).value=el(field.id).defaultValue="";
+  }
+}
+function submitTeamModelFacts(){
+  const item=teamModels.form,{facts,problems}=teamModelFactsInput(item);
+  // The row may have changed since the form opened; send the ETag of the last read.
+  const latest=teamModels.view?.deployments?.find(entry=>entry.deployment===item?.deployment)||item;
+  if(item&&!problems.length)decideTeamModel(latest,"enable",facts);
+}
+function renderTeamModelForm(manage,locked){
+  const item=teamModels.form;
+  el("team-models-form").hidden=!item||!manage;
+  if(el("team-models-form").hidden)return;
+  const {problems}=teamModelFactsInput(item);
+  text("team-models-form-title",`填事實並啟用「${item.deployment}」`);
+  text("team-models-suggestion",item.suggested_facts?`已帶入建議值，請核對後再啟用。${item.suggested_note||""}`:
+    "這個部署沒有建議值；請依 Foundry 模型目錄與 Azure 價格填寫。");
+  const sources=el("team-models-sources");sources.replaceChildren();
+  for(const source of item.suggested_sources||[]){
+    const entry=document.createElement("li"),https=/^https:\/\//.test(source);
+    const link=document.createElement(https?"a":"span");link.textContent=source;
+    if(https){link.href=source;link.rel="noopener noreferrer";link.target="_blank"}
+    entry.append(link);sources.append(entry);
+  }
+  text("team-models-form-note",problems.length?`還需填好：${problems.join("、")}。`:"");
+  el("team-models-submit").disabled=locked||problems.length>0;el("team-models-cancel").disabled=locked;
+}
+function renderTeamModels(ready){
+  const box=el("settings-team-models");box.hidden=settingsTab!=="team-models"||teamModels.hidden;
+  if(box.hidden)return;
+  const view=teamModels.view,manage=Boolean(view?.can_manage),idle=ready&&!teamModels.busy&&!settingsBusy;
+  const locked=!idle||Boolean(teamModels.pending);
+  el("team-models-read").disabled=!idle;
+  el("team-models-retry").hidden=!teamModels.pending;el("team-models-retry").disabled=!idle;
+  el("team-models-foundry").hidden=!view?.foundry_error;
+  text("team-models-foundry",view?.foundry_error?`暫時列不出 Foundry 上的部署（${view.foundry_error}）；下面只列 Team 已有紀錄和內建的模型，停用和再啟用照樣可以，填事實並啟用要等列得出來。`:"");
+  const error=teamModels.error;
+  text("team-models-note",teamModels.pending?"這次決定的結果未確認；請按「用原編號重送」，編號和內容都不變，同一編號只會記一次。":
+    error?TEAM_MODEL_TEXT[error.code]||friendlyError(error):teamModels.busy==="read"?"正在讀取…":
+    teamModels.busy==="change"?"已決定編號，正在送出一次；回應不明時只用同一編號重送，不會記成兩次。":
+    teamModels.note||(view===null?"尚未讀取。":view.deployments.length?"":"Foundry 上沒有可用的對話部署。"));
+  const list=el("team-models-list");list.replaceChildren();
+  for(const item of view?.deployments||[]){
+    const row=document.createElement("div"),title=document.createElement("strong"),meta=document.createElement("small");
+    row.className="settings-review";title.textContent=item.deployment;
+    const labels=TEAM_MODEL_LABELS[item.status];
+    meta.textContent=[item.default?"預設":"",[item.model_name,item.model_version].filter(Boolean).join(" ")||"Foundry 沒有列出模型",
+      (item.builtin&&labels.builtin)||(item.suggested_facts&&labels.suggested)||labels.plain].filter(Boolean).join(" · ");
+    row.append(title,meta);
+    for(const [shown,warning] of [[item.in_foundry===false,"Foundry 已沒有這個部署；選它的回合會在呼叫模型時失敗，請停用。"],
+        [item.model_changed,"這個名稱底下的模型已變；事實不能改，要用新事實請另建部署。"]]){
+      if(!shown)continue;
+      const note=document.createElement("p");note.className="reason";note.textContent=warning;row.append(note);
+    }
+    const [label,action]=TEAM_MODEL_ACTIONS[item.status];
+    if(manage&&!item.default){
+      const actions=document.createElement("div");actions.className="actions";
+      actions.append(skillButton(label,locked,()=>action==="facts"?openTeamModelForm(item):decideTeamModel(item,action)));
+      row.append(actions);
+    }
+    list.append(row);
+  }
+  renderTeamModelForm(manage,locked);
+}
 const TEAM_MCP_NEW_CONNECTION="__new__";
 const TEAM_MCP_APPROVAL={always:"每次呼叫都要我批准",never:"不用批准"};
 let teamMcp=null,teamMcpConnections=null,teamMcpBusy="",teamMcpError=null,teamMcpRevision=0,teamMcpEditing=null;
@@ -2764,12 +3036,12 @@ function clearTeamMcp(){
 function teamMcpLive(revision,agent){
   return revision===teamMcpRevision&&agent===selectedAgent&&state.authentication==="AVAILABLE";
 }
-async function teamMcpCall(path,body,agent){
+async function teamMcpCall(path,body,agent,invalid="TEAM_MCP_RESPONSE_INVALID"){
   const response=await agentFetch(path,body===undefined?{cache:"no-store",credentials:"same-origin"}:
     {method:"POST",cache:"no-store",credentials:"same-origin",
       headers:{"Content-Type":"application/json","X-Console-CSRF":state.csrf},body:JSON.stringify(body)},agent);
   const value=await response.json();
-  if(!response.ok)throw value.error||{code:"TEAM_MCP_RESPONSE_INVALID"};
+  if(!response.ok)throw value.error||{code:invalid};
   return value;
 }
 async function teamMcpTask(label,work){
@@ -3819,7 +4091,7 @@ function clearAgentObservations(){
   clearTemplateObservation();clearSystemPromptObservation();clearCancellationObservations();clearAnswerDownloads();
   clearAgentMessages();
   clearServerFollowingState();processingPanels.clear();processingScope=null;conversationRenderKey=null;
-  clearNativeHitlObservation();clearTeamAttention();
+  clearNativeHitlObservation();clearTeamAttention();clearRoutineEarlier();
 }
 async function loadAgentState(identity,thread,revision){
   const observation=++stateRevision;
@@ -3845,12 +4117,14 @@ async function loadAgentState(identity,thread,revision){
   }
   if(value.agent_mode!==true||value.selected_agent_id!==identity)throw {code:"AGENT_DIRECTORY_INVALID"};
   state=value;selectedThread=value.composer?.thread_id??thread;render();
+  readRoutineTurnsOnOpen();
 }
 async function readAgent(identity,thread,revision){
   lastError=null;threadLoading=true;render();
   try{await loadAgentState(identity,thread,revision)}
   catch(error){if(revision===agentRevision)lastError=error?.code?error:{code:"LOCAL_OFFLINE",message:error.message}}
   finally{if(revision===agentRevision){threadLoading=false;realtime.progressDue=!lastError;render()}}
+  if(revision===agentRevision&&!lastError)readReceivedConversation();
 }
 async function switchAgent(identity,targetThread=null){
   if(!agentMode||!state.agents?.some(agent=>agent.id===identity&&agent.enabled===true))return;
@@ -4678,14 +4952,18 @@ function dropTeamCards(event){
   if(items.length!==teamHitlView.items.length){teamHitlView={...teamHitlView,items};render()}
 }
 // Another Agent or a routine run opened a conversation with this one: import that RID once so it is listed, keeping the
-// open one.
-async function readReceivedConversation(rid){
+// open one. Without a RID: the whole received listing, read only after the Agent's conversation is shown because it
+// is a Hosted read (2-8 s on dev) that used to hold 「正在讀取這位助理的對話…」.
+async function readReceivedConversation(rid=null){
   const agent=selectedAgent,thread=selectedThread,key=scopeKey(rid);
-  if(realtime.receivedReads.has(key)||(state.composer?.threads||[]).some(item=>item.thread_id===rid))return;
+  if(realtime.receivedReads.has(key)||rid!==null&&
+    ((state.composer?.threads||[]).some(item=>item.thread_id===rid)||routineRunOf(rid)))return;
   realtime.receivedReads.add(key);
   try{
-    const query="?request_id="+encodeURIComponent(rid)+(thread?"&thread_id="+encodeURIComponent(thread):"");
-    const response=await agentFetch("/api/instructions/received"+query,{cache:"no-store",credentials:"same-origin"},agent);
+    const query=[rid!==null&&"request_id="+encodeURIComponent(rid),thread&&"thread_id="+encodeURIComponent(thread)]
+      .filter(Boolean).join("&");
+    const response=await agentFetch("/api/instructions/received"+(query&&"?"+query),
+      {cache:"no-store",credentials:"same-origin"},agent);
     const value=await response.json();
     if(response.ok&&agent===selectedAgent&&thread===selectedThread&&state.composer?.thread_id===thread&&
         value.composer?.thread_id===thread&&Array.isArray(value.composer.threads)){
@@ -5042,8 +5320,8 @@ function renderNativeHitlRules(){
 }
 function hitlRecordThread(entry){
   if(entry.thread_id===null)return "Team 待處理清單";
-  const thread=state.composer?.threads?.find(item=>item.thread_id===entry.thread_id);
-  return thread?`對話「${thread.label}」`:`對話 ${String(entry.selection?.call?.conversation_id||entry.thread_id).slice(0,8)}`;
+  const thread=state.composer?.threads?.find(item=>item.thread_id===entry.thread_id),run=routineRunOf(entry.thread_id);
+  return run?`對話「${routineRunLabel(run)}」`:thread?`對話「${thread.label}」`:`對話 ${String(entry.selection?.call?.conversation_id||entry.thread_id).slice(0,8)}`;
 }
 function hitlRecordChoice(command){
   if(command?.kind==="decision")return hitlDecisionText(command).replace(/^你/,"");
@@ -5197,13 +5475,13 @@ function hitlRuleDrafts(action){
 }
 // A routine card (propose_routine) shows the exact daily draft an allow saves; only the owner's click schedules it.
 const ROUTINE_CARD_REASON="排程一律要你在這張卡上按「允許這次」；助理說的話或你在對話裡的回覆都不算批准。"+
-  "批准後每天到點自動開一個新對話執行（不帶這段或前幾天的對話內容），結果會在對話選單的『排程』分組；"+
+  "批准後每天到點在這個對話自動執行（會接著這段對話的內容），執行中這段對話要等它跑完才能送新訊息；"+
   "每次執行時的操作仍照一般批准規則；要停用請到「助理清單右側的 ⚙ → 排程」。";
 function routineDraft(value){
   return typeof value?.local_time==="string"&&typeof value.time_zone==="string"&&typeof value.content==="string"?
     {local_time:value.local_time,time_zone:value.time_zone,content:value.content}:null;
 }
-function routineText(draft){return `每天 ${draft.local_time}（${draft.time_zone}）開新對話執行：「${draft.content}」`}
+function routineText(draft){return `每天 ${draft.local_time}（${draft.time_zone}）在這個對話執行：「${draft.content}」`}
 function hitlReason(review,rules){
   // A Foundry toolbox tool's own require_approval=always asks for every call; no Team rule is involved.
   if(review.source==="toolbox")
@@ -6079,12 +6357,18 @@ function renderComposer(){
   const threads=composer?.threads||[];
   el("conversation-picker").hidden=!threads.length;
   el("conversation").replaceChildren();
-  // Routine runs (one conversation each, 2026-10-23) sit in their own group; the server sends the newest 30 first.
+  // Each routine is one entry in its own group that opens its latest run (each run is still its own conversation,
+  // 2026-10-23); an earlier run opened from a reminder or its divider is listed under it while open.
   const routineGroup=document.createElement("optgroup");routineGroup.label="排程";
+  const openRun=routineRunOf(selectedThread);
   for(const thread of threads){
     const option=document.createElement("option");option.value=thread.thread_id;
     option.textContent=thread.sender_agent_id?`來自 ${groupName(thread.sender_agent_id)} 的交辦：${thread.label}`:thread.label;
     (thread.routine?routineGroup:el("conversation")).append(option);
+    if(thread.routine&&openRun?.series===thread.routine&&selectedThread!==thread.thread_id){
+      const earlier=document.createElement("option");earlier.value=selectedThread;earlier.textContent=routineRunLabel(openRun);
+      routineGroup.append(earlier);
+    }
   }
   if(routineGroup.children.length)el("conversation").append(routineGroup);
   el("conversation").value=selectedThread||"";
@@ -7167,7 +7451,12 @@ function renderConversation(tasks){
     return [imageTurns.includes(task),view?Boolean(view.loading):null,view?.automatic??false,view?.error?.code??null,
       (view?.entries||[]).map(entry=>[entry.number,entry.url])]};
   // The Taiwan date is in the key so that after midnight the next refresh adds dates to yesterday's times.
-  const key=JSON.stringify([scope,busy,threadLoading,taipeiDay(),messages.map(task=>[task.task_id,liveTextFor(task)!=="",task.instruction,task.agent_text,task.source,task.routine,task.routine_text,task.reply,
+  // Runs the owner asked to see that have no read here (dropped on a switch, or reopened since) are read again.
+  for(const [run,read] of routineEarlierView()?.shown||[])if(!read)readEarlierRoutineRun(run);
+  const routineView=routineEarlierView();
+  const routineKey=JSON.stringify(routineView&&[routineView.run.thread_id,routineView.hidden,routineView.shown.map(([run,read])=>
+    [run.thread_id,read?.loading??null,read?.error??null,Boolean(read?.tasks)])]);
+  const key=JSON.stringify([scope,busy,threadLoading,taipeiDay(),routineKey,messages.map(task=>[task.task_id,liveTextFor(task)!=="",task.instruction,task.agent_text,task.source,task.routine,task.routine_text,task.reply,
     task.continuation,task.continuation_text,task.continuation_state,task.continuation_error,task.continuation_usage,
     task.result,task.submission.state,task.submission?.intent?.created_at,task.admission,task.native_receipt,task.actions?.["submit-retry"]?.enabled,
     task.status?.data?.state,task.progress?.data?.state,task.progress?.data?.progress,task.cancellation,delegationText(task),
@@ -7183,7 +7472,11 @@ function renderConversation(tasks){
     messagePending(task.task_id),versionResends.has(scopeKey(task.task_id)),pendingCancellations.has(scopeKey(task.task_id)),
     hitlTurns.slots.has(task.task_id),hitlTurns.waiting.has(task.task_id)])]);
   if(key===conversationRenderKey)return;
-  conversationRenderKey=key;history.replaceChildren();inlineAttentionHosts.clear();turnMenus.clear();olderTurnObserver?.disconnect();
+  // Earlier runs grow above the open run: keep its divider where the owner sees it instead of jumping.
+  const held=conversationRenderKey!==null&&routineKey!==routineRenderKey?routineAnchor?.getBoundingClientRect?.().top:undefined;
+  conversationRenderKey=key;routineRenderKey=routineKey;history.replaceChildren();inlineAttentionHosts.clear();turnMenus.clear();olderTurnObserver?.disconnect();
+  routineAnchor=null;
+  if(routineView)history.append(...routineEarlierNodes(routineView));
   if(!messages.length){
     const empty=document.createElement("div");empty.className="welcome";
     const title=document.createElement("strong");title.textContent="想聊些什麼？";
@@ -7483,7 +7776,9 @@ function renderConversation(tasks){
     }
     turn.append(tools);history.append(turn);
   }
-  if(stick)scroll.scrollTop=scroll.scrollHeight;
+  const anchorTop=typeof held==="number"?routineAnchor?.getBoundingClientRect?.().top:undefined;
+  if(typeof anchorTop==="number")scroll.scrollTop+=anchorTop-held;
+  else if(stick)scroll.scrollTop=scroll.scrollHeight;
 }
 function renderProcessing(task){
   const snapshot=task?.progress?.data?.progress;
@@ -7940,7 +8235,10 @@ async function updateProgress(refreshChildren=false){
   const opening=runningOwnTurn()?null:openingTurn(),turn=runningOwnTurn()||opening;
   // A conversation just opened (or a hint) reads its whole history once, after the quick read of its latest turn:
   // a scheduled turn that ran meanwhile is none of this page's own turns, so only that read brings it in.
+  // The open-time read (readRoutineTurnsOnOpen) is still owed after this page's own turn turns out to have ended.
+  const owed=routineOpenReadOwed;
   if(!opening)realtime.progressDue=false;
+  if(!turn)routineOpenReadOwed=false;
   const revision=stateRevision,scope=agentRevision;
   if(opening){openReads.add(scopeKey(opening.task_id));openingRead=true}
   let fullRead=false,readTimer=null;
@@ -7982,7 +8280,7 @@ async function updateProgress(refreshChildren=false){
       // cancelled, busy) gets one whole-conversation read, which brings in continuations, blockers and history.
       const ended=turn&&state.tasks?.find(task=>task.task_id===turn.task_id);
       fullRead=Boolean(ended)&&!["accepted","started"].includes(ended.native_receipt?.status)&&
-        !(ended.native_receipt?.status==="completed"&&ended.reply);
+        (owed||!(ended.native_receipt?.status==="completed"&&ended.reply));
       const awaitingAppend=state.authentication==="AVAILABLE"&&(state.tasks||[]).find(task=>
         task.thread_id===state.composer?.thread_id&&
         (task.appends||[]).some(entry=>["accepted","sending"].includes(entry.status))&&
@@ -8039,6 +8337,7 @@ async function readState({progress=false}={}){
     if(value.selected_agent_id!==selectedAgent)throw new Error("Agent response scope differs");
   }
   state=value;render();refreshDelegations(true);
+  readRoutineTurnsOnOpen();
 }
 function threadQuery(){return selectedThread?"?thread_id="+encodeURIComponent(selectedThread):""}
 async function run(path,body={},messageScope=null){
@@ -8101,7 +8400,7 @@ async function run(path,body={},messageScope=null){
     try{
       if(sameAgentLogin()||sameLogin()){
         if(sameLogin()&&agentMode&&selectedAgent!==null&&scopeAvailable())
-          await loadAgentState(selectedAgent,selectedThread,agentRevision);
+          {await loadAgentState(selectedAgent,selectedThread,agentRevision);readReceivedConversation()}
         else if(created!==null&&result?.composer?.thread_id===created&&conversationOpening===opening&&
             state.authentication==="AVAILABLE"&&
             (!agentMode||result.agent_mode===true&&result.selected_agent_id===selectedAgent)){
@@ -8626,6 +8925,94 @@ async function readOlderTurn(task){
     if(live()){conversationRenderKey=null;render()}
     if(live()&&olderTurnQueue.length)queueOlderTurns([]);
   }
+}
+// Neal 2026-11-30: each routine reads as one thread. The menu lists a routine once (its runs, oldest first, ride on
+// that entry); an open run shows the routine's earlier runs above it, read only when the owner asks, as history.
+function routineRunOf(id){
+  for(const thread of state?.composer?.threads||[]){
+    const run=(thread.routine?.runs||[]).find(item=>item.thread_id===id);
+    if(run)return {series:thread.routine,run};
+  }
+  return null;
+}
+function routineRunLabel({series,run}){return `排程 ${run.local_time}：${series.label}`}
+const ROUTINE_EARLIER_STEP=5,routineEarlierReads=new Map();
+let routineEarlier={thread:null,count:0},routineAnchor=null,routineRenderKey=null;
+function clearRoutineEarlier(){routineEarlierReads.clear();routineEarlier={thread:null,count:0}}
+function routineEarlierView(){
+  const found=routineRunOf(selectedThread);
+  if(!found)return null;
+  const index=found.series.runs.indexOf(found.run),count=routineEarlier.thread===selectedThread?routineEarlier.count:0;
+  const from=Math.max(0,index-count);
+  return {...found,hidden:from,shown:found.series.runs.slice(from,index).map(run=>[run,routineEarlierReads.get(scopeKey(run.thread_id))])};
+}
+function showEarlierRoutineRuns(){
+  const count=routineEarlier.thread===selectedThread?routineEarlier.count:0;
+  routineEarlier={thread:selectedThread,count:count+ROUTINE_EARLIER_STEP};
+  render();
+}
+async function readEarlierRoutineRun(run){
+  const {agent,live}=turnReadScope(),key=scopeKey(run.thread_id,agent);
+  routineEarlierReads.set(key,{loading:true});
+  let read={error:true};
+  try{
+    // The run's thread is its first RID: this one light turn read brings its reply and the run's turns, and leaves
+    // the open conversation as it is.
+    const response=await agentFetch(`/api/instructions/${encodeURIComponent(run.thread_id)}/status`,
+      {cache:"no-store",credentials:"same-origin"},agent);
+    const value=await response.json();
+    if(response.ok)read={tasks:(value.tasks||[]).filter(task=>task.thread_id===run.thread_id)};
+  }catch{}
+  finally{
+    if(live())routineEarlierReads.set(key,read);else routineEarlierReads.delete(key);
+    render();
+  }
+}
+function routineRunDivider(run){
+  const divider=document.createElement("p");divider.className="muted";divider.setAttribute("data-routine-divider",run.thread_id);
+  divider.textContent=`排程 ${run.local_time}`;
+  if(run.thread_id!==selectedThread){
+    const open=document.createElement("button");open.textContent="打開這次執行";
+    open.addEventListener("click",()=>switchThread(run.thread_id));divider.append(open);
+  }
+  return divider;
+}
+function earlierRoutineTurn(task){
+  const turn=document.createElement("div");turn.className="turn";
+  const speaker=document.createElement("p");speaker.className=task.instruction==null?"speaker agent-source":"speaker user";
+  speaker.textContent=task.routine?"排程觸發（不是你的新訊息）":task.continuation?"自動接續（不是新訊息）":
+    task.source?"Agent 訊息（不是你的原話）":"你";
+  const instruction=document.createElement("p");instruction.className="user-message"+(task.instruction==null?" agent-message":"");
+  instruction.textContent=task.instruction??task.agent_text??task.continuation_text??task.routine_text;
+  const agent=document.createElement("p");agent.className="speaker";agent.textContent="助理";
+  const reply=document.createElement("div");reply.className="assistant-message";
+  if(task.reply?.data?.text?.trim())fillMarkdown(reply,task.reply.data.text);
+  else reply.textContent="這則回覆沒有在這裡載入；可按「打開這次執行」查看。";
+  turn.append(speaker,instruction,agent,reply);
+  return turn;
+}
+function routineEarlierNodes(view){
+  const nodes=[];
+  if(view.hidden){
+    const more=document.createElement("button");more.textContent="顯示較早的執行";more.setAttribute("data-routine-earlier","");
+    more.addEventListener("click",showEarlierRoutineRuns);nodes.push(more);
+  }
+  for(const [run,read] of view.shown){
+    nodes.push(routineRunDivider(run));
+    if(read?.tasks)for(const task of read.tasks.filter(task=>typeof(task.instruction??task.agent_text??
+      task.continuation_text??task.routine_text)==="string"))nodes.push(earlierRoutineTurn(task));
+    else{
+      const note=document.createElement("p");note.className="muted";nodes.push(note);
+      note.textContent=read?.loading?"正在載入…":read?.error?"沒有讀到這次執行。":"";
+      // A failed read is read again only on this click.
+      if(!read?.loading){
+        const again=document.createElement("button");again.textContent="重新讀取";
+        again.addEventListener("click",()=>{readEarlierRoutineRun(run);render()});note.append(again);
+      }
+    }
+  }
+  routineAnchor=routineRunDivider(view.run);nodes.push(routineAnchor);
+  return nodes;
 }
 // A turn's public steps are read when the owner opens them (and with the turn's own /status reads).
 const progressOpened=new Set();
@@ -9155,6 +9542,8 @@ document.addEventListener("click",event=>{
 },true);
 el("task").addEventListener("change",()=>{selected=el("task").value;lastError=null;render()});
 async function switchThread(thread){
+  // The run being opened may get new turns there; its copy shown under a later run is read again next time.
+  routineEarlierReads.delete(scopeKey(thread));
   if(draftId!==null)inputDrafts.set(scopeKey(draftId),el("instruction").value);
   clearDelegationViews();
   clearServerFollowingState();
@@ -9211,6 +9600,16 @@ el("team-mcp-read").addEventListener("click",()=>{
   teamMcpNote="";teamMcpError=null;teamMcpUnavailable=false;teamMcpTask("read",(revision,agent)=>loadTeamMcp(revision,agent));
 });
 el("team-mcp-retry").addEventListener("click",()=>{if(!el("team-mcp-retry").disabled)retryTeamMcp()});
+el("team-models-read").addEventListener("click",()=>{
+  if(el("team-models-read").disabled)return;
+  teamModels.note="";teamModels.error=null;teamModelsTask("read",loadTeamModels);
+});
+el("team-models-retry").addEventListener("click",()=>{if(!el("team-models-retry").disabled)retryTeamModel()});
+el("team-models-submit").addEventListener("click",()=>{if(!el("team-models-submit").disabled)submitTeamModelFacts()});
+el("team-models-cancel").addEventListener("click",()=>{
+  if(!el("team-models-cancel").disabled){closeTeamModelForm();renderSettings()}
+});
+for(const field of TEAM_MODEL_FIELDS)el(field.id).addEventListener(field.kind==="flag"?"change":"input",()=>renderSettings());
 el("team-connectors-read").addEventListener("click",()=>{
   if(el("team-connectors-read").disabled)return;
   teamConnectorsNote="";teamConnectorsError=null;teamConnectorsUnavailable=false;teamConnectorsOwnerOnly=false;
@@ -9313,17 +9712,21 @@ el("model-lock-new-conversation").addEventListener("click",()=>{
   const wanted=modelLockNotice?.wanted;
   if(!el("model-lock-new-conversation").disabled&&wanted)openNewConversation(wanted);
 });
-el("refresh-models").addEventListener("click",async()=>{
-  if(el("refresh-models").disabled)return;
+el("refresh-models").addEventListener("click",()=>rereadModels());
+// The composer's model menu, read again (also after the 模型 tab enables or disables a deployment); true once read.
+async function rereadModels(){
+  if(el("refresh-models").disabled)return false;
   const revision=++stateRevision;
   try{
     const response=await agentFetch("/api/instructions/models"+threadQuery(),{cache:"no-store",credentials:"same-origin"});
     const value=await response.json();
-    if(revision!==stateRevision)return;
-    if(!response.ok)lastError=value.error||{code:"MODELS_INVALID"};else{state=value;lastError=null}
+    if(revision!==stateRevision)return false;
+    if(!response.ok)lastError=value.error||{code:"MODELS_INVALID"};else{state=value;lastError=null;readReceivedConversation()}
+    return response.ok;
   }catch(error){if(revision===stateRevision)lastError={code:"LOCAL_OFFLINE",message:error.message}}
   finally{if(revision===stateRevision)render()}
-});
+  return false;
+}
 el("refresh-agents").addEventListener("click",refreshAgentDirectory);
 // Onboarding is a thin view of the local record; every continue reuses the original request ID and body.
 const ONBOARDING_ROLE_MAX=2048,ONBOARDING_ACTIVE=new Set(["admitted","creating","registered"]);

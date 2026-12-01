@@ -8,7 +8,7 @@ import pytest
 
 from shared_context.behavior_assistant_boundary import AssistantModelBoundary
 from shared_context.behavior_sdk_files import SdkSessionFiles
-from shared_context.m2_copilot import run_copilot
+from shared_context.m2_copilot import ToolFailure, run_copilot
 from shared_context.native_sdk import NativeToolOutputPage, tool_output_reader
 from shared_context.native_turns import NativeTurnControl
 from test_m2_copilot import ScriptedEndpoint, runtime_path, workspace
@@ -91,3 +91,32 @@ def test_pinned_sdk_reads_output_range_and_directory_but_not_private_state(works
     assert "original-output-line-100" not in original
     assert PRIVATE not in json.dumps(requests)
     assert files.files["temp/offline-copilot-tool-output.txt"] == content
+
+
+def test_read_tool_output_misses_reach_model_as_correctable_hints():
+    """A wrong offset or a missing saved file is a fixable argument, not a refusal that stops the whole task."""
+    files = SdkSessionFiles("offline-tool-output")
+    tool = tool_output_reader(files, NativeTurnControl())
+
+    async def refused(**arguments):
+        with pytest.raises(ToolFailure) as failure:
+            await tool.handler({"session_id": files.session_id, "arguments": arguments})
+        return failure.value.public_code
+
+    async def codes():
+        await files.write_file(OUTPUT_PATH, "short")
+        return (await refused(path=OUTPUT_PATH, offset=6), await refused(path="/session-state/temp/gone.txt"),
+                await refused(path="/session-state/private.txt"))
+
+    assert asyncio.run(codes()) == ("SDK_TOOL_OUTPUT_RANGE", "SDK_TOOL_OUTPUT_MISSING", "SDK_TOOL_OUTPUT_SCOPE")
+    boundary = AssistantModelBoundary(lambda _: None, text_reply=True,
+                                      capability_results={"read_tool_output": NativeToolOutputPage})
+    shown = boundary.public_tool_failure("read_tool_output", "SDK_TOOL_OUTPUT_RANGE")
+    assert shown.startswith("Invalid arguments [SDK_TOOL_OUTPUT_RANGE]") and "next_offset" in shown
+    assert "Authority refused" not in shown and "Do not claim completion" not in shown
+    shown = boundary.public_tool_failure("read_tool_output", "SDK_TOOL_OUTPUT_MISSING")
+    assert shown.startswith("File not found [SDK_TOOL_OUTPUT_MISSING]") and "do not rerun" in shown
+    assert "Authority refused" not in shown and "Do not claim completion" not in shown
+    # Outside /session-state/temp is an access boundary: it stays a refusal.
+    assert boundary.public_tool_failure("read_tool_output", "SDK_TOOL_OUTPUT_SCOPE").startswith(
+        "Authority refused the action [SDK_TOOL_OUTPUT_SCOPE]")

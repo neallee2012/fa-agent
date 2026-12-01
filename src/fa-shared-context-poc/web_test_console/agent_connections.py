@@ -277,13 +277,14 @@ class AgentConsoles:
             "template_tools_available": False, "template_selections": [], "template_selection_error": None,
             "routines_available": False}, None)
 
-    def authenticate(self, automatic=False):
+    def authenticate(self, automatic=False, background=False):
         with self.lock:
             prior = self.default.vault
-            result = self.default.authenticate(automatic=automatic, load_models=False)
+            result = self.default.authenticate(automatic=automatic, load_models=False, background=background)
             for console in self.consoles.values():
                 console.vault = self.default.vault
-            refresh = not automatic or self.default.vault is not prior
+            # A renewal with no page open reads nothing from the backend; the next page load reads the directory.
+            refresh = not background and (not automatic or self.default.vault is not prior)
         if refresh:
             try:
                 self.refresh_directory()

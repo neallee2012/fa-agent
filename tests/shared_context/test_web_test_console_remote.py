@@ -417,6 +417,29 @@ def test_local_console_keeps_its_loopback_cookie_and_never_calls_the_remote_hook
     assert remote_host.get("/").status_code == 403
 
 
+def test_only_a_local_console_renews_its_sign_in_with_no_page_open(picker_api, monkeypatch, tmp_path):
+    import threading
+    import time
+    from fastapi.testclient import TestClient
+    from web_test_console.bridge import create_app
+
+    def renewing():
+        return any(item.name == "fa-console-sign-in" and item.is_alive() for item in threading.enumerate())
+
+    c = picker_api
+    with _remote_ui(c, monkeypatch, [], tmp_path / "remote" / "console.sqlite3"):
+        assert not renewing(), "remote mode takes the token from each request, so there is nothing to renew alone"
+    monkeypatch.undo()
+    app = create_app(c.config, c.journal, backend=c.backend, token_provider=lambda: c.h.headers()["Authorization"][7:],
+                     clock=lambda: c.h.time, environment="OFFLINE_TEST", instruction_connection=c.connection)
+    with TestClient(app, base_url="http://127.0.0.1:8765"):
+        assert renewing()
+    deadline = time.monotonic() + 5
+    while renewing() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert not renewing(), "stops at shutdown"
+
+
 def test_serve_remote_pins_owner_and_state_root_before_it_starts(picker_api, tmp_path, monkeypatch):
     from web_test_console import __main__ as launcher
     from web_test_console import remote

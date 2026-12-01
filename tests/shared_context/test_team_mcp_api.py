@@ -342,6 +342,19 @@ def test_plaintext_secret_url_is_refused_with_team_mcp_code(team_mcp):
     assert refused.status_code == 422 and code(refused) == "TEAM_MCP_PLAINTEXT_SECRET"
 
 
+def test_a_tool_name_is_bounded_only_by_the_64_character_model_function_name(team_mcp):
+    c = team_mcp
+    # Official Azure MCP Server tool names that a 32-character bound used to refuse.
+    long_tools = ("monitor_traces_query_analyze-top-attributes", "resourcehealth_availability-status_get")
+    added = post(c, change(c, "ad" * 16, "add", "azmcp", tools=long_tools))
+    assert added.status_code == 200, added.text
+    assert c.foundry.created[0]["tools"][0]["allowed_tools"] == sorted(long_tools)
+    fits = "t" * (64 - len("team-azmcp-"))
+    assert post(c, change(c, "ae" * 16, "modify", "azmcp", tools=(fits,))).status_code == 200
+    over = post(c, change(c, "af" * 16, "modify", "azmcp", tools=(fits + "t",)))
+    assert over.status_code == 422 and len(c.foundry.created) == 2
+
+
 def test_foundry_403_and_definite_400_create_nothing(team_mcp):
     c = team_mcp
     c.foundry.fail["create_before"] = 403

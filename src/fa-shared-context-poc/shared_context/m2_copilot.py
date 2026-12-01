@@ -1292,6 +1292,36 @@ def _log_mcp_status(value):
         "error": None if error is None else str(error)[:300]}, sort_keys=True))
 
 
+# userinfo and query/fragment go; scheme, host and path stay so the failing endpoint is still visible.
+_URL = re.compile(r"(https?://)(?:[^\s/?#@]*@)?([^\s?#]*)([?#]\S*)?", re.IGNORECASE)
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+
+
+def _log_session_error(value, job_id):
+    """The SDK's own session.error, which the retained event drops: identifier fields and a redacted message."""
+    from .behavior_assistant_progress import _CREDENTIAL
+    from .behavior_http_diagnostics import _PROVIDER_IDENTIFIER
+    from .memory_redaction import redact_secrets
+    data = value.get("data") if isinstance(value.get("data"), dict) else {}
+
+    def identifier(key):
+        item = data.get(key)
+        return item if type(item) is str and _PROVIDER_IDENTIFIER.fullmatch(item) else None
+
+    status = data.get("status_code")
+    # The first cut bounds the regex work on the SDK's event task (email backtracking is quadratic in length).
+    message = data.get("message")[:4000] if isinstance(data.get("message"), str) else ""
+    message = _URL.sub(lambda match: match[1] + match[2] + ("?[REDACTED]" if match[3] else ""), message)
+    # Redact before the final cut, so a cut never leaves half a token the patterns no longer recognize.
+    message = _EMAIL.sub("[EMAIL]", _CREDENTIAL.sub("[REDACTED]", redact_secrets(message)[0]))[:500]
+    logging.getLogger(__name__).warning("FA_NATIVE_SDK_SESSION_ERROR %s", json.dumps({
+        "job_id": job_id, "error_type": identifier("error_type"), "error_code": identifier("error_code"),
+        "status_code": status if type(status) is int and 100 <= status <= 599 else None,
+        "provider_error_code": identifier("provider_error_code"),
+        "provider_error_type": identifier("provider_error_type"), "message": message,
+    }, separators=(",", ":")))
+
+
 def _is_png_item(item):
     return isinstance(item, dict) and item.get("mime_type") == "image/png" and isinstance(item.get("data"), str)
 
@@ -1376,6 +1406,9 @@ class _TurnHandlers:
         self.public_names = set(prepared.specs) | (set() if session is None else
                                                    set(session.mcp_tools) | set(session.builtin_tools))
         self.live_text = None
+        from .behavior_timing import current_work
+        # The SDK calls emit on its own task, so this turn's FA_TIMING ID is kept from here.
+        self.timing_job = current_work()
         if turn.instruction and turn.behavior_boundary is not None and turn.native_assembly is not None:
             # Native turns only: the Responses handler shows this text as a display-only preview (RTT B).
             from .live_text import LiveText
@@ -1453,6 +1486,7 @@ class _TurnHandlers:
             retained["public_progress"] = projection.model_dump(mode="json")
         if retained["type"] == "session.error":
             boundary.record_failure(None, phase="sdk_event")
+            _log_session_error(value, self.timing_job)
         if retained["type"] in {"m2.provider_failed", "session.error"} and boundary.failure is not None:
             retained["diagnostic"] = dict(boundary.failure)
         return retained, preview

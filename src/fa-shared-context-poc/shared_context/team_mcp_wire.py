@@ -28,7 +28,7 @@ TEAM_ENTRY_PREFIX = "team-"
 MAX_SECRET_CHARS = 4096
 
 _SERVER_LABEL = r"^[A-Za-z][A-Za-z0-9_]{0,20}$"
-_TEAM_TOOL_NAME = r"^[A-Za-z0-9_-]{1,32}$"
+_TEAM_TOOL_NAME = r"^[A-Za-z0-9_-]{1,64}$"
 _CONNECTION_NAME = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
 _TOOLBOX_VERSION = r"^[A-Za-z0-9._-]{1,64}$"
 _HEADER_NAME = r"^[A-Za-z0-9][A-Za-z0-9-]{0,63}$"

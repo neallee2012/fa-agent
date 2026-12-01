@@ -125,9 +125,9 @@ def test_api_clock_admits_the_original_occurrence_without_becoming_the_owner(rou
     assert original.routine.owner_oid == case.c.human.oid
     assert original.routine.occurrence.approved_version == "definition-1"
     assert original.routine.occurrence.definition_sha256 == saved.json()["definition_sha256"]
-    # 2026-10-23 (Neal: 不需要接續前一天): the run opens its own conversation, named in its origin and reply.
-    assert original.command.conversation_id is None
-    assert original.conversation_id == original.routine.conversation_id == reply["conversation_id"] != "native-cid"
+    # 2026-12-01 (Neal 甲): the run continues the conversation the routine was approved in.
+    assert (original.command.conversation_id, original.conversation_id, original.routine.conversation_id,
+            reply["conversation_id"]) == ("native-cid",) * 4
     assert "capture" not in reply and "content" not in reply
     case.remote.completed(original.request_id)
     before = len([1 for _, command in case.remote.calls if command.operation == "routine_receive"])
@@ -232,10 +232,9 @@ def test_lost_admission_response_remains_due_under_the_same_rid_after_the_next_d
 
 
 @pytest.mark.parametrize("routine_api", ["clock"], indirect=True)
-def test_each_run_opens_its_own_conversation_and_a_retried_dispatch_reuses_it(routine_api, monkeypatch):
-    """Neal 2026-10-23 「不需要接續前一天」: stage's daily run on A appended to one conversation and its first model input
-    grew 189K -> 306K tokens until gpt-6.1-sol's TPM refused it. Each run now opens its own conversation; the CID is
-    fixed in the run's intent, so a retry of the same RID keeps it."""
+def test_each_run_continues_the_approval_conversation_and_a_retried_dispatch_reuses_it(routine_api, monkeypatch):
+    """Neal 2026-12-01 (甲): every run is a turn of the conversation the owner approved the routine in (2026-10-23..
+    12-01 each run opened its own). A retry of the same RID sends the same bytes into that conversation."""
     from shared_context.behavior_native_turn_wire import NATIVE_REQUEST, NativeRoutineSubmit
 
     case = routine_api
@@ -250,7 +249,7 @@ def test_each_run_opens_its_own_conversation_and_a_retried_dispatch_reuses_it(ro
         if isinstance(command, NativeRoutineSubmit):
             sent.append(command)
             if refuse[0]:
-                # Refused before admission: no receipt, so only the API's own intent holds this run's CID.
+                # Refused before admission: no receipt, so only the API's own intent holds this run.
                 return httpx.Response(409, json={"error": {"code": "AGENT_VERSION_FOLLOWING", "not_dispatched": True}})
         return case.remote(request)
 
@@ -272,9 +271,8 @@ def test_each_run_opens_its_own_conversation_and_a_retried_dispatch_reuses_it(ro
     second = case.trigger({"routine_id": "daily-summary", "scheduled_for": tomorrow.isoformat()})
     assert second.status_code == 202, second.text
     runs = [case.remote.records[value.json()["request_id"]] for value in (first, second)]
-    assert [run.command.conversation_id for run in runs] == [None, None]
-    assert len({"native-cid", *(run.conversation_id for run in runs)}) == 3
-    assert [run.conversation_id for run in runs] == [run.routine.conversation_id for run in runs]
+    assert [(run.command.conversation_id, run.conversation_id, run.routine.conversation_id) for run in runs] == [
+        ("native-cid",) * 3] * 2
 
 
 @pytest.mark.parametrize("routine_api", ["clock"], indirect=True)
@@ -429,7 +427,7 @@ def test_a_routine_turn_runs_on_its_conversations_model_not_the_project_default(
 
 @pytest.mark.parametrize("routine_api", ["clock"], indirect=True)
 def test_a_run_keeps_the_approval_conversations_settings_after_the_team_template_changes(routine_api):
-    """A run opens a new conversation, but it must not take the Team's current new-conversation
+    """A run must not take the Team's current new-conversation
     template, or role, skills, capabilities, connectors or channel would change without the owner approving again."""
     from shared_context.behavior_agent_template import AgentTemplate, TemplateSettings, export_template
     from shared_context.behavior_profile_selection import SelectConversationProfile, select_profile
@@ -450,7 +448,7 @@ def test_a_run_keeps_the_approval_conversations_settings_after_the_team_template
     result = case.trigger({"routine_id": "daily-summary", "scheduled_for": due.isoformat()})
     assert result.status_code == 202, result.text
     run = case.remote.records[result.json()["request_id"]]
-    assert run.conversation_id != "native-cid" and run.command.conversation_id is None
+    assert run.conversation_id == run.command.conversation_id == "native-cid"
     assert (run.capture.template, run.capture.profile_selection_id) == (approved.template, approved.profile_selection_id)
     assert run.capture.model_copy(update={"sdk_start_code_sha256": approved.sdk_start_code_sha256}) == approved
 
@@ -480,6 +478,8 @@ def test_owner_can_observe_a_scheduled_original_before_it_has_completed_history(
         "kind": "daily", "time_zone": "UTC", "local_time": due.strftime("%H:%M")})
     assert case.client.post(case.routine_prefix + "/definitions", json=definition, headers=case.headers).status_code == 200
     case.c.h.time = due + timedelta(seconds=1)
+    # A run saved 2026-10-23..12-01 in its own conversation: still listed in the approval conversation too.
+    reserve_fresh(case, due)
     admitted = case.trigger({
         "routine_id": "daily-summary", "scheduled_for": due.isoformat()}).json()
     before = dict(case.remote.records)
@@ -502,6 +502,23 @@ def test_owner_can_observe_a_scheduled_original_before_it_has_completed_history(
     done = case.client.post(case.routine_prefix + "/reminders", headers=case.read_headers,
                             json={"conversation_id": "native-cid"})
     assert done.status_code == 200 and done.json().get("routine_turns", []) == []
+
+
+def reserve_fresh(case, scheduled_for, conversation_id="native-run-own", capture=None):
+    """An intent as saved 2026-10-23..12-01: no command CID, the run's own conversation named in its origin."""
+    from shared_context.behavior_native_responses_api import turn_profile
+    from shared_context.behavior_native_turn_wire import NativeAgentCommand, NativeRoutineSubmit
+    from shared_context.native_routine_wire import routine_origin_for
+    from shared_context.native_routines import NativeRoutineService
+
+    agent_id = case.foundry.target.agent_id
+    service, control = NativeRoutineService(case.composition, enabled=True), case.c.control
+    definition = service._current_definition(control, agent_id, "daily-summary")
+    origin = routine_origin_for(definition, scheduled_for, conversation_id=conversation_id)
+    capture = capture or case.remote.records["human-seed"].capture
+    command = NativeAgentCommand(request_id=origin.request_id, content=definition.content, model=capture.model.id)
+    return service._reserve(control, agent_id, definition, NativeRoutineSubmit(
+        command=command, capture=capture, routine=origin, state_profile=turn_profile(capture))).submission
 
 
 def reserve_continuing(case, scheduled_for, conversation_id="native-cid"):

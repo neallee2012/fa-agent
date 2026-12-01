@@ -155,6 +155,21 @@ def _stream_error(event):
     return None
 
 
+def _late_stream_error(raw):
+    """The first provider error in a Responses stream whose start held none, or None."""
+    try:
+        for data in SseDataEvents().feed(raw):
+            try:
+                error = _stream_error(json.loads(data))
+            except (ValueError, UnicodeError):
+                continue
+            if error is not None:
+                return error
+    except Exception:  # observation only, like responses_usage: never the stream's own outcome
+        return None
+    return None
+
+
 class _Resumed:
     """A streamed response with the bytes already read put back in front, unchanged."""
 
@@ -303,6 +318,7 @@ class DirectResponses:
         log = logging.getLogger(__name__)
         attempt_id = None
         started, recorded = perf_counter(), set()
+        scan_late = False
 
         def timed(phase, outcome):
             # FA_TIMING once per phase and request: elapsed and outcome only, never body, token or headers.
@@ -350,6 +366,7 @@ class DirectResponses:
                                 "FA_MODEL_DIRECT_HTTP_FAILURE status=200 wire_api=%s model=%s %s %s attempts=%s "
                                 "before_output=False in_stream=true", self.wire_api, _field(self.model),
                                 _error_fields({"error": error}), _request_shape(body), attempt + 1)
+                        scan_late = error is None
                         source = _Resumed(response, head, rest)
                         break
                     await response.aclose()
@@ -418,6 +435,16 @@ class DirectResponses:
                               **_provider_error(value))
             sender = self
 
+            def late_failure(raw):
+                # Foundry may also fail the stream after output began (stage 11-30: rate_limit_exceeded); the
+                # runtime gets it unchanged and it is never resent. Fixed identifiers only, never the message.
+                error = _late_stream_error(bytes(raw)) if scan_late else None
+                if error is not None:
+                    log.warning(
+                        "FA_MODEL_DIRECT_HTTP_FAILURE status=200 wire_api=%s model=%s %s %s attempts=%s "
+                        "before_output=False in_stream=true mid_stream=true", sender.wire_api, _field(sender.model),
+                        _error_fields({"error": error}), _request_shape(body), attempt + 1)
+
             class MeteredStream(BoundedStream):
                 reading = False
 
@@ -442,11 +469,13 @@ class DirectResponses:
                             yield chunk
                     except BaseException:
                         ended("failed")
+                        late_failure(raw)
                         if observation is not None:
                             observation.ended(attempt_id, state="interrupted")
                         raise
                     # Reached only when the whole stream was read; an abandoned stream stays unmeasured.
                     ended("returned")
+                    late_failure(raw)
                     counts = (responses_usage(bytes(raw)) if sender.wire_api == "responses"
                               else completions_usage(bytes(raw)))
                     if counts is not None:

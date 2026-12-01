@@ -61,7 +61,9 @@ def team_console(request, tmp_path, monkeypatch):
     transport = _LocalHttp(c.api.client)
     calls, pages = [], []
 
-    def page(*, limit=20, continuation=None, modified_since=None):
+    def page(*, limit=20, continuation=None, modified_since=None, key_range=None):
+        if key_range is not None:
+            return (), None  # no open-card row yet: the API keeps the window scan below
         assert modified_since is not None and modified_since.utcoffset().total_seconds() == 0
         pages.append((limit, continuation))
         return [(identifier, c.hitl.service.store.read_record(identifier))

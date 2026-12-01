@@ -7,7 +7,7 @@ import pytest
 from test_conversation_transfer_startup import synthetic_standing_v1
 from instruction_flow_helpers import instruction_models
 from test_m3_auth import jwk_client, signing_key, token
-from test_native_routine_api import clock_call, daily_definition
+from test_native_routine_api import clock_call, daily_definition, reserve_fresh
 from test_native_turn_api import native_api
 from test_web_test_console_native import first, native_console, progress, send
 from test_web_test_console_hitl import hitl_console, route, ui_post
@@ -47,15 +47,12 @@ def test_progress_finds_the_scheduled_original_without_a_human_submit_or_retry_b
         "routine_id": "daily-summary", "scheduled_for": due.isoformat()})
     assert admitted.status_code == 202, admitted.text
     rid = admitted.json()["request_id"]
-    # 2026-10-23: the run is its own conversation; the owner's list names it by its scheduled local time.
-    listed = case.ui.client.get("/api/instructions/models?thread_id=" + draft["thread_id"])
+    # 2026-12-01 (Neal 甲): the run is a turn of the approval conversation, so the 排程 group does not list it.
+    listed = case.ui.client.get("/api/instructions/received?thread_id=" + draft["thread_id"])
     assert listed.status_code == 200, listed.text
-    assert next(thread["label"] for thread in listed.json()["composer"]["threads"] if thread["thread_id"] == rid) == (
-        f"排程 {due:%m-%d %H:%M}：Read the original work.")
-    home = progress(case, draft["thread_id"]).json()
-    assert not any(item["task_id"] == rid for item in home["tasks"])
+    assert not any(thread["thread_id"] == rid or thread.get("routine") for thread in listed.json()["composer"]["threads"])
     before = len(case.calls)
-    updated = progress(case, rid)
+    updated = progress(case, draft["thread_id"])
     assert updated.status_code == 200, updated.text
     view = updated.json()
     task = next((item for item in view["tasks"] if item["task_id"] == rid), None)
@@ -71,8 +68,8 @@ def test_progress_finds_the_scheduled_original_without_a_human_submit_or_retry_b
 
 
 def test_a_run_needing_attention_is_listed_in_the_approval_conversation_pointing_to_its_own(routine_console, signing_key):
-    """A run waiting on its approval card (or with no final state yet) shows only inside its own new
-    conversation, and the list imports runs only on Agent open. The conversation the routine was approved in keeps a
+    """A run saved 2026-10-23..12-01 opened its own conversation. Waiting on its approval card (or with no final state
+    yet) it shows only inside that conversation, and the list imports runs only on Agent open. The conversation the routine was approved in keeps a
     reminder naming the run, which also brings the run's conversation into the list."""
     case = routine_console
     draft = first(case)
@@ -86,6 +83,7 @@ def test_a_run_needing_attention_is_listed_in_the_approval_conversation_pointing
     owner = case.c.h.headers(signing_key, "Behavior.Read Behavior.Approve")
     assert case.api.client.post(prefix + "/definitions", json=body, headers=owner).status_code == 200
     case.c.h.time = due + timedelta(seconds=2)
+    reserve_fresh(case.api, due, capture=case.api.remote.records[draft["request_id"]].capture)
     admitted = clock_call(case.api.composition, case.api.foundry.target.agent_id, "trigger", {
         "routine_id": "daily-summary", "scheduled_for": due.isoformat()})
     assert admitted.status_code == 202, admitted.text
@@ -96,10 +94,11 @@ def test_a_run_needing_attention_is_listed_in_the_approval_conversation_pointing
     assert home.status_code == 200, home.text
     label = f"排程 {due:%m-%d %H:%M}：Read the original work."
     assert home.json()["composer"]["routines"]["runs"] == [{
-        "thread_id": rid, "status": "started",
+        "thread_id": rid, "status": "started", "routine_id": "daily-summary",
         "scheduled_for": due.isoformat(), "local_time": f"{due:%m-%d %H:%M}", "label": label}]
     assert not any(item["task_id"] == rid for item in home.json()["tasks"])
-    assert next(thread for thread in home.json()["composer"]["threads"] if thread["thread_id"] == rid)["label"] == label
+    assert next(thread for thread in home.json()["composer"]["threads"] if thread["thread_id"] == rid)["routine"][
+        "routine_id"] == "daily-summary"
     # A row the previous head wrote has no routine_id in its intent; it still lists.
     journal = case.ui.console.journal
     saved = journal.get(rid, RECEIVED_PHASE)
@@ -109,8 +108,10 @@ def test_a_run_needing_attention_is_listed_in_the_approval_conversation_pointing
                    (canonical(saved["intent"]).decode(), rid, RECEIVED_PHASE))
     again = progress(case, draft["thread_id"])
     assert again.status_code == 200, again.text
-    assert [run["thread_id"] for run in again.json()["composer"]["routines"]["runs"]] == [rid]
-    assert next(thread for thread in again.json()["composer"]["threads"] if thread["thread_id"] == rid)["label"] == label
+    assert [(run["thread_id"], run["label"]) for run in again.json()["composer"]["routines"]["runs"]] == [(rid, label)]
+    # Its finished receipt still names the routine, so it stays in the routine's one entry.
+    assert next(thread for thread in again.json()["composer"]["threads"] if thread["thread_id"] == rid)["routine"][
+        "routine_id"] == "daily-summary"
     run = progress(case, rid).json()
     assert run["composer"]["conversation_id"] == admitted.json()["conversation_id"]
     assert run["composer"]["routines"]["runs"] == []

@@ -76,7 +76,7 @@ class NativeRoutineOrigin(WireModel):
             self.tenant_id, self.team_id, self.agent_id, self.occurrence.routine_id, self.occurrence.scheduled_for)
 
     def check_command(self, command, *, continuation=False):
-        # No command CID: this run opens its own conversation, named by ``conversation_id`` (2026-10-23).
+        # No command CID: a run saved 2026-10-23..12-01 opened its own conversation, named by ``conversation_id``.
         if (command.conversation_id not in (None, self.conversation_id)
                 or not continuation and command.request_id != self.request_id
                 or hashlib.sha256(command.content.encode("utf-8")).hexdigest() != self.content_sha256):
@@ -273,7 +273,8 @@ class NativeRoutineCurrent(NativeRoutineCheck):
 
 
 def routine_origin_for(definition, scheduled_for, *, conversation_id):
-    """``conversation_id`` is this run's own conversation; a run saved before 2026-10-23 names the definition's."""
+    """``conversation_id`` is the run's conversation: the definition's (before 2026-10-23 and from 12-01), or the
+    run's own (saved 2026-10-23..12-01)."""
     if definition.kind != "routine":
         raise Problem(403, "NATIVE_ROUTINE_ATTENTION_ONLY", "a reminder cannot dispatch another Agent turn")
     return NativeRoutineOrigin(
@@ -333,8 +334,7 @@ class NativeRoutineProposal(WireModel):
         description="IANA time zone the user means, e.g. Asia/Taipei.")]
     content: Annotated[str, Field(
         min_length=1,
-        description="The complete instruction to run every day, written from the user's request. Each run starts a "
-                    "new conversation without this one's history, so say everything the run needs.")]
+        description="The complete instruction to run every day in this conversation, written from the user's request.")]
 
     @field_validator("time_zone")
     @classmethod

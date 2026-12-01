@@ -153,6 +153,7 @@ async function open(initial=fixture(),responses={}){
       // RTT B live text: tests hand out a streaming Response; without one the stream simply has no body.
       if(/^\/api\/instructions\/[^/]+\/stream(\?|$)/.test(url)&&holder.streamResponse)return holder.streamResponse(url,options);
       if(holder.onboarding&&url.startsWith("/api/agents/onboarding"))return holder.onboarding(url,options);
+      if(holder.receivedResponse&&url.startsWith("/api/instructions/received"))return holder.receivedResponse(url,options);
       if(url==="/api/agents"&&holder.agentDirectoryResponse)return holder.agentDirectoryResponse;
       if(url.startsWith("/api/instructions/models")&&holder.agentModelsResponses?.[options.headers?.["X-Console-Agent"]])
         return holder.agentModelsResponses[options.headers["X-Console-Agent"]];
@@ -776,9 +777,12 @@ test("a shared login completed after an Agent switch refreshes B without restori
   agentButton(ui,1).events.click();await ui.tick();await ui.tick();
   assert.equal(ui.text("chat-title"),"第二位助理");
   ui.holder.agentStates["agent-two"].authentication="AVAILABLE";
+  const listings=()=>ui.calls.filter(call=>call.url.startsWith("/api/instructions/received")).length;
+  const before=listings();
   ui.holder.pendingPosts[0].resolve({authentication:"AVAILABLE",authentication_refresh_at:null,
     default_agent_id:"agent-one",agents:b.agents});
   await ui.tick();await ui.tick();
+  assert.equal(listings(),before+1,"the reread after login lists B's received conversations");
   assert.equal(ui.text("chat-title"),"第二位助理");
   assert.equal(ui.text("auth-state"),"既有登入可用");
   assert.equal(ui.nodes.get("instruction").disabled,false);
@@ -4405,6 +4409,23 @@ test("更新清單 after a failed read asks for the conversation that Agent was 
   ui.click("refresh-models");await ui.tick();await ui.tick();
   assert.deepEqual(ui.calls.filter(call=>call.url.startsWith("/api/instructions/models")).map(call=>call.url),
     [`/api/instructions/models?thread_id=${encodeURIComponent(b.composer.thread_id)}`]);
+});
+
+test("an opened Agent shows its conversation before the received listing, which then only adds to the list",async()=>{
+  // Dev 2026-12-01: the listing is a Hosted read (2-8 s) that held 「正在讀取這位助理的對話…」.
+  const a=sidebarChat("agent-one",true),b=sidebarChat("agent-two",true),thread=b.composer.thread_id;
+  let answer;
+  const ui=await open(a,{agentStates:{"agent-one":a,"agent-two":b},receivedResponse:(url,options)=>
+    new Promise(resolve=>{answer=value=>resolve({ok:true,json:async()=>value});answer.url=url;answer.agent=options.headers?.["X-Console-Agent"]})});
+  sidebar(ui,"agent-two").button.events.click();await ui.tick();await ui.tick();
+  assert.equal(vm.runInContext("threadLoading",ui.context),false,"shown while the listing is still out");
+  assert.equal(vm.runInContext("state.composer.thread_id",ui.context),thread);
+  assert.deepEqual([answer.url,answer.agent],[`/api/instructions/received?thread_id=${encodeURIComponent(thread)}`,"agent-two"]);
+  const listed=copy(b);listed.composer.threads=[{thread_id:thread,label:"B"},{thread_id:"run-rid",label:"排程：日報"}];
+  answer(listed);await ui.tick();await ui.tick();
+  assert.deepEqual(vm.runInContext("state.composer.threads.map(item=>item.thread_id)",ui.context),
+    listed.composer.threads.map(item=>item.thread_id));
+  assert.equal(vm.runInContext("selectedThread",ui.context),thread,"the open conversation stays");
 });
 
 function peerReturned(a){
@@ -9979,7 +10000,7 @@ async function openTeamSettings(ui,tab=null){
   await settleReviews(ui);
   return ui;
 }
-const AGENT_TABS=["installed","skills","mcp","plugins"],TEAM_TABS=["team-mcp","team-connectors","team-skills","rules"];
+const AGENT_TABS=["installed","skills","mcp","plugins"],TEAM_TABS=["team-mcp","team-connectors","team-skills","team-models","rules"];
 const shownTabs=ui=>[...AGENT_TABS,"routines",...TEAM_TABS].filter(tab=>!ui.nodes.get("settings-tab-"+tab).hidden);
 const settingsRows=ui=>ui.nodes.get("settings-list").children.filter(row=>row.children.length===2);
 const settingsRow=(ui,title)=>settingsRows(ui).find(row=>row.children[0].children[0].textContent.includes(title));
@@ -11457,6 +11478,216 @@ test("team MCP: only the Team owner sees the section, and only a login that may 
   assert.equal(teamMcpPosts(reader).length,0);
 });
 
+// 模型 tab (ADR-0015): enabling is the approval and fixes the facts; one decision at a time, and an unknown outcome is
+// resent only as the same body with the same decision ID.
+const NO_FACTS={max_output_tokens:null,input_microusd_per_million:null,output_microusd_per_million:null,
+  supports_reasoning_effort:null,context_window_tokens:null,max_prompt_tokens:null,supports_reasoning_summary:null,
+  supports_image_input:null};
+const KIMI_FACTS={...NO_FACTS,max_output_tokens:32768,input_microusd_per_million:950000,
+  output_microusd_per_million:4000000,supports_reasoning_effort:false,context_window_tokens:262144,supports_image_input:true};
+const teamModel=(deployment,status,extra={})=>({deployment,in_foundry:true,builtin:false,default:false,status,
+  model_name:deployment,model_version:"1",model_changed:false,facts:null,approval:null,suggested_facts:null,
+  suggested_note:null,suggested_sources:null,etag:null,...extra});
+const teamModelsView=(deployments,extra={})=>({schema_version:"fa-team-models-v1",team:"team",
+  default_model:"gpt-4.1-mini",foundry_error:null,deployments,can_manage:true,...extra});
+const teamModelsSample=extra=>teamModelsView([
+  teamModel("gpt-4.1-mini","enabled",{builtin:true,default:true,facts:KIMI_FACTS}),
+  teamModel("gpt-5.4-mini","enabled",{builtin:true,etag:'W/"5"',facts:KIMI_FACTS}),
+  teamModel("gpt-6-luna","disabled",{builtin:true,etag:'W/"6"',facts:KIMI_FACTS}),
+  teamModel("kimi","needs_facts",{model_name:"Kimi-K2.6",model_version:"2026-04-20",suggested_facts:KIMI_FACTS,
+    suggested_note:"FA reserves output from the window.",
+    suggested_sources:["https://ai.azure.com/catalog/models/Kimi-K2.6","javascript:alert(1)"]}),
+  teamModel("gpt-6.2-sol-1","needs_facts"),
+  teamModel("old-model","unusable",{etag:'W/"9"',in_foundry:false}),
+  teamModel("moved","enabled",{etag:'W/"7"',facts:KIMI_FACTS,model_changed:true}),
+],extra);
+async function openTeamModels(view=teamModelsSample()){
+  const ui=await settingsUi();
+  let current=copy(view);
+  Object.defineProperty(ui.holder.templateResponses,"/api/team-models/deployments",{configurable:true,enumerable:true,
+    get:()=>reply(current)});
+  ui.setTeamModels=value=>{current=copy(value)};
+  return openTeamSettings(ui,"team-models");
+}
+const allNodes=node=>[node,...(node.children||[]).flatMap(allNodes)];
+const teamModelRow=(ui,name)=>ui.nodes.get("team-models-list").children.find(row=>row.children[0].textContent===name);
+const teamModelRowText=(ui,name)=>allNodes(teamModelRow(ui,name)).map(node=>node.textContent).join(" ");
+const teamModelButtons=(ui,name)=>allNodes(teamModelRow(ui,name)).filter(node=>node.tagName==="BUTTON");
+const teamModelButton=(ui,name,label)=>teamModelButtons(ui,name).find(node=>node.textContent===label);
+const teamModelPosts=ui=>ui.calls.filter(call=>call.method==="POST"&&call.url.startsWith("/api/team-models/"));
+const reads=(ui,url)=>ui.calls.filter(call=>call.method!=="POST"&&call.url.startsWith(url)).length;
+const decided=(body,deployment)=>({row:{schema_version:"fa-team-model-v1",team:"team",deployment,facts:null,
+  enabled:body.action==="enable",decisions:[{decision_id:body.decision_id,action:body.action,sha256:"a".repeat(64)}],
+  revision:2},etag:'W/"new"',decision_id:body.decision_id,original_request_resent:false});
+function typeTeamModel(ui,id,value){ui.nodes.get(id).value=value;ui.nodes.get(id).events.input()}
+
+test("model tab: each status has its label, the default has no 停用 and Foundry or model changes are flagged",async()=>{
+  const ui=await openTeamModels();
+  assert.equal(ui.nodes.get("settings-team-models").hidden,false);
+  assert.match(html,/<section id="settings-team-models"[\s\S]*?啟用就是批准[\s\S]*?事實一經啟用就不能改，要換事實請在 Foundry 另建部署[\s\S]*?還在建立或建立失敗/);
+  const labels={"gpt-4.1-mini":"已啟用（內建）","gpt-5.4-mini":"已啟用（內建）","gpt-6-luna":"已停用",
+    kimi:"可啟用（有建議值）","gpt-6.2-sol-1":"需要填事實","old-model":"不能用（release 已拿掉，可填事實再啟用）",moved:"已啟用"};
+  for(const [name,label] of Object.entries(labels))assert.match(teamModelRowText(ui,name),new RegExp(label.replace(/[()（）]/g,"\\$&")),name);
+  assert.match(teamModelRowText(ui,"kimi"),/Kimi-K2\.6 2026-04-20/);
+  assert.match(teamModelRowText(ui,"gpt-4.1-mini"),/預設/);
+  assert.doesNotMatch(teamModelRowText(ui,"gpt-5.4-mini"),/預設/);
+  assert.deepEqual(teamModelButtons(ui,"gpt-4.1-mini"),[],"the default model has no 停用");
+  assert.deepEqual(teamModelButtons(ui,"gpt-5.4-mini").map(node=>node.textContent),["停用"]);
+  assert.deepEqual(teamModelButtons(ui,"gpt-6-luna").map(node=>node.textContent),["啟用"]);
+  for(const name of ["kimi","gpt-6.2-sol-1","old-model"])
+    assert.deepEqual(teamModelButtons(ui,name).map(node=>node.textContent),["填事實並啟用"],name);
+  assert.match(teamModelRowText(ui,"old-model"),/Foundry 已沒有這個部署/);
+  assert.doesNotMatch(teamModelRowText(ui,"kimi"),/Foundry 已沒有這個部署/);
+  assert.match(teamModelRowText(ui,"moved"),/這個名稱底下的模型已變；事實不能改，要用新事實請另建部署/);
+  assert.equal(ui.nodes.get("team-models-foundry").hidden,true);
+  ui.setTeamModels(teamModelsSample({foundry_error:"TEAM_MODELS_LIST_FAILED"}));
+  ui.click("team-models-read");await settleReviews(ui);
+  assert.equal(ui.nodes.get("team-models-foundry").hidden,false);
+  assert.match(ui.text("team-models-foundry"),/列不出 Foundry 上的部署.*停用和再啟用照樣可以/);
+  assert.deepEqual(teamModelButtons(ui,"gpt-5.4-mini").map(node=>node.textContent),["停用"],"disable still works");
+  assert.equal(teamModelPosts(ui).length,0);
+});
+
+test("model tab: filled facts are confirmed in USD with changes marked and sent as integer microusd, no ETag",async()=>{
+  const ui=await openTeamModels();
+  teamModelButton(ui,"kimi","填事實並啟用").events.click();await ui.tick();
+  assert.equal(ui.nodes.get("team-models-form").hidden,false);
+  assert.equal(ui.nodes.get("team-models-input-price").value,"0.95");
+  assert.equal(ui.nodes.get("team-models-output-price").value,"4");
+  assert.equal(ui.nodes.get("team-models-max-output").value,"32768");
+  assert.equal(ui.nodes.get("team-models-context").value,"262144");
+  assert.equal(ui.nodes.get("team-models-prompt").value,"");
+  assert.equal(ui.nodes.get("team-models-image").checked,true);
+  assert.notEqual(ui.nodes.get("team-models-reasoning").checked,true);
+  assert.match(ui.text("team-models-suggestion"),/FA reserves output from the window\./);
+  const sources=ui.nodes.get("team-models-sources").children.map(item=>item.children[0]);
+  assert.equal(sources[0].tagName,"A");assert.equal(sources[0].href,"https://ai.azure.com/catalog/models/Kimi-K2.6");
+  assert.equal(sources[0].rel,"noopener noreferrer");
+  assert.notEqual(sources[1].tagName,"A","only an https source becomes a link");
+  assert.equal(sources[1].textContent,"javascript:alert(1)");
+  typeTeamModel(ui,"team-models-input-price","0");
+  assert.match(ui.text("team-models-form-note"),/輸入單價/);assert.equal(ui.nodes.get("team-models-submit").disabled,true);
+  typeTeamModel(ui,"team-models-input-price","0.0000001");
+  assert.equal(ui.nodes.get("team-models-submit").disabled,true,"more than 6 decimals is refused");
+  typeTeamModel(ui,"team-models-input-price","0.95");typeTeamModel(ui,"team-models-context","");
+  assert.match(ui.text("team-models-form-note"),/context 上限或 prompt 上限/);
+  typeTeamModel(ui,"team-models-prompt","200000");typeTeamModel(ui,"team-models-output-price","1.005");
+  assert.equal(ui.nodes.get("team-models-submit").disabled,false);
+  ui.click("team-models-submit");ui.click("team-models-submit");
+  const question=await ui.answer(true);await settleReviews(ui);
+  assert.match(question,/^用這組事實啟用「kimi」？\n啟用就是批准；事實一經啟用就不能改/);
+  assert.match(question,/\n輸入單價：每百萬 token 0\.95 美元\n/);
+  assert.match(question,/\n輸出單價：每百萬 token 1\.005 美元（和建議值不同）\n/);
+  assert.match(question,/\ncontext 上限：不填（和建議值不同）\nprompt 上限：200000（和建議值不同）\n/);
+  assert.match(question,/\n最大輸出 token：32768\n/);
+  assert.equal(teamModelPosts(ui).length,1);
+  const post=teamModelPosts(ui)[0],body=JSON.parse(post.body);
+  assert.equal(post.url,"/api/team-models/deployments/kimi/decisions");
+  assert.match(body.decision_id,/^[a-f0-9]{32}$/);
+  assert.deepEqual({...body,decision_id:null},{decision_id:null,action:"enable",facts:{input_microusd_per_million:950000,
+    output_microusd_per_million:1005000,max_output_tokens:32768,max_prompt_tokens:200000,
+    supports_reasoning_effort:false,supports_image_input:true}},"a new row sends no etag");
+  const deployments=reads(ui,"/api/team-models/deployments"),models=reads(ui,"/api/instructions/models");
+  ui.setTeamModels(teamModelsSample());
+  ui.holder.pending(decided(body,"kimi"));await settleReviews(ui,12);
+  assert.equal(reads(ui,"/api/team-models/deployments"),deployments+1,"the list is read again");
+  assert.equal(reads(ui,"/api/instructions/models"),models+1,"the chat model menu is read again");
+  assert.match(ui.text("team-models-note"),/已啟用「kimi」。對話的模型選單已更新。$/);
+  assert.equal(ui.nodes.get("team-models-form").hidden,true);
+});
+
+test("model tab: an unchecked flag is sent as false only when the suggestion says false",async()=>{
+  const ui=await openTeamModels(teamModelsView([teamModel("plain","needs_facts",
+    {suggested_facts:{...KIMI_FACTS,supports_image_input:false,supports_reasoning_summary:null}})]));
+  teamModelButton(ui,"plain","填事實並啟用").events.click();await ui.tick();
+  assert.notEqual(ui.nodes.get("team-models-image").checked,true);
+  ui.click("team-models-submit");await ui.answer(true);await settleReviews(ui);
+  const facts=JSON.parse(teamModelPosts(ui)[0].body).facts;
+  assert.equal(facts.supports_image_input,false,"the suggestion's false is sent");
+  assert.equal("supports_reasoning_summary" in facts,false,"no suggestion, unchecked: left out");
+  assert.equal(facts.supports_reasoning_effort,false,"reasoning effort is always sent");
+});
+
+test("model tab: disabling names the three consequences and sends the row ETag",async()=>{
+  const ui=await openTeamModels();
+  teamModelButton(ui,"gpt-5.4-mini","停用").events.click();await ui.answer(false);await settleReviews(ui);
+  assert.equal(teamModelPosts(ui).length,0,"取消 sends nothing");
+  teamModelButton(ui,"gpt-5.4-mini","停用").events.click();
+  const question=await ui.answer(true);await settleReviews(ui);
+  assert.match(question,/^停用「gpt-5\.4-mini」？/);
+  assert.match(question,/正在用它的真人對話，要換一個模型才能送出/);
+  assert.match(question,/不能換模型的對話.*只能開新對話/);
+  assert.match(question,/排程和助理之間的回覆會繼續用它、繼續花錢/);
+  const body=JSON.parse(teamModelPosts(ui)[0].body);
+  assert.deepEqual({...body,decision_id:null},{decision_id:null,action:"disable",etag:'W/"5"'});
+  const models=reads(ui,"/api/instructions/models");
+  ui.holder.pending(decided(body,"gpt-5.4-mini"));await settleReviews(ui,12);
+  assert.equal(reads(ui,"/api/instructions/models"),models+1);
+  assert.match(ui.text("team-models-note"),/已停用「gpt-5\.4-mini」/);
+});
+
+test("model tab: an unknown outcome offers only 用原編號重送, which resends the identical body",async()=>{
+  const ui=await openTeamModels();
+  const url="/api/team-models/deployments/gpt-6-luna/decisions";
+  ui.holder.templateResponses[url]={ok:false,json:async()=>({error:{code:"BACKEND_UNAVAILABLE"}})};
+  teamModelButton(ui,"gpt-6-luna","啟用").events.click();
+  assert.match(await ui.answer(true),/^啟用「gpt-6-luna」？\n用原本的事實回來/);await settleReviews(ui);
+  assert.match(ui.text("team-models-note"),/結果未確認；請按「用原編號重送」/);
+  assert.equal(ui.nodes.get("team-models-retry").hidden,false);
+  assert.equal(teamModelButton(ui,"gpt-5.4-mini","停用").disabled,true,"no other decision while one is unconfirmed");
+  const first=teamModelPosts(ui)[0];
+  ui.holder.templateResponses[url]=reply(decided(JSON.parse(first.body),"gpt-6-luna"));
+  ui.click("team-models-retry");
+  assert.match(await ui.answer(true),/^用原編號重送上一個決定（gpt-6-luna）？/);await settleReviews(ui,12);
+  const posts=teamModelPosts(ui);
+  assert.equal(posts.length,2);
+  assert.equal(posts[1].body,first.body,"same decision ID, same body");
+  assert.deepEqual(JSON.parse(first.body).etag,'W/"6"');
+  assert.equal(ui.nodes.get("team-models-retry").hidden,true);
+  assert.match(ui.text("team-models-note"),/已啟用「gpt-6-luna」/);
+  ui.holder.templateResponses["/api/team-models/deployments/gpt-5.4-mini/decisions"]=
+    {ok:false,json:async()=>({error:{code:"ETAG_CONFLICT",message:"這個 skill 剛被其他操作改過"}})};
+  teamModelButton(ui,"gpt-5.4-mini","停用").events.click();await ui.answer(true);await settleReviews(ui);
+  assert.match(ui.text("team-models-note"),/這個部署的設定剛被其他操作改過/);
+  assert.doesNotMatch(ui.text("team-models-note"),/skill/);
+  assert.equal(ui.nodes.get("team-models-retry").hidden,true,"a refusal is not offered for resend");
+  ui.holder.templateResponses["/api/team-models/deployments/gpt-5.4-mini/decisions"]=
+    {ok:false,json:async()=>({error:{code:"BACKEND_UNAVAILABLE",upstream_status:422}})};
+  teamModelButton(ui,"gpt-5.4-mini","停用").events.click();await ui.answer(true);await settleReviews(ui);
+  assert.equal(ui.nodes.get("team-models-retry").hidden,true,"a pre-write 4xx under an unlisted code is a refusal");
+  assert.equal(teamModelButton(ui,"gpt-5.4-mini","停用").disabled,false);
+  ui.holder.templateResponses["/api/team-models/deployments/gpt-5.4-mini/decisions"]=
+    {ok:false,json:async()=>({error:{code:"RESULT_UNKNOWN",upstream_status:409}})};
+  teamModelButton(ui,"gpt-5.4-mini","停用").events.click();await ui.answer(true);await settleReviews(ui);
+  assert.equal(ui.nodes.get("team-models-retry").hidden,false,"an unlisted 409 stays unknown and keeps the decision ID");
+});
+
+test("model tab: TEAM_MODELS_UNAVAILABLE on a decision keeps the decision ID, since the API may have written first",async()=>{
+  const ui=await openTeamModels();
+  const url="/api/team-models/deployments/gpt-6-luna/decisions";
+  ui.holder.templateResponses[url]={ok:false,json:async()=>({error:{code:"TEAM_MODELS_UNAVAILABLE",upstream_status:503}})};
+  teamModelButton(ui,"gpt-6-luna","啟用").events.click();await ui.answer(true);await settleReviews(ui);
+  assert.equal(ui.nodes.get("team-models-retry").hidden,false);
+  assert.match(ui.text("team-models-note"),/結果未確認/);
+  assert.doesNotMatch(ui.text("team-models-note"),/沒有寫入/);
+});
+test("model tab: only the Team owner sees it; a read-only login sees no buttons; a refusal is read once",async()=>{
+  for(const [code,shown] of [["TEAM_MODELS_OWNER_ONLY",null],["TEAM_MODELS_NOT_CONFIGURED","這個環境還沒開放 Team 模型設定"]]){
+    const ui=await settingsUi();
+    ui.holder.templateResponses["/api/team-models/deployments"]={ok:false,json:async()=>({error:{code}})};
+    await openTeamSettings(ui,"team-models");
+    if(shown===null){
+      assert.equal(ui.nodes.get("settings-team-models").hidden,true);
+      assert.match(ui.text("settings-agent"),/模型設定只有 Team 主人看得到；這個登入看不到。$/);
+    }else assert.match(ui.text("team-models-note"),new RegExp(shown));
+    ui.click("settings-tab-team-skills");ui.click("settings-tab-team-models");await settleReviews(ui);
+    assert.equal(reads(ui,"/api/team-models/deployments"),1,code+" is not re-asked on every render");
+  }
+  const reader=await openTeamModels(teamModelsSample({can_manage:false}));
+  for(const name of ["gpt-5.4-mini","gpt-6-luna","kimi"])assert.deepEqual(teamModelButtons(reader,name),[],name);
+  assert.equal(reader.nodes.get("team-models-form").hidden,true);
+});
+
 test("team MCP: editing keeps the server's own connection and its approval setting",async()=>{
   const server={...teamMcpServer("Docs","v3","never"),project_connection_id:"old-key"};
   const ui=await openTeamMcp(teamMcpView({version:"v3",servers:[server,teamMcpServer("Wiki","v3")]}));
@@ -12379,7 +12610,7 @@ test("HITL 10-07: question options are one list the keyboard can walk with the a
 // Routine from chat (10-07): the assistant drafts a daily schedule; only the owner's click on its card saves it, and
 // the 排程 settings tab lists this Agent's schedules and disables one against the exact version shown.
 const ROUTINE_DRAFT={local_time:"09:00",time_zone:"Asia/Taipei",content:"檢查 Foundry 有沒有新文章"};
-const ROUTINE_TEXT="每天 09:00（Asia/Taipei）開新對話執行：「檢查 Foundry 有沒有新文章」";
+const ROUTINE_TEXT="每天 09:00（Asia/Taipei）在這個對話執行：「檢查 Foundry 有沒有新文章」";
 test("routine from chat: a schedule card shows the exact draft, says only the owner's click counts, and has no rule choice",async()=>{
   const data=hitlAgent("agent-one"),view=hitlRead(data),pid=view.readback.approval.pending_id,posts=[];
   const action=view.readback.pending.command.action;
@@ -12396,7 +12627,7 @@ test("routine from chat: a schedule card shows the exact draft, says only the ow
   assert.equal(hitlNodes(ui,"data-hitl-summary",pid)[0].textContent,"要排程："+ROUTINE_TEXT);
   assert.match(hitlNodes(ui,"data-hitl-reason",pid)[0].textContent,/助理說的話或你在對話裡的回覆都不算批准/);
   assert.match(hitlNodes(ui,"data-hitl-reason",pid)[0].textContent,/要停用請到「助理清單右側的 ⚙ → 排程」/);
-  assert.match(hitlNodes(ui,"data-hitl-reason",pid)[0].textContent,/結果會在對話選單的『排程』分組/);
+  assert.match(hitlNodes(ui,"data-hitl-reason",pid)[0].textContent,/批准後每天到點在這個對話自動執行/);
   assert.equal(hitlNodes(ui,"data-hitl-choice","allow_rule").length,0,"a schedule never becomes a Team rule");
   hitlNodes(ui,"data-hitl-choice","allow_once")[0].events.click();await ui.tick();await ui.tick();
   assert.equal(ui.nodes.get("page-confirm").hidden,true,"the card already shows the exact schedule");
@@ -12490,7 +12721,7 @@ test("routine settings: the owner disables one schedule against the version show
   const path="/api/routines/r1/versions/v-r1/disable";
   ui.holder.templateResponses[path]={ok:false,json:async()=>({error:{code:"LOCAL_OFFLINE"}})};
   routineRows(ui)[0].children[3].children[0].events.click();ui.holder.confirmation=await ui.answer(true);await settleReviews(ui);
-  assert.match(ui.holder.confirmation,/停用這個排程？\n每天 09:00（Asia\/Taipei）開新對話執行：「檢查 Foundry 有沒有新文章」/);
+  assert.match(ui.holder.confirmation,/停用這個排程？\n每天 09:00（Asia\/Taipei）在這個對話執行：「檢查 Foundry 有沒有新文章」/);
   assert.equal(routinePosts(ui).length,1);
   assert.equal(routinePosts(ui)[0].url,path);assert.equal(routinePosts(ui)[0].body,"{}");
   assert.match(ui.text("routines-note"),/沒有回應/);
@@ -12511,7 +12742,7 @@ test("routine settings: deleting an active schedule disables then deletes it in 
   const path="/api/routines/r1/deletions/v-r1";
   ui.holder.templateResponses[path]={ok:false,json:async()=>({error:{code:"LOCAL_OFFLINE"}})};
   routineRows(ui)[0].children[3].children[1].events.click();ui.holder.confirmation=await ui.answer(true);await settleReviews(ui);
-  assert.match(ui.holder.confirmation,/^刪除這個排程？\n每天 09:00（Asia\/Taipei）開新對話執行：「檢查 Foundry 有沒有新文章」\n會先停用再刪除。/);
+  assert.match(ui.holder.confirmation,/^刪除這個排程？\n每天 09:00（Asia\/Taipei）在這個對話執行：「檢查 Foundry 有沒有新文章」\n會先停用再刪除。/);
   assert.match(ui.holder.confirmation,/清單看不到、不能再選、不會再執行，也不能復原到清單；原內容與批准紀錄仍保存在系統裡。\n已在等批准的那次執行會從提醒清單消失，但仍可在它的對話裡批准。$/);
   assert.deepEqual(routinePosts(ui).map(call=>[call.url,call.body]),[[path,"{}"]],"one request; the bridge disables first");
   assert.match(ui.text("routines-note"),/沒有回應/);
@@ -12579,6 +12810,40 @@ test("scheduled turn: opening the conversation again reads its whole history onc
   assert.equal(ui.calls.some(call=>call.method==="POST"),false);
 });
 
+// 2026-12-01: a routine run is a turn of the owner's conversation and may run while no page is open.
+test("scheduled turn: a page that opens connected with routines on reads the open conversation once",async()=>{
+  const data=nativeChat("completed"),after=scheduledTurnState(data);
+  data.composer.observed_at=after.composer.observed_at=when;
+  data.composer.routines=after.composer.routines={enabled:true};
+  const ui=await open(data,{progressResponse:{ok:true,json:async()=>copy(after)}});
+  for(let i=0;i<4;i++)await ui.tick();
+  await fireImmediate(ui);
+  const reads=()=>ui.calls.filter(call=>call.url.startsWith("/api/instructions/progress")).length;
+  assert.equal(reads(),1,"one whole-conversation read on open");
+  assert.equal(scheduledShown(ui),true);
+  await fireImmediate(ui);
+  assert.equal(reads(),1,"and only one");
+  assert.equal(ui.calls.some(call=>call.method==="POST"),false);
+});
+
+test("scheduled turn: the open-time read is still owed when this page's own turn turns out to have ended",async()=>{
+  // The owner closed the page while their turn ran; the routine ran after it. The status read of that turn comes first.
+  const data=nativeChat("started"),done=nativeChat("completed");
+  done.tasks[0].reply={data:{text:"原回覆"},sha256:"c".repeat(64),byte_length:9,observed_at:when};
+  const after=scheduledTurnState(done);
+  for(const value of [data,done,after])value.composer.routines={enabled:true};
+  const ui=await open(data,{progressResponse:url=>({ok:true,json:async()=>copy(url.startsWith("/api/instructions/progress")?after:done)})});
+  for(let i=0;i<4;i++)await ui.tick();
+  await fireImmediate(ui);
+  const urls=ui.calls.map(call=>call.url).filter(url=>url.startsWith("/api/instructions/"));
+  const status=urls.indexOf(`/api/instructions/${data.tasks[0].task_id}/status`);
+  assert.ok(status>=0,"the running turn is read first");
+  assert.equal(urls.filter(url=>url.startsWith("/api/instructions/progress")).length,1);
+  assert.ok(status<urls.findIndex(url=>url.startsWith("/api/instructions/progress")));
+  assert.equal(scheduledShown(ui),true);
+  assert.equal(ui.calls.some(call=>call.method==="POST"),false);
+});
+
 test("scheduled turn: a first open reads the latest turn quickly and then the whole conversation once",async()=>{
   const data=nativeChat("completed"),after=scheduledTurnState(data);
   data.composer.observed_at=null;after.composer.observed_at=when;
@@ -12611,9 +12876,11 @@ test("scheduled turn: this Agent's push for a turn this page did not send reads 
   assert.equal(scheduledShown(ui),true);
   assert.equal(ui.calls.some(call=>call.method==="POST"),false);
 });
-// 2026-10-23: each routine run opens its own conversation; its RID is that conversation's thread.
-const ROUTINE_RUN={thread_id:"scheduled-rid",label:"排程 10-23 09:00：整理文章",
-  routine:{scheduled_for:"2026-10-23T01:00:00+00:00"}};
+// 2026-10-23: each routine run opens its own conversation; its RID is that conversation's thread. 2026-11-30: the
+// list names the routine once (it opens the latest run) and carries its runs, oldest first.
+const routineEntry=(runs,label="整理文章")=>({thread_id:runs.at(-1)[0],label:`排程：${label}`,routine:{routine_id:"daily",label,
+  runs:runs.map(([thread_id,day])=>({thread_id,scheduled_for:`2026-10-${day}T01:00:00+00:00`,local_time:`10-${day} 09:00`}))}});
+const ROUTINE_RUN=routineEntry([["older-rid","22"],["scheduled-rid","23"]]);
 test("routine run 10-23: this Agent's push for a turn not sent here imports that RID, so its 排程 conversation is listed",async()=>{
   const data=nativeChat("completed"),scope=agentChat("agent-one");
   for(const key of ["agent_mode","default_agent_id","selected_agent_id","agent_directory_error","agents"])data[key]=scope[key];
@@ -12630,11 +12897,11 @@ test("routine run 10-23: this Agent's push for a turn not sent here imports that
   assert.deepEqual(imports(),[path]);
   const picker=ui.nodes.get("conversation").children,group=picker.find(child=>child.tagName==="OPTGROUP");
   assert.equal(group.label,"排程");
-  assert.deepEqual(group.children.map(option=>[option.value,option.textContent]),[["scheduled-rid",ROUTINE_RUN.label]]);
+  assert.deepEqual(group.children.map(option=>[option.value,option.textContent]),[["scheduled-rid","排程：整理文章"]]);
   assert.equal(picker.filter(child=>child.tagName==="OPTION").length,listed.composer.threads.length-1);
   assert.equal(vm.runInContext("selectedThread",ui.context),data.composer.thread_id,"the open conversation stays");
-  // Once listed, a later push for the same RID reads no receipt again.
-  pushEvent(socket,{type:"turn.finished",agent_id:"agent-one",request_id:"scheduled-rid"});
+  // Once listed, a later push for the same RID, or for an earlier run of the routine, reads no receipt again.
+  for(const request_id of ["scheduled-rid","older-rid"])pushEvent(socket,{type:"turn.finished",agent_id:"agent-one",request_id});
   for(let i=0;i<4;i++)await ui.tick();
   assert.deepEqual(imports(),[path]);
   assert.equal(ui.calls.some(call=>call.method==="POST"),false);
@@ -12642,7 +12909,7 @@ test("routine run 10-23: this Agent's push for a turn not sent here imports that
 const routineRunNote=async status=>{
   const data=nativeChat("completed");
   data.composer.routines={enabled:true,reminders:[],issues:[],error:null,runs:[{thread_id:"scheduled-rid",
-    status,scheduled_for:"2026-10-23T01:00:00+00:00",local_time:"10-23 09:00",label:ROUTINE_RUN.label}]};
+    status,scheduled_for:"2026-10-23T01:00:00+00:00",local_time:"10-23 09:00",label:"排程 10-23 09:00：整理文章"}]};
   const ui=await open(data);
   await ui.tick();await ui.tick();
   assert.equal(ui.nodes.get("attention-panel").hidden,false);
@@ -12658,6 +12925,94 @@ test("routine run 10-23: the approval conversation names a run needing attention
   const before=ui.calls.length;
   note.children[0].events.click();await ui.tick();await ui.tick();
   assert.ok(ui.calls.slice(before).some(call=>call.url.includes("thread_id=scheduled-rid")),"reads the run's conversation");
+  assert.equal(ui.calls.some(call=>call.method==="POST"),false);
+});
+// 2026-11-30 (Neal): each routine reads as one thread; earlier runs are history above the open run.
+async function openRoutineThread(runs,failing=new Set()){
+  const data=nativeChat("completed"),opened=data.composer.thread_id;data.composer.observed_at=when;
+  data.composer.threads=[{thread_id:"own-thread",label:"你好"},routineEntry(runs.map(([id,day])=>[id??opened,day]))];
+  const earlier=id=>[{...copy(data.tasks[0]),task_id:id,submit_request_id:id,thread_id:id,instruction:null,agent_text:null,
+      routine_text:"整理文章",routine:{occurrence:{routine_id:"daily",approved_version:"v1",scheduled_for:when}},
+      reply:{data:{text:`${id} 的回覆`}}},
+    {...copy(data.tasks[0]),task_id:`${id}-follow`,submit_request_id:`${id}-follow`,thread_id:id,instruction:"再說一次",reply:null},
+    {...copy(data.tasks[0]),task_id:"elsewhere",thread_id:"own-thread",instruction:"別的對話"}];
+  const ui=await open(data,{progressResponse:url=>{
+    const id=/^\/api\/instructions\/(run-\d)\/status$/.exec(url)?.[1];
+    if(failing.has(id))return {ok:false,status:503,json:async()=>({error:{code:"BACKEND_UNAVAILABLE"}})};
+    return {ok:true,json:async()=>id?{...copy(data),tasks:earlier(id)}:copy(data)};
+  }});
+  for(let i=0;i<4;i++)await ui.tick();
+  return {ui,open:opened};
+}
+const historyNodes=ui=>ui.nodes.get("conversation-history").children;
+const routineDividers=ui=>historyNodes(ui).filter(node=>node.getAttribute?.("data-routine-divider")).map(node=>node.textContent);
+const earlierButton=ui=>historyNodes(ui).find(node=>node.getAttribute?.("data-routine-earlier")==="");
+const earlierReads=ui=>ui.calls.map(call=>call.url).filter(url=>/^\/api\/instructions\/run-\d\//.test(url)||/thread_id=run-/.test(url));
+const buttonsIn=node=>(node.tagName==="BUTTON"?1:0)+(node.children||[]).reduce((sum,child)=>sum+buttonsIn(child),0);
+test("routine thread 11-30: the menu lists a routine once and opening its run reads nothing for the earlier runs",async()=>{
+  const runs=[1,2,3,4,5,6].map(day=>[`run-${day}`,String(16+day)]);
+  const {ui,open}=await openRoutineThread([...runs,[null,"23"]]);
+  const group=ui.nodes.get("conversation").children.find(child=>child.tagName==="OPTGROUP");
+  assert.deepEqual(group.children.map(option=>[option.value,option.textContent]),[[open,"排程：整理文章"]]);
+  assert.deepEqual(earlierReads(ui),[],"opening the latest run reads no earlier run");
+  assert.deepEqual(routineDividers(ui),["排程 10-23 09:00"]);
+  assert.equal(earlierButton(ui).textContent,"顯示較早的執行");
+
+  earlierButton(ui).events.click();for(let i=0;i<4;i++)await ui.tick();
+  assert.deepEqual(earlierReads(ui),[2,3,4,5,6].map(day=>`/api/instructions/run-${day}/status`),"the previous five, one read each");
+  assert.deepEqual(routineDividers(ui),["10-18","10-19","10-20","10-21","10-22","10-23"].map(day=>`排程 ${day} 09:00`));
+  const nodes=historyNodes(ui),at=nodes.findIndex(node=>node.getAttribute?.("data-routine-divider")===open);
+  const earlierTurns=nodes.slice(0,at).filter(node=>node.className==="turn");
+  assert.equal(earlierTurns.length,10,"each run's own turns, not another conversation's");
+  assert.equal(earlierTurns.reduce((sum,turn)=>sum+buttonsIn(turn),0),0,"earlier runs are read-only");
+  assert.deepEqual(earlierTurns.filter((_,index)=>index%2===0).map(turn=>JSON.stringify(turn,(key,value)=>key==="events"?undefined:value))
+    .map(text=>/排程觸發（不是你的新訊息）/.test(text)&&/(run-\d) 的回覆/.exec(text)?.[1]),
+    ["run-2","run-3","run-4","run-5","run-6"]);
+  assert.match(JSON.stringify(earlierTurns[1],(key,value)=>key==="events"?undefined:value),/再說一次.*打開這次執行/);
+  assert.equal(earlierButton(ui).textContent,"顯示較早的執行","one more earlier run");
+
+  earlierButton(ui).events.click();for(let i=0;i<4;i++)await ui.tick();
+  assert.equal(earlierReads(ui).at(-1),"/api/instructions/run-1/status");
+  assert.equal(earlierReads(ui).length,6,"runs already read are not read again");
+  assert.equal(earlierButton(ui),undefined);
+  const divider=historyNodes(ui).find(node=>node.getAttribute?.("data-routine-divider")==="run-2");
+  divider.children[0].events.click();for(let i=0;i<4;i++)await ui.tick();
+  assert.ok(earlierReads(ui).some(url=>url.includes("thread_id=run-2")),"opens that run's own conversation");
+  assert.equal(ui.calls.some(call=>call.method==="POST"),false);
+});
+test("routine thread 11-30: an earlier run opened from a reminder stays selectable under its routine with its date",async()=>{
+  const {ui,open}=await openRoutineThread([["run-1","21"],[null,"22"],["run-9","23"]]);
+  const group=ui.nodes.get("conversation").children.find(child=>child.tagName==="OPTGROUP");
+  assert.deepEqual(group.children.map(option=>[option.value,option.textContent]),
+    [["run-9","排程：整理文章"],[open,"排程 10-22 09:00：整理文章"]]);
+  assert.equal(ui.nodes.get("conversation").value,open);
+  assert.deepEqual(routineDividers(ui),["排程 10-22 09:00"]);
+  const current=historyNodes(ui).find(node=>node.getAttribute?.("data-routine-divider")===open);
+  assert.equal(current.children.length,0,"the open run's divider has no open button");
+  assert.ok(earlierButton(ui));
+});
+test("routine thread 11-30: an earlier run that failed to read says so and is read again only on 重新讀取",async()=>{
+  const failing=new Set(["run-1"]);
+  const {ui}=await openRoutineThread([["run-1","22"],[null,"23"]],failing);
+  earlierButton(ui).events.click();for(let i=0;i<4;i++)await ui.tick();
+  const note=()=>historyNodes(ui)[historyNodes(ui).findIndex(node=>node.getAttribute?.("data-routine-divider")==="run-1")+1];
+  assert.equal(note().textContent,"沒有讀到這次執行。");
+  assert.equal(earlierReads(ui).length,1);
+  failing.clear();
+  note().children[0].events.click();for(let i=0;i<4;i++)await ui.tick();
+  assert.equal(earlierReads(ui).length,2);
+  assert.match(JSON.stringify(note(),(key,value)=>key==="events"?undefined:value),/run-1 的回覆/);
+});
+test("routine thread 11-30: an earlier run opened and left is read again on return, so its new turns show",async()=>{
+  const {ui,open}=await openRoutineThread([["run-1","21"],["run-2","22"],[null,"23"]]);
+  earlierButton(ui).events.click();for(let i=0;i<4;i++)await ui.tick();
+  const statusReads=id=>earlierReads(ui).filter(url=>url===`/api/instructions/${id}/status`).length;
+  assert.deepEqual([statusReads("run-1"),statusReads("run-2")],[1,1]);
+  historyNodes(ui).find(node=>node.getAttribute?.("data-routine-divider")==="run-2").children[0].events.click();
+  for(let i=0;i<4;i++)await ui.tick();
+  await ui.context.switchThread(open);for(let i=0;i<4;i++)await ui.tick();
+  assert.deepEqual([statusReads("run-1"),statusReads("run-2")],[1,2],"only the run opened in between is read again");
+  assert.equal(historyNodes(ui).some(node=>/重新讀取/.test(node.textContent||"")),false);
   assert.equal(ui.calls.some(call=>call.method==="POST"),false);
 });
 for(const failure of ["503","throw"]){

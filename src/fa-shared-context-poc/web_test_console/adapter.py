@@ -377,8 +377,9 @@ _RESPONSES_TURNS = "/work-policy/v1/responses-turns/"
 _TEMPLATE = "/work-policy/v1/agent-template"
 _ID = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
 _ROUTINE_DEFINITIONS = re.compile(r"/native-routines/v1/agents/" + _ID + "/definitions(/" + _ID + "(/delete)?)?")
-_PARSED_PREFIXES = ("/team-skills/v1/", "/team-mcp/v1/", "/team-connectors/v1/", "/native-groups/v1/",
-                    "/native-hitl/v1/", "/work-policy/v1/")
+_PARSED_PREFIXES = ("/team-skills/v1/", "/team-models/v1/", "/team-mcp/v1/", "/team-connectors/v1/",
+                    "/native-groups/v1/", "/native-hitl/v1/", "/work-policy/v1/")
+_IF_MATCH_PREFIXES = ("/team-skills/v1/", "/team-models/v1/")
 _DELEGATION_READ = re.compile(r"/work-policy/v1/conversations/[^/]+/turns/[1-9][0-9]*/delegation")
 _NATIVE_NOT_DISPATCHED_PATHS = frozenset({
     "/work-policy/v1/native-turns/submit", "/work-policy/v1/responses-turns/submit",
@@ -449,8 +450,8 @@ def _require_no_store(data, headers):
 
 
 def _check_if_match(method, path, if_match):
-    # Only a Team skill decision carries the owner's observed ETag; nothing else sends If-Match.
-    _allow(if_match is None or path.startswith("/team-skills/v1/") and method == "POST" and type(if_match) is str
+    # Only a Team skill or Team model decision carries the owner's observed ETag; nothing else sends If-Match.
+    _allow(if_match is None or path.startswith(_IF_MATCH_PREFIXES) and method == "POST" and type(if_match) is str
            and 0 < len(if_match) <= 256 and if_match.isprintable())
 
 
@@ -554,6 +555,9 @@ def _raise_service_error(path, status, code):
     if path.startswith("/team-skills/v1/"):
         from .team_skills import TEAM_SKILL_ERRORS
         _raise_listed(code, TEAM_SKILL_ERRORS, client_status, status)
+    if path.startswith("/team-models/v1/"):
+        from .team_models import TEAM_MODEL_ERRORS
+        _raise_listed(code, TEAM_MODEL_ERRORS, client_status, status)
     if path.startswith(("/team-mcp/v1/", "/team-connectors/v1/")):
         from .team_connectors import API_ERRORS
         _raise_listed(code, API_ERRORS, client_status, status)

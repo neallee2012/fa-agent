@@ -1,7 +1,6 @@
 """``trigger`` and ``_reminders`` on the paths the API tests do not reach: every refusal, what each branch skips and the
 order of the writes (reserve, environment, submit, accounting, settle). Offline Foundry HTTP, real metadata store."""
 
-import logging
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -12,13 +11,12 @@ from shared_context.behavior_native_sessions import NativeSessions, native_sessi
 from shared_context.behavior_native_turn_api import NativeTurnGateway
 from shared_context.behavior_native_turn_wire import NativeConversationRead, NativeEnvironmentView
 from shared_context.errors import Problem
-from shared_context.native_responses_wire import NATIVE_RESPONSES_PROFILE
 from shared_context.native_routine_wire import NativeReminderQuery, native_routine_request_id
 from shared_context.native_routines import NativeRoutineService
 from test_conversation_transfer_startup import synthetic_standing_v1  # fixture
 from instruction_flow_helpers import instruction_models
 from test_m3_auth import jwk_client, signing_key  # fixture
-from test_native_routine_api import daily_definition, reserve_continuing, routine_api  # fixture
+from test_native_routine_api import daily_definition, reserve_continuing, reserve_fresh, routine_api  # fixture
 from test_native_turn_api import native_api, submit  # fixture
 
 pytestmark = pytest.mark.parametrize("routine_api", ["clock"], indirect=True)
@@ -219,52 +217,16 @@ def test_a_definition_withdrawn_before_the_home_read_refuses_with_no_intent(rout
     assert order == []
 
 
-def responses_run(monkeypatch, opened):
-    monkeypatch.setattr(native_routines, "turn_profile", lambda _capture: NATIVE_RESPONSES_PROFILE)
-    monkeypatch.setattr(native_routines, "platform_client", lambda _composition, client: client)
-    monkeypatch.setattr(native_routines, "open_conversation", lambda _client, *, before_send: opened)
+def test_a_new_run_opens_no_conversation(routine_api, monkeypatch):
+    """Neal 2026-12-01 (甲): a new run is a turn of the approval conversation; no platform conversation is created."""
+    from shared_context import behavior_native_responses_api
 
-
-def test_a_reserve_that_fails_after_opening_a_conversation_logs_it_unused(routine_api, monkeypatch, caplog):
     case = routine_api
     _, body = daily(case)
-    responses_run(monkeypatch, "opened-conversation")
-
-    def lost(*_args):
-        raise Problem(503, "NATIVE_ROUTINE_UNCONFIRMED", "OFFLINE")
-
-    monkeypatch.setattr(NativeRoutineService, "_reserve", lost)
-    with caplog.at_level(logging.WARNING):
-        failed = case.trigger(body)
-    assert failed.status_code == 503
-    assert "FA_NATIVE_ROUTINE_CONVERSATION_UNUSED" in caplog.text and "conversation=opened-conve" in caplog.text
-
-
-@pytest.mark.parametrize("kept,unused", [("opened-conversation", False), ("other-conversation", True)])
-def test_a_lost_reserve_race_logs_the_conversation_it_opened(routine_api, monkeypatch, caplog, kept, unused):
-    case = routine_api
-    _, body = daily(case)
-    responses_run(monkeypatch, "opened-conversation")
-    reserved = SimpleNamespace(submission=SimpleNamespace(
-        command=None, capture=None, routine=SimpleNamespace(conversation_id=kept)))
-    monkeypatch.setattr(NativeRoutineService, "_reserve", lambda *_: reserved)
-
-    def stop(*_args, **_kwargs):
-        raise Problem(409, "OFFLINE_STOP", "OFFLINE")
-
-    monkeypatch.setattr(native_routines, "submit_native_turn", stop)
-    monkeypatch.setattr(NativeRoutineService, "_original", staticmethod(lambda *_: None))
-    with caplog.at_level(logging.WARNING):
-        assert code(case.trigger(body)) == "OFFLINE_STOP"
-    assert ("FA_NATIVE_ROUTINE_CONVERSATION_UNUSED" in caplog.text) is unused
-
-
-def test_an_invocations_run_opens_no_platform_conversation(routine_api, monkeypatch):
-    case = routine_api
-    _, body = daily(case)
-    monkeypatch.setattr(native_routines, "open_conversation", lambda *_a, **_k: pytest.fail("no platform conversation"))
+    monkeypatch.setattr(behavior_native_responses_api, "open_conversation",
+                        lambda *_a, **_k: pytest.fail("no new conversation"))
     sent = case.trigger(body)
-    assert sent.status_code == 202 and sent.json()["conversation_id"].startswith("native-"), sent.text
+    assert sent.status_code == 202 and sent.json()["conversation_id"] == "native-cid", sent.text
 
 
 def test_an_environment_that_is_not_ready_keeps_the_intent_and_sends_nothing(routine_api, monkeypatch):
@@ -378,7 +340,8 @@ def test_a_receipt_accepted_during_the_environment_is_sent_again_with_its_own_ca
     changing_environment(case, monkeypatch)
     originals(monkeypatch, None, receipt)
     assert case.trigger(body).status_code == 202
-    assert seen == [(receipt.capture, receipt, None)]
+    assert [(capture, original, conversation.conversation_id) for capture, original, conversation in seen] == [
+        (receipt.capture, receipt, "native-cid")]
 
 
 def test_a_guarded_switch_ends_in_the_request_and_never_runs_the_after_switch_step(routine_api, monkeypatch):
@@ -441,8 +404,9 @@ def unfinished(routine_api):
 
 
 def run_case(case):
-    """A run admitted in its own conversation; returns its receipt."""
-    _, body = daily(case)
+    """A run saved 2026-10-23..12-01, admitted in its own conversation; returns its receipt."""
+    due, body = daily(case)
+    reserve_fresh(case, due)
     sent = case.trigger(body)
     assert sent.status_code == 202, sent.text
     return case.remote.records[sent.json()["request_id"]]
@@ -493,6 +457,21 @@ def test_a_run_is_listed_by_where_it_is_read_and_whether_it_needs_attention(rout
     value = reminders(case, lambda _rid: closed, conversation=receipt.conversation_id if own else "native-cid",
                       actionable_only=actionable)
     assert [item.request_id for item in value.routine_turns] == ([receipt.request_id] if listed else [])
+
+
+@pytest.mark.parametrize("actionable,attention,listed", [
+    (False, True, True), (False, False, True), (True, True, True), (True, False, False)])
+def test_a_new_run_is_listed_in_the_approval_conversation(routine_api, actionable, attention, listed):
+    case = routine_api
+    _, body = daily(case)
+    sent = case.trigger(body)
+    assert sent.status_code == 202, sent.text
+    rid = sent.json()["request_id"]
+    case.remote.completed(rid) if not attention else None
+    closed = case.remote.records[rid]
+    assert closed.conversation_id == "native-cid"
+    value = reminders(case, lambda _rid: closed, actionable_only=actionable)
+    assert [item.request_id for item in value.routine_turns] == ([rid] if listed else [])
 
 
 def due_reminders(case, *definitions):

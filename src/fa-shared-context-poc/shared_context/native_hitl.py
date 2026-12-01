@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 
 from pydantic import Field, TypeAdapter, field_validator, model_validator
@@ -111,6 +111,30 @@ class _TurnIndex(_Scope):
     consent_ids: tuple[Digest, ...] = Field(default=(), exclude_if=lambda value: not value)
 
 
+OPEN_CARD_PREFIX = "hitl-open-"
+
+
+def open_card_key(expires_at, card_id):
+    """Expiry first, so the cards that can still wait are one key range; 64 characters at most."""
+    return OPEN_CARD_PREFIX + expires_at.astimezone(timezone.utc).strftime("%Y%m%d%H%M%S") + "-" + card_id[:39]
+
+
+class _OpenCard(_Scope):
+    """Discovery only (Team attention, Teams approval codes): written with its card, create-only, never authority."""
+
+    kind: Literal["native_hitl_open_card"] = "native_hitl_open_card"
+    card_id: Digest
+    card_kind: Literal["native_hitl_pending", "native_hitl_question", "native_hitl_consent"]
+    created_at: datetime
+    expires_at: datetime
+
+
+def _open_card(card_id, card):
+    row = _OpenCard(tenant_id=card.tenant_id, team_id=card.team_id, card_id=card_id, card_kind=card.kind,
+                    created_at=card.created_at, expires_at=card.expires_at)
+    return _write(open_card_key(card.expires_at, card_id), row, "create")
+
+
 class _QuestionAnswer(_Scope):
     kind: Literal["native_hitl_question_answer"] = "native_hitl_question_answer"
     question_id: Digest
@@ -214,6 +238,7 @@ class NativeHitlService:
         self.store, self.verifier = store, verifier
         self.resolve_agent, self.clock, self.ttl_seconds = resolve_agent, clock, ttl_seconds
         self.wait_seconds = {"background": ttl_seconds, "interactive": interactive_ttl_seconds}
+        self.open_cards_settled = False  # native_hitl_attention: whether discovery may read only open-card rows
 
     def _now(self):
         return _utc(self.clock())
@@ -751,6 +776,7 @@ class NativeHitlService:
         state = _State(**scope, pending_id=pid, status="pending")
         return ControlChanges(writes=(
             *material_writes(pid, pending),
+            _open_card(pid, pending),
             _write(hitl_key("state", principal.tenant_id, principal.team, pid), state, "create"),
             _write(ikey, index.model_copy(update={"pending_ids": (*index.pending_ids, pid)}),
                    "create" if rows[ikey] is None else "replace"),
@@ -774,6 +800,7 @@ class NativeHitlService:
             raise Problem(410, "NATIVE_HITL_EXPIRED", "the original waiting window has expired")
         return ControlChanges(writes=(
             _write(qid, pending, "create"),
+            _open_card(qid, pending),
             _write(ikey, index.model_copy(update={"question_ids": (*index.question_ids, qid)}),
                    "create" if rows[ikey] is None else "replace"),
         ), result={**result, "question_id": qid, "question_digest": pending.sha256, "status": "pending"})
@@ -798,6 +825,7 @@ class NativeHitlService:
             raise Problem(410, "NATIVE_HITL_EXPIRED", "the original waiting window has expired")
         return ControlChanges(writes=(
             _write(cid, pending, "create"),
+            _open_card(cid, pending),
             _write(ikey, index.model_copy(update={"consent_ids": (*index.consent_ids, cid)}),
                    "create" if rows[ikey] is None else "replace"),
         ), result={**result, "consent_id": cid, "consent_digest": pending.sha256, "status": "pending"})

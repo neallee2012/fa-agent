@@ -4,6 +4,147 @@
 
 **閱讀分工：** 新工作階段先讀 [CURRENT-STATE](status/CURRENT-STATE.md)。本檔保留詳細事件、結果與歷史；以下「目前／下一步」屬各段日期的觀察，不自動代表最新工作狀態或操作批准。維護方式見 [CONVENTIONS](CONVENTIONS.md#8-current-state)。
 
+<a id="sre-gap-1201"></a>
+## 2026-12-01：Azure SRE Agent 對照的 dev 驗證（唯讀 Azure 查詢、排程無人值守）
+
+- **範圍**：FA 對照 Azure SRE Agent 的第 1 步，讓助理能唯讀查 Azure。Neal 批准在 dev 建資源與跑真模型回合；沒有改 stage。
+- **唯讀 Azure MCP（做法 B）**：
+  - dev 的 `rg-faexample` 建了 `ca-fa-azmcp-dev`，跑官方 Azure MCP Server，參數 `--read-only`。
+  - project connection `azmcp-dev-pmi` 用 ProjectManagedIdentity，dev Team MCP 接 `azmcp`，設定 `require_approval: never`。
+  - 3 個真模型回合，四條通過標準都過。批准稽核有 7 筆，放行原因都是 `toolbox_never`。
+- **長工具名稱**：#1357 部署後，toolbox v10 接受 49 字元的工具名稱，模型也呼叫成功。
+- **AKS 排障**：測試叢集 `aks-fa-test-dev` 用 Container Insights 跑 KQL，結果正確。Team Skill（唯讀 AKS 排障）第 2 版在 fa-context-a 跑了真模型回合；助理被要求重啟時，會列出 kubectl 指令交給真人執行。
+- **排程無人值守（#1355 接原對話）**：
+  - fa-context-b 的每日排程 16:15 在原對話執行。4 次 `team-azmcp-*` 呼叫都由 `toolbox_never` 放行，`approval` 為空，沒有出卡。
+  - 回答的 AppExceptions 0 筆、AppTraces 538 筆，與直接查詢一致。
+  - 這個排程在 16:28 停用，沒有刪除。
+- **留在 dev 的資源**：
+  - Azure MCP 這一組全部留著：Container App、Entra app、app role 指派、RG 唯讀角色、connection、Team MCP。
+  - AKS 叢集已停止（12-01 讀回 `Stopped`），連同 `log-fa-akstest-dev` 與 DCR，要不要刪除待 Neal 決定。
+- **待 Neal 決定的文件**：
+  - [ADR-0017](adr/0017-team-azure-mcp-per-team.md)：每個 Team 一台 Azure MCP。
+  - [ADR-0018](adr/0018-alert-ingress-push.md)：告警入口。
+  - [間隔排程](routine-interval-design.md)。
+  - [維運知識庫](ops-knowledge-base-options.md)。
+
+<a id="perf-coldopen-1201"></a>
+## 2026-12-01：每天第一次打開工作台的等待（dev 量測，未改程式）
+
+- **範圍**：使用者回報每天第一次打開工作台，要等很久才看到訊息。只量測和定位原因，沒有改程式；改法列給 Neal 決定。
+- **前提（讀程式和環境）**：
+  - dev 的 Hosted VM 閒置 900 秒回收，stage 是 3600 秒（`deploy/dev/dev.json`、`deploy/stage/stage.json`）。
+  - 共用的 8765 從 11-30 10:23 一直開著，所以每天的情況是「本機服務沒重啟、登入權杖過期、VM 可能已回收」。
+  - 回覆內文只存在本機服務記憶體（`native.py` `_answer`）。API 沒有副本，五個讀取（conversations、status、result、received、requests）都要經過 Hosted；ADR-0007 寫明讀取會喚醒閒置 VM 是可接受的代價。
+- **本機服務一直開著，閒置約 93 分鐘後開頁（dev，n=1，15:52；當時 active 的 API revision 是 `ca-fa-behavior-poc--88e1b92-r4931-1`，依 `az containerapp revision list`，07:02:56Z 建立）**：
+
+  | 階段 | 時間 |
+  |---|---|
+  | 權杖過期後自動續約 `POST /api/authenticate/refresh`（不用按「連線」） | 2.75 s，其中 `GET /work-policy/v1/agents` 1.17 s |
+  | 選助理 `GET /api/instructions/models`（models 讀完後，agent-template、options 同時讀） | 0.95 s |
+  | 開頁到看見對話，合計 | 約 5.3 s |
+  | 之後切到另一位助理，選助理 route | 0.36 s |
+
+  這次 Hosted 讀對話只要 1.1–1.2 s，不像下面的 6–7 s，判定這次 VM 沒有真的冷掉。
+- **本機服務剛重啟、VM 冷（dev，各助理 n=1，API revision `ca-fa-behavior-poc--10ffd4a-r4930-1`）**：
+  - 選助理後 1.1–1.4 s 看見對話，但回覆內文要等 Hosted：B 約 7.6 s、A 的 received 約 3.5 s。
+  - API FA_TIMING：`api_conversations` 冷 6,651 ms、熱 524–624 ms；`api_status` 冷 7,201 ms、熱 832 ms。
+  - 同一個本機服務、VM 已醒時再開：回覆在 2.7 s 出現；本機服務沒重啟時是 0.43 s。
+- **「收到的請求」清單熱態也要約 2 s（讀程式）**：`native_received.py` 列出最多 50 筆後逐筆依序 `get_item`。
+- **後續的預估與 Neal 的決定（12-01）**：用 15:52 那次的時間軸（n=1）逐段拆，數字都是推估。Neal 決定 v62 等 b、c 做完；a、d 不做，留給之後。
+  - 15:52 那次 5.3 s 的組成：開頁 0.43 s；頁面拿到 401 後，計時器最少等 1 s 才續約（`index.html` `scheduleAuthentication` 的 `Math.max(1000, …)`）；`az` 取權杖約 1.55 s；續約後重讀助理清單 1.17 s；選助理 0.95 s。選助理那段其實是 models（0.22 s）讀完，template（0.23 s）和 options（0.73 s）才同時讀，不是三個依序讀。
+  - a) 開頁先用本機紀錄畫出對話，再背景向雲端核對；推估 15–80 倍〔推〕。這會讓續權杖完成前就顯示歷史，等於改信任邊界；輸入框要等核對完才解鎖。延後。
+  - b) 頁面關著時本機服務也先續權杖；models 和 template、options 同時讀。推估省掉續約那段約 3.7 s，加上同時讀約 0.22 s〔推〕。但權杖有效時，開頁的 `/api/state` 會重讀超過 60 秒的助理清單（`DIRECTORY_TTL_SECONDS`），這段量到 1.17 s（15:52 續約內）與 2,025 ms（14:18 開頁），所以推估 5.3 − 3.7 − 0.22 + (1.17～2.03) ≈ 2.5–3.4 s〔推〕，不是先前估的 1.4 s。只在本機模式續約；遠端模式的權杖來自頁面請求（EasyAuth），本機服務無法自己續。實測見下。
+  - c) Hosted 的 received 清單改成同時讀：今天 bridge 端熱態 2,117–2,503 ms（n=6；剛重啟時 3,546、8,365 ms），API 內 `api_received` 1,513–7,937 ms（n=16，中位數約 1.8 s；同一請求的 bridge 與 API 差 0.27–0.39 s）。下限約一次 Hosted 往返（熱態 524–624 ms）加上這段差距，推估 2.1 s → 約 0.8–1.0 s〔推〕。只影響「收到的請求」清單，不影響看到對話的時間。要部署 Hosted 才能量。實測見下。
+  - d) API 拿掉 `_legacy`：只在追問送出時省 5 輪 Table。dev 一輪約 9–12 ms（12-01 API log 的 `api_submit_context`：16 輪 145–163 ms、11 輪 104–133 ms），每次追問約省 45–60 ms〔推〕；開頁讀歷史不經過這裡。代價是拒絕碼從 409 `NATIVE_STATE_SCOPE` 變成 404，而且拒絕前會多打一次 Hosted。延後。
+- **b、c 改完後的實測（dev，12-01 17:00–17:44）**：
+  - 量法：兩個私人本機服務同時開，8837 跑 main、8838 跑 b（#1366）。權杖壽命縮成 420 秒（`FA_PROBE_TOKEN_TTL=420`），讓「隔夜權杖過期」幾分鐘內就重現。每次關頁閒置 450 秒以上再開，量開頁到 models 回來。同一時間只開一頁，因為兩個 port 共用 cookie。
+  - b，開頁到看見對話：
+
+    | | 改前（main，8837） | 改後（b，8838） |
+    |---|---|---|
+    | 開頁到 models 回來 | 中位數 5,588 ms（n=5，5,108–7,388） | 中位數 2,895 ms（n=5，2,307–3,135） |
+    | 開頁時要等續約 | 5 次都要，2,742–4,480 ms | 0 次 |
+
+    改前 5 筆都在 API `ca-fa-behavior-poc--88e1b92-r4931-1`。改後前 2 筆在 r4931，後 3 筆在 `ca-fa-behavior-poc--a08d7bd-r4932-1`（17:06 建立）。r4932 多了 #1364 和 #1350 的 API 修改，但都不在開頁路徑上〔推〕。改後剩下的大頭是開頁時重讀助理清單（`/work-policy/v1/agents`），這 5 次是 1,227–1,842 ms，和先前推估的 2.5–3.4 s 一致。閒置不到 420 秒的 3 次不算，那時改前也不會碰到過期。
+  - b，剛重啟、還不知道路線時的第一次選助理（n=1）：models 206 ms、template 503 ms、options 841 ms 同時開始，整段 852 ms。照舊順序約 1,550 ms〔推〕。
+  - c，Hosted「收到的請求」清單（bridge 到 API 的 `native-turns/received`，每筆間隔超過本機服務的 15 秒節流）：
+    - 改前：n=14，中位數 2,250 ms（1,851–3,433）。API r4931，Hosted 舊版，A、B 兩位都有。
+    - 改後：fa-context-b 換到 v190（session `fa-native-a78a69…`，17:13 由一次真模型回合換版），n=9，中位數 1,063 ms（1,008–1,294）。API r4932。
+    - 同時段對照：還在舊版 v229 的 fa-context-a，n=9，中位數 1,832 ms（1,711–2,567）。
+    - 推估 0.8–1.0 s，實測略高。兩位助理清單裡各有幾筆沒有量，所以 A 的對照只當參考。
+  - 重跑：`python .claude/skills/verify-workbench/scripts/open_to_models.py <timing.jsonl> <起始 epoch> 450`。本機服務要用 `FA_PROBE_TOKEN_TTL=420` 啟動。
+- **證據**：`C:/t/fa-verify/dev-20261201-coldopen-8836/evidence/`、`dev-20261201-renew-8837/`、`dev-20261201-renew-8838/`、`c-after-20261201.txt`（bridge 計時、API log tail；本機，未入庫）。
+
+<a id="perf-trim-1201"></a>
+## 2026-12-01：本機服務拿掉重複組裝和每讀重開連線（量測與修正）
+
+- **範圍**：使用者要求拿掉送出與讀歷史過程中不必要的元件和檢查。程式基準 main `6996fca3`。
+- **找到的浪費（替身，cProfile，30 輪對話開一次 `/api/state`）**：
+  - 原生對話的每則訊息組了兩次。`native.view()` 為了組 composer 已經算過一次，`bridge.state()` 又呼叫 `views()` 算一次。
+  - 本機紀錄（journal）每讀一筆就重開一次 SQLite 連線，一次開啟約 600 次。開檔就佔了讀取時間的大半。
+  - 開啟時間會隨對話長度線性變長：3 輪時 71 ms，30 輪時 543 ms。這段沒有任何雲端呼叫。
+- **修正**：
+  - `bridge.state()` 直接沿用 `native.view_and_tasks()` 已經算好的訊息。
+  - 每條執行緒保留一條 journal 連線重複使用。巢狀呼叫一律另開，所以內層的 commit 不會結束外層的交易；出過錯或還在交易中的連線直接關掉，不重用。`PRAGMA synchronous=FULL` 和每次寫入的 commit 都不變。
+  - 紀錄檔只在啟動時、建立 Journal 之前還原一次（`remote.py` `start`，要求檔案原本不存在），執行中沒有程式會替換它。
+- **前後（替身，20 輪，各 5 次，p50，未開 profiler）**：`latency.sh 5 20`，基準在另一個 main worktree 跑。
+
+  | 動作 | 改動前 | 改動後 |
+  |---|---|---|
+  | 打開對話 `GET /api/state` | 324 ms | 30 ms |
+  | 選助理 `GET /api/instructions/models` | 337 ms | 39 ms |
+  | 讀進度 `GET /api/instructions/progress` | 385 ms | 49 ms |
+  | 預取下一則 `POST .../next`（n=95） | 189 ms | 32 ms |
+  | 讀回覆 `GET .../status`（n=95） | 243 ms | 66 ms |
+  | 追問送出 `POST .../submit`（n=95） | 101 ms | 70 ms |
+
+  n=5 的列是每次 run 一筆；n=95 的列是 5 次 run 各 19 則追問。dev 上同樣是本機 CPU，會直接加在雲端往返之外；dev 的前後數字〔推〕，未量。頁面、API、Hosted 這次都沒改。
+  重跑：`FA_PROBE_VENV=<venv> bash .claude/skills/verify-workbench/scripts/latency.sh 5 20`（基準在另一個 main worktree 跑同一支）；剖析用 `latency.sh 5 30 profile`。
+- **測試**：新增兩個，都做過突變檢查。
+  - `test_a_kept_journal_connection_never_carries_another_calls_transaction`：改成內層共用外層連線時會失敗。
+  - `test_a_kept_journal_connection_reports_each_committed_write_once`：remote mode 每次寫入後上傳一次、讀取不上傳；把判斷改回 `if db.total_changes:` 時會失敗。
+- **API 端盤點（替身，追問送出，Table 20 輪、Hosted 3 次）**：只有 `_legacy`（舊 Table CID 擋回，5 輪）可判定為多餘：Hosted 對不存在的 CID 會回 `NATIVE_CONVERSATION_MISSING`，兩邊的 CID 格式不會重疊。但目前沒有測試能原樣證明拿掉後仍會拒收，所以這次沒有動。`_context` 的撤權讀取（5 輪）是重送已 accepted RID 時唯一的一道擋，保留。替身沒有 binding row，走的路和 dev 不同，dev 的 bound 路徑沒有量。
+
+<a id="perf-send-1201"></a>
+## 2026-12-01：送出前的 template 與 options 改成同時讀（量測與修正）
+
+- **範圍**：[開頁不等清單](#perf-received-1201)的下一半，送出到「已接受」的路徑。程式基準 main `1b719038`（#1354 合併後）。總協調 12-01 決定拆成這個 PR，並准許小樣本的計費 dev 回合。
+- **瓶頸（dev，修正前）**：新對話第一則送出前，bridge 先讀 agent-template 再讀 options（Responses 路線才讀），依序約 1.0 秒；按「新對話」也會依序讀同樣兩個，約 1.1 秒。追問不讀（路線已固定）。
+- **修正**：這位助理上一次讀到的 template 是 Responses 時，options 和 template 同時送出；template 回來後若不是 Responses，就不用 options 的結果，結果照舊判斷。沒讀過或上次是 native 時照舊依序讀，所以 native 助理不會多一次讀取；助理從 Responses 換成別的路線後的第一次，會多讀一次 options 後丟掉。沒有改成快取：沿用開助理時讀到的路線雖可省掉整段讀取，但 owner 中途改設定時，送錯路線會由 API 以 409 `NATIVE_STATE_SCOPE` 拒絕，使用者要重送，改變了送出的結果，所以只做不改結果的並行。並行依據 httpcore 的 thread-safe 連線池（[httpcore](https://www.encode.io/httpcore/)），bridge 的同步 route 本來就共用同一個 client。新測試 `test_a_first_message_asks_the_options_while_the_template_is_read`（改回依序讀會失敗）。
+- **dev 前後**（私人 bridge 8834 修正前／8835 修正後，同一分頁交替，助理 B（Responses），每邊 n=5，gpt-5.4-mini，「只回覆：收到」）：
+
+  | 量什麼（bridge `timed_serve.py` route 時間） | 修正前 中位數（範圍） | 修正後 |
+  |---|---|---|
+  | 送出 route 扣掉 API submit（送出前 bridge 自己花的） | 1,002 ms（943～1,030） | 704 ms（677～810） |
+  | 整個送出 route | 2,640 ms（2,430～3,042） | 2,447 ms（2,233～2,592） |
+  | 「新對話」route | 1,113 ms（976～1,211） | 772 ms（616～1,029） |
+
+  整個送出 route 兩邊範圍重疊，n=5 不足以主張整體變快；能分開的是送出前那段與「新對話」。API submit 本身每次差幾百毫秒（修正前 p50 1,638、修正後 1,723 ms）。這 5 次都是同一位助理已讀過 template 之後；bridge 啟動後這位助理第一次讀 template 仍依序讀（沒量）。standin 是 native 路線，不會走到並行，所以沒有 standin 前後數字。
+- **伺服器端拆解**（dev API 的 `FA_TIMING`，這次 10 則，`api_submit` 中位數 1,864 ms）：context 162 ms（Table 讀 16 次）、session 301 ms、capture 247 ms（Table 讀 10 次）、Hosted 715 ms、沒有標記的 391 ms（admission、`_keep_admitted`、`_bound`／`_accounted`，沒有 Table 讀取；推論是寫入或其他呼叫，要加 phase 才能確定）。這次只拆解、不改。
+- **費用**：跑前、跑後各查一次 dev 訂閱 Cost Management（ActualCost、MonthToDate），兩次都回空，12-01 的資料還沒進來；依 11 月每日約 50～65 美元推論，離 1650 很遠。這次送出 10 個回合。
+
+<a id="perf-received-1201"></a>
+## 2026-12-01：工作台開助理不再等「收到的對話」清單（量測與修正）
+
+- **範圍**：工作台開助理、開頁時讀歷史訊息，以及送出到「已接受」的路徑。程式基準 main `e8a27fb1`。量測工具在 `.claude/skills/verify-workbench/scripts/`（用法見 [verify-workbench](../.claude/skills/verify-workbench/SKILL.md) 的「量延遲」）；原始資料在 `C:/t/fa-verify/`，不在 repo。dev 數字來自私人 bridge（8831～8833，不是 8765）接 dev API。
+- **瓶頸（dev，修正前）**：開助理的 `/api/instructions/models` 先同步讀「收到的對話」清單（API `GET native-turns/received`，要讀 Hosted），讀完才顯示對話。首次連線 9.7 秒，其中清單 8.3 秒（n=1）。清單每 15 秒到期一次：到期時切助理 3.2～9.3 秒，清單佔 1.9～7.6 秒；沒到期時 0.8～1.5 秒。
+- **修正**：開助理只讀模型與路由；頁面顯示對話後（開頁、切助理、登入後重讀、「更新模型清單」），才另外呼叫 `/api/instructions/received?thread_id=` 讀清單，結果只加進對話清單。這個讀取不拿 bridge 的 lock，清單慢時不擋其他讀取與送出（新測試 `test_agent_open_never_waits_for_the_received_listing`，把讀取移回 lock 內會失敗）。
+- **dev 前後**（8832 修正前／8833 修正後，同一分頁交替量，每邊 5 次有效，每次清單都到期）。「看見對話」= 從點助理（切助理）或 navigation 開始（開頁）到 `timed_serve.py` 記下 models route 結束；「清單補齊」= received route 結束：
+
+  | 量什麼 | 修正前 | 修正後 |
+  |---|---|---|
+  | 切助理到看見對話（中位數，範圍） | 3,402 ms（3,325～4,119） | 1,379 ms（1,325～1,463） |
+  | 開頁到看見對話 | 3,307 ms（2,752～3,532） | 1,072 ms（883～1,809） |
+  | 清單補齊 | 同上（一起出現） | 切助理 3,440 ms、開頁 3,326 ms |
+  | API 端 received 讀取 | 1.80～2.95 秒（n=11） | 1.71～2.97 秒（n=11） |
+
+  清單本身沒變快（上表 API 端那一列），變快的是看見對話前不用等它。各列的來源：看見對話與清單補齊是 bridge route 時間（`timed_serve.py`）；API 端是 API log 的 `api_received`；清單裡 Hosted 自己花多久沒有單獨量，從 API 端時間推論。修正前有一輪清單沒到期：開頁 1,011 ms、切助理 1,360 ms，和修正後相同，所以差距就是清單。修正後看見對話前剩三個依序的 API 讀取（models、agent-template、options），約 1.1～1.4 秒。
+- **standin 前後**（`latency.sh 5 3`，兩邊交替 3 輪）：開助理的 API 呼叫 2→1、Hosted 1→0；清單變成獨立 route（1 次 API、1 次 Hosted）。standin 時間是本機 CPU：看見對話前都約 90 ms；清單 route 另外回一份完整 state，所以開助理的 bridge 總 CPU 從約 95 變約 175 ms，多的在對話顯示之後。
+- **送出**：路徑沒改。修正前首次送出的 bridge route 3.3 秒 = agent-template 0.4＋options 0.6＋API submit 2.2（API `FA_TIMING`：context 0.17、session 0.5、capture 0.29、hosted 0.96）；回覆在 14.6 秒完成（n=1）。修正後送出到「已接受」：清單讀取中第一則 2.8～3.0 秒（n=2）、追問 1.7 秒（n=1）；清單讀完後追問 1.8～1.9 秒（n=2）。樣本少（n=1～2），不據此主張送出變快或變慢；送出的修正另做。
+- **行為變化（要 Neal 知道）**：沒指定對話開頁時，還沒匯入的較新排程執行（12-01 起排程改回接在原對話，見 #1355，所以只剩 10-23～12-01 那種自己一段對話的舊執行會遇到），這次只在幾秒後加進清單，下次開這位助理才成為預設對話；修正前會直接開它。清單讀取期間 agent-template 讀取 p50 從 292 變 457 ms（n=11），它只影響附檔能力，不影響看見對話。
+- **沒做的下一步**：template 與 options 改並行（推論約省 0.4 秒）；API submit 的 session 與 Hosted 階段；bridge journal 每次讀都開新 sqlite 連線（standin 20 對話×10 回合時 `/api/state` 231 ms，5 次開對話開了 2,850 次連線）。
+- **費用**：共送出 6 個 gpt-4.1-mini 回合（8831 一個、8833 五個）。8831 那個在止損核對完成前就跑了（第一次查錯訂閱）。之後查到 dev 訂閱 11-28～11-30 每日 47.65～65.06 美元；12 月還沒有資料，所以本月累計對 1650 的核對其實讀不到，不是「已通過」。
+
 <a id="current-state-trim-1129"></a>
 ## 2026-11-29：CURRENT-STATE 篇幅整理（移出的第 56～58 版待核對）
 
@@ -11,6 +152,14 @@ CURRENT-STATE 只剩 4 bytes 空間，依 [CONVENTIONS](CONVENTIONS.md#8-current
 
 - **第56版未驗證（原文）**：stage沒實操刪除與名稱顯示、v56沒跑過回合；先停用再刪skill、實刪排程只有本機測；新增助理未完成時刪它勾的skill會卡住（不可挽回，待修）；助理讀的catalog標題仍固定英文（Hosted草稿工具缺可省略name，未做）；刪skill後「已保存草稿…」提示沒清；刪排程後，等批准的那次執行不在提醒清單（對話裡仍可批准）。
 - **第57～58版未驗證（原文）**：stage沒回合在v58跑過、幾個Agent還停在v57前image未查；存5個以上skill在dev、stage都沒實測（存檔、模板、目錄只在本機測）；選項全列、目錄保名、assembly讀回、頁面顯示「32」沒走到；舊image失敗路徑只讀原始碼；32個skill時一份模板最多約50項能力；選項清單任一skill讀取回403整份失敗；dev B回合被Teams卡擋沒驗到（細節見[紀錄](#stage-v58-1123)）。
+
+<a id="stage-v61-1130"></a>
+## 2026-11-30：stage 第 61 版（Team 模型開關 API、模型直呼修正、skill 修改）
+
+- **第 61 版**（#1343，`2026.11.30-61`，Neal 在對話中指示、總協調合併，台灣時間 11-30 08:44 合併，merge `0ff1e3ec`）：ADR-0015 第 1 階段（Team 主人用 API 開關 Foundry 部署，工作台分頁未做）；ADR-0016 建議 1、3、5、6（串流開頭限流比照 429 重試並修正文字、送出前拿掉 Foundry 不收的 input item id、模型最後沒有文字時明確失敗）；生效中的 skill 可以「修改」（#1339、#1341）。內容、dev 測試報告與知悉事項見 release PR 本文。
+  - **內容**（`3278992e..0ff1e3ec`）：#1330～#1332、#1334、#1335、#1340、#1339、#1341、#1342，以及 x-daily-digest 草稿 #1333、#1336～#1338。
+  - **部署**：deploy-staging run 46330712224 成功（08:44:34～08:58:37），guard 讀到 `serving 3278992e832a; core changed: True; Hosted-only changed: 1`，與 release PR 本機推算相同；相容閘門 decision: pass（0 refusals）；sync 與 follow 的 job 都 Succeeded。public-sync run 46332082565 成功（08:58:42～09:01:07），`gate 2: PASS`，公開 tag `v2026.11.30-61`，公開樹 `252f4cef`（與第一道指紋相同）。
+  - **沒有驗證**：stage 沒實測列部署、開關模型與「修改」；各 Agent 實際換版沒讀回；dev 的未驗證事項（capacity 1、Kimi 帳本單價、ADR-0015 第 3 階段、「修改」後送草稿與批准）照舊。
 
 <a id="stage-v60-1127"></a>
 ## 2026-11-27：stage 第 60 版（Team toolbox skill 帶入）

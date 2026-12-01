@@ -165,17 +165,20 @@ def test_a_get_without_a_body_sends_no_content():
 
 
 SKILL_PATH = "/team-skills/v1/skills/s1/decisions"
+MODEL_PATH = "/team-models/v1/deployments/gpt-6.2-sol-1/decisions"
 
 
-def test_if_match_is_sent_only_with_a_team_skill_post():
-    kind, _, seen = outcome("POST", SKILL_PATH, body={}, if_match="W/\"1\"")
+@pytest.mark.parametrize("path", [SKILL_PATH, MODEL_PATH])
+def test_if_match_is_sent_only_with_a_team_skill_or_model_post(path):
+    kind, _, seen = outcome("POST", path, body={}, if_match="W/\"1\"")
     assert kind == "ok" and seen[0].headers["if-match"] == "W/\"1\""
-    kind, _, seen = outcome("POST", SKILL_PATH, body={}, if_match="e" * 256)
+    kind, _, seen = outcome("POST", path, body={}, if_match="e" * 256)
     assert kind == "ok" and seen[0].headers["if-match"] == "e" * 256
 
 
 @pytest.mark.parametrize("method,path,if_match", [
-    ("GET", SKILL_PATH, "e"), ("POST", "/behavior/v1/x", "e"), ("POST", SKILL_PATH, ""), ("POST", SKILL_PATH, "e" * 257),
+    ("GET", SKILL_PATH, "e"), ("GET", MODEL_PATH, "e"), ("PUT", MODEL_PATH, "e"),
+    ("POST", "/team-mcp/v1/changes", "e"), ("POST", "/team-models-other/v1/x", "e"), ("POST", "/behavior/v1/x", "e"), ("POST", SKILL_PATH, ""), ("POST", SKILL_PATH, "e" * 257),
     ("POST", SKILL_PATH, "a\nb"), ("POST", SKILL_PATH, 123), ("PUT", SKILL_PATH, "e")])
 def test_if_match_elsewhere_or_malformed_is_denied(method, path, if_match):
     kind, value, seen = outcome(method, path, body={}, if_match=if_match)

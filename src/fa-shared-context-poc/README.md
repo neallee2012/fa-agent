@@ -1,10 +1,13 @@
 # Shared Context POC
 
 <a id="team-models"></a>
-## Team 模型設定（ADR-0015 第 1 階段，2026-11-27；dev 已列出部署，stage 未驗）
+## Team 模型設定（ADR-0015 第 1、2 階段；API dev 已列出部署，工作台分頁 dev／stage 未驗）
 
 依 [ADR-0015](../../docs/adr/0015-team-model-settings.md)，Team 主人不經 release 就能啟用或停用 Foundry project 上的模型部署。
-工作台的「模型」tab（第 2 階段）還沒做；目前只有 API。
+工作台的「模型」分頁（第 2 階段，2026-11-30）見[工作台 README](web_test_console/README.md#team-models-tab)；還沒在 dev 或 stage 驗。
+
+- **工作台 bridge 路由**：`GET /api/team-models/deployments` 轉送 `GET /team-models/v1/deployments`，用共用的 `TeamModelsView` 嚴格解碼，加上 `can_manage`。`POST /api/team-models/deployments/{name}/decisions` 收 `{decision_id, action, facts?, etag?}`，先用 `deployment_name` 與 `TeamModelDecisionInput` 驗過才送；有 `etag` 才帶 If-Match。回應用 `TeamModelRow` 核對部署名稱、這次的 `decision_id` 與 ETag 標頭。API 回 404 時轉成 `TEAM_MODELS_NOT_CONFIGURED`。
+- **共用 DTO**：`TeamModelsView`（`schema_version` `fa-team-models-v1`）與每筆的 `TeamModelDeploymentView` 在 `shared_context/team_models.py`，不依賴 SDK。`deployments_view` 回傳前用它驗一次（只驗、不重新 dump，回應內容不變），欄位漂移在 API 測試就會失敗。`facts` 與 `suggested_facts` 用 `TeamModelShownFacts`：鍵和 `TeamModelFacts` 相同但都可省略，因為內建模型的 image 事實可以缺欄位（例如沒有 `supports_reasoning_effort`）。
 
 - **路由**：`GET /team-models/v1/deployments` 即時列出 project 的 chat 部署（`chat_completion == "true"`），合併這個 Team 的列與 image 內建清單，每筆附狀態、事實、批准、建議值與 ETag；不收 query 與 body。`POST /team-models/v1/deployments/{name}/decisions` 帶 `decision_id`、`action`（`enable`／`disable`），只有第一次啟用不在內建清單的部署要帶 `facts`；body 上限 4096 bytes。
 - **只有 Team 主人**：principal 必須是 human，oid 與 Team 都等於設定的主人，GET 要 `read`、POST 要 `approve`，否則 `403 TEAM_MODELS_OWNER_ONLY`。
@@ -28,6 +31,7 @@
 - 程式基準：`origin/main` `85623308`。
 - 已讀程式：`shared_context/team_models.py`（`TeamModels.rows`、`resolve`、`decide`、`_get`、`_replay`、`_deployed`、`check_facts`、`reference_facts`）、`team_models_api.py`（`_owner`、`_lister`、`deployments_view`、`_no_query_or_body`、`install_team_models_routes`）、`behavior_instruction_models.py`（`with_team`、`select`、`public`）、`behavior_assistant_server.py`（`AssistantServer.__init__`）、`behavior_work_policy.py`（`builtin_models`、`models`）、`behavior_peer_runtime.py`（peer 的 `AssistantServer`）、`behavior_server.py`（`_install_team_routes`）、`m3_artifacts.py`（`_match`）、`storage.py`（`ALREADY_EXISTS`）、`behavior_code_identity.py`、`Dockerfile.behavior-api`。
 - 實際驗證：2026-11-29 本機跑 `tests/shared_context/test_team_models.py`，34 passed（離線替身，不是 Foundry 或 Table）。
+- 第 2 階段（2026-11-30）：程式基準 `origin/main` `10ffd4a2` 加未提交差異。另讀 `web_test_console/adapter.py`（`_check_if_match`、`_raise_service_error`）、`bridge.py`（`expected_error`、`is_standing_input`、`install_feature_routes`）與 `Dockerfile.web-console`（工作台 image 裝的是和 API 相同的 `requirements-behavior.txt`，本機實測先匯入 `web_test_console.adapter`、`team_skills`、`standing` 後再匯入 `shared_context.team_models`，只多載入它自己，所以不加相依）。`test_team_models.py` 加了 `TeamModelsView` 檢查後仍 34 passed；bridge 轉送的離線測試見[工作台 README](web_test_console/README.md#team-models-tab)。工作台分頁沒有在 dev 或 stage 驗。
 - dev（2026-11-29）：Team 主人呼叫 dev 的 `GET /team-models/v1/deployments` 回 200，`foundry_error` 為 null，列出 7 個部署（4 個內建、3 個 Foundry 上另加的），所以 dev API 的 managed identity 列得到部署。stage 還沒呼叫過；那邊若回 `TEAM_MODELS_LIST_FAILED`，改角色要 Neal 同意。
 
 <a id="runtime-wire-diff"></a>
@@ -1184,7 +1188,7 @@ B thread 的回合。本 API 不建立本機 thread，也不接單、批准、�
 | 接點 | 契約 |
 |---|---|
 | `GET /native-hitl/v1/attention` | 原 Entra owner＋`Behavior.Read`；沿 `FA_NATIVE_HITL_ENABLED`。Team 取已驗身份，Agent token 不能使用，不收 body／任意 Team、Agent、store 或 key。 |
-| `cursor`／`limit` | 可省略的 opaque cursor、預設20／最多20。cursor綁原Team，內容由server包裝SDK續頁值與這一輪的[時間窗](#team-hitl-attention-window)；UI不可解析或自製。limit指**原資料列**頁大小，不保證每頁有卡。 |
+| `cursor`／`limit` | 可省略的 opaque cursor、預設20／最多20。cursor綁原Team，內容由server包裝SDK續頁值與這一輪的[時間窗](#team-hitl-attention-window)或[索引起點](#team-hitl-open-cards)；UI不可解析或自製。limit指**原資料列**（或索引列）頁大小，不保證每頁有卡。 |
 | `NativeHitlTeamAttentionPage` | `schema_version=fa-native-hitl-team-attention-v1`、`team_id/items/next_cursor/observed_at`。空items但有next_cursor時要繼續；null才是這輪完成。跨頁不是原子快照，新一輪仍須從頭發現；失敗不可清成沒有待辦。單張卡讀不出（4xx，例如 Agent 已退役 410、紀錄不合 409）只略過那張並記 `NATIVE_HITL_ATTENTION_ITEM_SKIPPED`，其他卡照列；5xx、`BEHAVIOR_CONFLICT`，或卡片的 Agent、保存的卡片紀錄屬於別的 Team（403 `NATIVE_HITL_SCOPE_DENIED`）仍讓整頁失敗。 |
 | `NativeHitlTeamAttentionEntry.item` | 直接重用 `NativeAttention` 的 `approval_required`／`question_required`；批准reference及提問正文／choices等保持原DTO，沒有第二套卡片schema。 |
 | `NativeHitlAttentionOrigin` | `{state:"verified"|"unavailable",root:NativeTurnAddress|null,sender:NativeTurnAddress|null}`。已核原receipt、root及sender同Team／原CID/RID與root關聯才verified；直接真人回合root為自身、sender=null。缺原件／reader不在時不猜，保留B卡且來源unavailable。 |
@@ -1192,7 +1196,8 @@ B thread 的回合。本 API 不建立本機 thread，也不接單、批准、�
 **只發現，不另設權威。** `BehaviorStore.read_record_page` 用固定原Table／partition與
 `behavior:v1:row:` 範圍呼叫官方單頁 `query_entities(...).by_page()`；一頁最多20個資料列，
 保留官方續頁位置，驗原儲存binding與row envelope。不是通用rawstore GET，沒有新增index或writer。
-Team 發現另加[時間窗](#team-hitl-attention-window)，只讀等待期限內寫入的列。
+Team 發現另加[時間窗](#team-hitl-attention-window)，只讀等待期限內寫入的列；2026-11-30 起改讀
+[開著的卡片索引列](#team-hitl-open-cards)（舊卡都到期前仍用時間窗）。
 它不能放進原 `consistent_read` 的純point-read callback，避免把未知列舉冒充原子read-set。
 H1 `read`／`read_question` 隨後重讀真正卡片並核原一致性；只投影尚未過期、未決定／回答、
 未turn_closed的attention，已保存的舊卡與原期限不回填、不延長。
@@ -1256,7 +1261,7 @@ Table 會在每次寫入時由伺服器自動更新系統欄位 `Timestamp`。�
 `Timestamp` 篩選是官方分類中的分區掃描：Table 伺服器仍在內部看過這個分區，但只回傳符合的列。
 API 端每輪要讀的頁數因此取決於最近約 24 小時又 5 分鐘寫入的資料列（2026-10-10 前是約 15 分鐘）（各種紀錄都算，一次等待就會寫好幾列），
 預期遠少於現在的 100 多頁，但**還沒在真 Table 量測**。日後分區大到單次查詢常因 5 秒上限回傳空頁，
-再評估索引列。
+再評估索引列。（2026-11-30 起加了索引列，見[只讀開著的卡片](#team-hitl-open-cards)。）
 
 **限制。** 調低兩個 TTL 中較長者時，下限依新值計；用舊（較長）期限建立、尚未到期的等待
 會暫時不在 Team 清單（原回合內的卡片照常），最長到它自己的期限。要避免就等舊期限過完再調低。
@@ -1282,6 +1287,52 @@ API 端每輪要讀的頁數因此取決於最近約 24 小時又 5 分鐘寫入
   [DateTime 篩選語法](https://learn.microsoft.com/rest/api/storageservices/querying-tables-and-entities#filtering-on-datetime-properties)、
   固定 SDK 把 `datetime` 參數轉成 `datetime'…Z'`
   （[`_serialize.py`](https://github.com/Azure/azure-sdk-for-python/blob/azure-data-tables_12.7.0/sdk/tables/azure-data-tables/azure/data/tables/_serialize.py)）。
+
+<a id="team-hitl-open-cards"></a>
+### Team 待處理只讀開著的卡片（2026-11-30，API CODE/offline，未部署）
+
+**問題。** 時間窗之後，一輪掃描仍要讀這個分區（整個安裝共用一個，各 Team、各種紀錄都在裡面）最近約 24 小時寫入的所有列。
+2026-11-30 dev 實測：一輪 21 頁、0 張卡、約 5 秒；8765 沒開推送時每 60 秒一輪，Table `QueryEntities` 每分鐘約 21 次。
+
+**做法。** 建立批准卡、提問、Connect 卡時，在同一筆交易多寫一列「開著的卡片」索引列（`_OpenCard`，只建立、不改寫）。
+row ID 是 `hitl-open-`＋卡片到期時間（UTC `YYYYMMDDHHMMSS`）＋`-`＋卡片 ID 前 39 字，最長 64 字；
+資料是 Team、卡片 ID、種類、建立與到期時間。到期時間在 RowKey 前面，所以「還沒到期的卡」是一段 RowKey 範圍，
+Table 用索引讀，不看其他列（[查詢設計：Range query](https://learn.microsoft.com/azure/storage/tables/table-storage-design-for-query)）。
+`read_record_page` 多了可選的 `key_range`（只換 RowKey 上下界，其他驗證不變）。Team 清單每一輪第一頁固定起點 `now`，
+寫進 cursor 的 `open` 欄位，續頁沿用；讀到的每一列仍照原本由 `read`／`read_question`／`read_consent` 重讀判斷。
+Teams 的六位數代碼查找（`find_approval_ids`）同樣讀這段範圍，起點是時間窗下限，並只留建立時間在下限之後的批准卡，範圍不變大。
+
+**舊卡片怎麼接續。** 這版之前存的卡沒有索引列。API 讀索引範圍最前面的一列（到期最早的那張），只有它的建立時間加
+1 小時（新舊版本 API 交接的寬裕值）早於時間窗下限，才確定所有沒索引的卡都已到期，從此改讀索引；在那之前照舊用時間窗掃描，
+舊卡與新卡都會列出。判斷要多讀 1 列，確定之後同一個 API 程序不再讀。所以升級後約 25 到 49 小時才開始省（第一張卡是 24 小時的等待、
+之後又有較短等待的卡排到更前面時，要多等一個等待期）；
+**升級後一直沒有任何人建立卡片的安裝，會一直用舊的時間窗掃描**（和現在一樣，每輪只多一次 1 列的判斷查詢）。
+GET 保持唯讀，沒有補建舊資料。
+
+**取捨與限制。**
+- Table 這個 store 沒有刪除，索引列也不改寫，所以已決定、已回答、已結束的卡，索引列留到它自己到期；成本跟
+  「整個安裝還沒到期的卡片數」成正比（含別的 Team，讀到就略過），不再跟其他寫入量有關。Teams 代碼查找起點是時間窗下限，
+  要留已決定的卡，所以讀的是「整個安裝最近約 24 小時建立的卡片數」（含 600 秒就到期的背景批准卡），仍不跟其他寫入量有關。
+- 1 小時交接寬裕值假設：新版 API 第一次寫出索引列後，舊版 API 最多再建卡 1 小時（單一 revision 模式切換時成立）。
+  舊 revision 若在那之後仍收流量並建卡，那張卡不會出現在 Team 清單與 Teams 代碼查找，最長到它自己到期（原對話照常）。
+- 確定之後退回不寫索引列的舊版 API 時，舊版自己照時間窗掃描，看得到所有卡；但**再升級回來後，退版期間建立的卡在它自己到期前
+  （最長 24 小時）不會出現在 Team 清單，Teams 代碼也查不到**，只能在原對話處理。重啟 API 沒用：最前面那列仍是第一次升級時寫的。
+  要避免就等退版期間的卡都到期再升級。用舊程式連到同一個 Table 的另一份 API（例如本機接 dev）建的卡也一樣；反過來，部署前先用這版程式連 dev Table 建過卡，正式部署後會立刻改讀索引，部署前 24 小時內舊版 dev API 建的卡也同樣看不到，直到它們到期。
+- 索引列到期後仍留在分區裡，每張卡永久多 1 列（每張卡原本就寫好幾列），遷移盤點的列數上限會稍早碰到。
+- cursor 多了 `open` 這一種；部署期間舊版 API 收到新 cursor 會回 422，工作台下一輪從頭讀。舊 cursor（有 `since` 或沒有）照原本接續。
+- `GET /allowed`（放行紀錄）仍用時間窗掃描，沒有改。
+
+#### Verified against（開著的卡片）
+
+- 程式基準：`main` `10ffd4a2`。改 `behavior_store.py` `read_record_page`（`key_range`）、`native_hitl.py`
+  （`_OpenCard`、`open_card_key`，三個建卡處各多一列寫入）、`native_hitl_attention.py`。
+- 實際驗證：`tests/shared_context/test_native_hitl_attention.py` 新增 8 個測試函式（偽造 `open` 參數化 4 組，共 11 個案例）；
+  其中 6 個在原程式上 FAIL（例：一輪讀回 317 列；偽造 `open` 原本就回 422，副本時鐘案例在原程式走時間窗本來就過），修改後通過：多寫 300 列其他紀錄，一輪仍只回 5 列索引（批准卡、提問、Connect 卡都有，拿掉 Connect 卡的索引寫入時這個測試失敗）；沒有索引列的舊卡在等待期內照列、之後改讀索引；
+  舊版 API 在交接期間建的卡照列到它到期（把 1 小時寬裕值改成 0 時這個測試失敗）；Teams 代碼查找找得到已決定的卡；續頁沿用起點（落到時鐘慢 2 分鐘的 API 副本也接得上，容許 5 分鐘）；偽造 `open` 422；固定 SDK 12.7.0 真 TableClient 送出的 `$filter`。
+  測試用假 Table（`tests/shared_context/legacy_turn_rows_helpers.py`）改成認得任意 RowKey 範圍，否則 standin 的 Team 讀取回 500。
+- 工作台 standin（`verify-workbench --hitl`，假 Hosted）：連線後 `/api/native-hitl/team/attention` 回 200（替身上清單本來就固定為空），
+  對話裡的待批卡與「允許這次」照常。Team 清單真的列卡、索引模式的頁數只能在 dev 驗。
+- 未驗證：沒有部署、沒有對真 Table 量頁數與延遲；dev 上要等升級後有人建卡、再過約 25 到 49 小時才會改讀索引。
 
 <a id="hitl-rule-reasons"></a>
 ## HITL 自動審查逐條規則的說明（D2 兩步，CODE/offline，未部署）
@@ -2007,7 +2058,7 @@ API 內建時鐘下一分鐘的 tick 以同一 occurrence 再送，`trigger` 重
 
 | 項目 | 最小處理 |
 |---|---|
-| SDK 大型輸出被 shell 讀取反覆出卡 | native 回合新增 `read_tool_output`，直接讀同一個 `SdkSessionFiles` 的 `/session-state/temp`，不執行 shell。以 `path/offset/limit` 讀檔或列目錄；offset/limit 計字元，預設 8000／最多 16000，回 `NativeToolOutputPage={path,kind,offset,text,next_offset}`。無原文截斷遺失，跟 next_offset 可續讀長行；其他路徑／session／已停止回合明拒。 |
+| SDK 大型輸出被 shell 讀取反覆出卡 | native 回合新增 `read_tool_output`，直接讀同一個 `SdkSessionFiles` 的 `/session-state/temp`，不執行 shell。以 `path/offset/limit` 讀檔或列目錄；offset/limit 計字元，預設 8000／最多 16000，回 `NativeToolOutputPage={path,kind,offset,text,next_offset}`。無原文截斷遺失，跟 next_offset 可續讀長行；其他路徑／session／已停止回合明拒（`SDK_TOOL_OUTPUT_SCOPE`，仍顯示「Authority refused」）。offset 超出長度回 `Invalid arguments [SDK_TOOL_OUTPUT_RANGE]`、存檔不在回 `File not found [SDK_TOOL_OUTPUT_MISSING]`，都是可更正提示，不帶「Do not claim completion」（2026-11-30 X 日報回合半途放棄，推論與此有關）。 |
 | WebIQ 搜尋也出卡 | 總協調提供的原卡 review 為 rev1、matched_rule_ids空、source=uncertain、reason=review_uncertain；不是 shell 規則命中。本片只明確化獨立 reviewer 的規則適用範圍與不確定判準，不用程式硬把所有 MCP 或非 shell 呼叫放行。真正不確定仍 Ask，原 Ask-first／takeover／once 不變。 |
 | 一次 authority 失敗讓模型拒絕後續新請求 | 回饋明說「這一次呼叫」未確認，不重送它；使用者之後的新請求可依當時權限再試。涉及同一原操作的 UNKNOWN 仍須先核對，不能換 ID 重做；原狀態／錯誤碼／回條不改。 |
 
@@ -2389,7 +2440,7 @@ Neal 原本在對話裡說「你可以用cli去建立cronjob，每天幫我檢�
 2. 這個工具在 HITL 是新類別 `routine`，目標 `conversation:<CID>`。**一律出既有批准卡問主人**：不跑 Auto Review、不套 Team 規則；
    API 也拒絕非 default／ask 的審查、格式不對的草稿，且沒有主人放行就不給 `/authorize`。
 3. 卡片顯示「要排程：每天 HH:MM（時區）在這個對話執行：「…」」，只有「允許這次／拒絕」（`allow_rule` 422）。
-   10-23 起每次執行改開新對話，卡片與工具說明一起改，見[下方 10-23](#native-routine-fresh-conversation)。
+   10-23～12-01 每次執行開新對話（[下方 10-23](#native-routine-fresh-conversation)）；12-01 起改回在這個對話執行，卡片與工具說明一起改回，見[下方 12-01](#native-routine-same-conversation)。
    助理說的話、使用者在對話裡打「好」都不算批准（AGENTS 第 6 條）。
 4. 主人按「允許這次」→ 同一個 `/native-hitl/v1/decisions` 請求裡，API **先**以主人身分（`Behavior.Approve`）呼叫既有
    `NativeRoutineService.publish` 寫 definition，**再**記錄決定。內容只取卡片保存的草稿；`routine_id`／版本 ID 由卡片 `pending_id` 決定，
@@ -2508,6 +2559,28 @@ Neal 10:33 在 stage 請 A「每天晚上6點自動幫我整理 Stratechery 和�
   - 反向 10 項（sync 清單少旗標、工作台清單少旗標、`meta` 不跑 sync 規則、`meta` 不檢查 API、時鐘沒開 `ROUTINES` 也放行、Hosted 組合不檢查、`guard` 不看副本數、Hosted 開 API 沒開不擋、工作台開 API 沒開不擋、`minReplicas: null` 會當掉）各自 RED，還原後 GREEN。
   - 既有 stage CI、版本發布、Agent sync、「＋」相關測試 148 passed；`meta` 在沒有 pydantic 的一般 python 跑得起來，現在的 `stage.json` 照常通過。
 
+<a id="native-routine-same-conversation"></a>
+**2026-12-01 改回接在批准排程的對話（Neal 12-01「甲，全部套用」；取代下方 10-23 的「每次開新對話」）：**
+Neal 要排程結果直接出現在原本的對話、追問時助理知道排程做了什麼；只改工作台顯示（#1348 的「排程」分組）做不到後者。
+
+- **API**：`NativeRoutineService._new_intent` 不再呼叫 `open_conversation`；新意圖的 `command.conversation_id` 與 `routine.conversation_id`
+  都是 definition 的 CID，`trigger` 對新意圖走既有的 `continuing` 路徑（送 `conversation=批准對話`、先核 `_same_session`）。
+  這就是 10-23 前的形狀，Hosted、wire 驗證、`_check_run_conversation` 本來就收，Hosted 不用改。`FA_NATIVE_ROUTINE_CONVERSATION_UNUSED` 跟著拿掉（不再先開對話，就沒有輸掉競賽留下的空對話）。
+  10-23～12-01 存下、各自開了對話的意圖照原樣送到它自己的對話（`trigger` 先讀已存的意圖，不再重做）；保存意圖那筆交易的請求 digest 照舊不含 `routine.conversation_id`，公式不變。
+- **已批准的排程**：從下一次執行起全部套用，不加欄位、不改保存契約；舊意圖（各自的 CID）照原樣跑完，`received` 的 `routine_runs` 只列這些舊執行，工作台「排程」分組留給它們。
+- **文字**：`propose_routine` 說明與批准卡理由改回「每天在這個對話執行」，卡片另寫明「會接著這段對話的內容，執行中這段對話要等它跑完才能送新訊息」。
+- **同一段對話的先後**（讀程式確認，未在雲端實測）：同一位助理的回合本來就一個接一個（`execution_lock`）。真人正在講時排程到期，排程回合停在 `accepted`／`not_taken`，
+  API 時鐘每分鐘用同一 RID 再送，真人回合結束後接手；排程正在跑時主人在同一段送新訊息，Responses 對話回 `busy_refused`（`NATIVE_TURN_BUSY`），要等它跑完。
+- **授權不變**：排程回合仍不是真人回合，HITL 審查的「真人原話」只取這個回合主人追加的輸入，不繼承前面的聊天；`propose_routine` 在排程回合仍拒絕。
+- **風險（Neal 已接受）**：context 會逐日變大。10-22 的根因是 runtime 估的 token 數偏低（估約 177K、實際 306K）；第 53 版 65% 壓縮門檻雲端未讀回，所以沒有被證明已解決。
+  建議合併後先在 dev 用一個排程連跑幾天，讀每天第一次呼叫的 input tokens 與是否觸發壓縮，再上 stage。
+  「全部套用」也包括 10-23 前批准的排程：它們的對話就是當初逐日變長的那段，上 stage 後第一次執行會接著它跑，dev 用新排程測不出來；
+  上 stage 前先列出啟用中的排程與它們的對話，太長的請主人在新對話重新批准或停用（stage 現況未讀）。
+- **換版後還留在舊 session 的對話**：批准對話仍在被保留的舊 session、選定版本已換到別台時，排程和主人在那段對話送的訊息一樣回 409 `NATIVE_SESSION_CHANGED`，
+  時鐘每分鐘記 `FA_NATIVE_ROUTINE_CLOCK_REFUSED` 再送，直到那次過期（不補跑）；10-23 前相同，10-23～12-01 因為每次在選定的 session 開新對話而不會遇到（`test_native_reader_cache.py`）。
+- **退版**：新意圖和 10-23 前的形狀相同，第 61 版 API／Hosted 讀得懂（推論，未實測）。
+- 工作台的部分（打開時整段讀一次對話）見[工作台 README](web_test_console/README.md#routine-same-conversation-workbench)。
+
 <a id="native-routine-fresh-conversation"></a>
 **2026-10-23 每次執行開一個新對話（Neal 10-23：不需要接續前一天；隨第 36 版 2026-10-25 上 stage）：**
 stage A 的每日 routine 原本每天接在同一個對話後面，第一次呼叫模型的 input 從 10-15 的 189K tokens 長到 10-22 的 306K。
@@ -2531,7 +2604,7 @@ runtime 自己估的只有約 177K，沒到壓縮門檻（宣告上限 272K 的 
 - **主人怎麼找到結果**：Hosted 的 `received` 清單（原本只列其他助理開的對話）多一個欄位 `routine_runs`，列出排程開的對話
   （沿用既有的 `NativeRoutineDispatch` 回條摘要；沒有時不輸出，所以 v2 wire 只是加欄位，`test_native_profile_snapshot` 通過）。
   工作台打開這位助理時依 `next_after` 往下讀到已匯入的那一頁（最多 10 頁），這位助理的 `turn.finished` 推送也匯入那個 RID；
-  對話選單的「排程」分組列最近 30 個，標「排程 MM-DD HH:MM：<排程內容>」（排程時區，不是今年加年份）。
+  對話選單的「排程」分組每個排程一項「排程：<排程內容>」，打開最近一次執行，上方可按「顯示較早的執行」看同一排程最近 30 次（2026-11-30 起，只改工作台；每次仍是新對話）。
   更舊的仍可用 bridge 既有的 `GET /api/instructions/progress?thread_id=<RID>` 依 RID 匯入打開（細節見[工作台 README](web_test_console/README.md#routine-fresh-conversation-workbench)）。
   這是主人自己的對話，可以追問、追加；HITL 批准卡、提問與提醒都照原 RID 出現在這個對話。
 - **提醒的範圍**：已接單的執行在它自己的對話列出；還沒有回條的那次（`NATIVE_RID_MISSING`）沒有對話可讀，仍列在批准排程的那個對話。
@@ -3163,7 +3236,7 @@ owner 原本只能用已知 RID／CID 讀 B 的回條與歷史，B 沒有入口�
 | 接口／欄位 | 契約 |
 |---|---|
 | `GET /work-policy/v1/native-turns/received` | 原 Entra owner＋Team 讀權，經既有 `/agents/<id>` 路由到該 Agent；不接受 body，只收 `after`／`limit`。 |
-| `NativeReceivedRead.operation=received` | Hosted 用固定 `azure-ai-agentserver-core` 2.2.0 `FoundryStateStore.list_keys`（預設最新在前）讀自己 `fa/v1/turns` 一頁，最多 50 個 key，逐筆讀既有 `rid:` 原回條。只留 `source.kind=agent_request`、`command.conversation_id` 為空（本身開了新對話）、非接續、非 `busy_refused`。結果回、通知與送進既有對話的訊息不列。 |
+| `NativeReceivedRead.operation=received` | Hosted 用固定 `azure-ai-agentserver-core` 2.2.0 `FoundryStateStore.list_keys`（預設最新在前）讀自己 `fa/v1/turns` 一頁，最多 50 個 key，既有 `rid:` 原回條最多 8 筆同時讀、照 key 順序處理。只留 `source.kind=agent_request`、`command.conversation_id` 為空（本身開了新對話）、非接續、非 `busy_refused`。結果回、通知與送進既有對話的訊息不列。 |
 | `NativeReceivedPage` | `agent_id`、`items[]`、`next_after`；item 只有 `request_id/conversation_id/state_profile/status/sender_agent_id/message_kind`，不含原話、結果、usage 或私有內容。空頁有 `next_after` 時要繼續讀。API 核 `agent_id` 是所選 Agent、筆數不超過 `limit`、RID 不重複、游標有前進。 |
 
 內容照舊用 `/requests/{RID}`、`/conversations/{CID}`、`/history` 與 `/result` 讀。

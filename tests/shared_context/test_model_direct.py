@@ -495,6 +495,7 @@ def test_another_in_stream_failure_before_output_stays_unknown_and_logs_fixed_id
     assert native_failure_code(RuntimeError("Model transport halted"), sender) == "NATIVE_TURN_UNKNOWN"
     assert "FA_MODEL_DIRECT_HTTP_FAILURE status=200" in caplog.text and "in_stream=true" in caplog.text
     assert "error_code=server_error error_type=server_error" in caplog.text and TOKEN not in caplog.text
+    assert "mid_stream=true" not in caplog.text  # a failure at the stream start is logged once, not again late
 
 
 def test_a_throttle_after_output_started_is_handed_on_unchanged_and_never_resent(waits):
@@ -504,6 +505,23 @@ def test_a_throttle_after_output_started_is_handed_on_unchanged_and_never_resent
     sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL, transport=streams([raw], sent))
     assert asyncio.run(send(sender, body())) == raw
     assert waits == [] and len(sent) == 1 and sender.refused_before_output is False and sender.measured == []
+
+
+def test_a_failure_after_output_started_logs_one_exportable_line_with_its_codes_only(waits, caplog):
+    from shared_context import sdk_telemetry
+    # Stage 11-30 09:07: HTTP 200, output began, then the stream failed with rate_limit_exceeded.
+    raw = sse(*LIFECYCLE, {"type": "response.output_item.added", "item": {"type": "reasoning"}}) + \
+        in_stream_failure("rate_limit_exceeded", "rate_limit_exceeded").split(b"\n\n", 2)[2]
+    sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL, transport=streams([raw], []))
+    with caplog.at_level(logging.WARNING):
+        assert asyncio.run(send(sender, body())) == raw
+    assert waits == [] and sender.refused_before_output is False and sender.delivered == 1
+    records = [r for r in caplog.records if "mid_stream=true" in r.getMessage()]
+    assert len(records) == 1 and sdk_telemetry._exportable(records[0])
+    assert records[0].name in sdk_telemetry.LOG_LOGGERS
+    assert records[0].getMessage().startswith("FA_MODEL_DIRECT_HTTP_FAILURE status=200 ")
+    assert "error_code=rate_limit_exceeded error_type=rate_limit_exceeded" in records[0].getMessage()
+    assert TOKEN not in caplog.text
 
 
 def test_a_stream_start_past_the_peek_bound_is_handed_on_unchanged(waits, monkeypatch):

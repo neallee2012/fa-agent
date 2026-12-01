@@ -10,7 +10,9 @@ from datetime import datetime, timedelta, timezone
 from pydantic import TypeAdapter
 
 from .behavior_native_turn_wire import NativeRead, NativeTurnAddress, material_digest, native_turn_root
+from .behavior_operations import _parse
 from .errors import Problem
+from .native_hitl import OPEN_CARD_PREFIX, _OpenCard, open_card_key
 from .native_hitl_wire import (
     AttentionCursor, NativeHitlAttentionOrigin, NativeHitlTeamAttentionEntry, NativeHitlTeamAttentionPage,
 )
@@ -20,6 +22,9 @@ _CURSOR = TypeAdapter(AttentionCursor)
 # An open wait was written within its TTL, and the Table server stamps every write. This margin is a generous
 # allowance for the clock difference between the API host and the Table server.
 CLOCK_MARGIN = timedelta(minutes=5)
+# How long an API version that saves cards without an open-card row may still run after the first one that saves it.
+ROLLOUT_MARGIN = timedelta(hours=1)
+OPEN_CARD_END = OPEN_CARD_PREFIX[:-1] + "."  # the key right after every "hitl-open-..." row
 
 
 def _since(value):
@@ -30,38 +35,100 @@ def _since(value):
 
 
 def _cursor(value, team, now):
-    """The Table continuation and the scan's fixed window; a cursor without a window resumes an unfiltered scan."""
+    """(Table continuation, the scan's fixed bound, its kind): a "since" window over every row, an "open" start
+    of the open-card rows, or neither, which resumes an unfiltered scan."""
     if value is None:
-        return None, None
+        return None, None, None
     try:
         _CURSOR.validate_python(value, strict=True)
         decoded = json.loads(base64.b64decode(value + "=" * (-len(value) % 4), altchars=b"-_", validate=True))
-        if (set(decoded) not in ({"team", "after"}, {"team", "after", "since"}) or decoded["team"] != team
-                or not isinstance(decoded["after"], dict) or not decoded["after"]
+        if (set(decoded) not in ({"team", "after"}, {"team", "after", "since"}, {"team", "after", "open"})
+                or decoded["team"] != team or not isinstance(decoded["after"], dict) or not decoded["after"]
                 or any(not isinstance(key, str) or not isinstance(item, (str, type(None)))
                        for key, item in decoded["after"].items())):
             raise ValueError("discovery cursor has another scope")
-        since = _since(decoded["since"]) if "since" in decoded else None
-        if since is not None and since > now:
+        mode = next((key for key in ("since", "open") if key in decoded), None)
+        bound = None if mode is None else _since(decoded[mode])
+        # An "open" start is another API replica's now, whose clock may run slightly ahead of this one.
+        if bound is not None and bound > now + CLOCK_MARGIN:
             raise ValueError("discovery window starts in the future")
-        return decoded["after"], since
+        return decoded["after"], bound, mode
     except (ValueError, TypeError, KeyError, binascii.Error):
         raise Problem(422, "NATIVE_HITL_INVALID_REQUEST", "use this Team's original discovery cursor") from None
 
 
-def _next_cursor(token, team, since, now):
+def _next_cursor(token, team, bound, mode, now):
     if token is None:
         return None
     try:
         payload = {"team": team, "after": token}
-        if since is not None:
-            payload["since"] = since.isoformat()
+        if bound is not None:
+            payload[mode] = bound.isoformat()
         value = base64.urlsafe_b64encode(json.dumps(
             payload, separators=(",", ":"), allow_nan=False).encode("utf-8")).decode("ascii").rstrip("=")
         _cursor(value, team, now)
         return _CURSOR.validate_python(value, strict=True)
     except (ValueError, TypeError, Problem):
         raise Problem(503, "NATIVE_HITL_RECORD_INVALID", "the original discovery cursor is unavailable") from None
+
+
+def _window(service, now):
+    """Every wait still open now was created at or after this UTC time."""
+    return (now - timedelta(seconds=max(service.wait_seconds.values())) - CLOCK_MARGIN).astimezone(timezone.utc)
+
+
+def _open_card(identifier, record):
+    row = _parse(record.payload["data"], _OpenCard)
+    if identifier != open_card_key(row.expires_at, row.card_id):
+        raise Problem(502, "NATIVE_HITL_RECORD_INVALID", "an open-card row has another key")
+    return row
+
+
+def _open_cards_settled(service, now):
+    """Whether every card that can still wait has its open-card row.
+
+    Cards saved by an earlier API version have none. Every open-card row was written after that version began to
+    hand over, so once one is older than the longest wait plus the hand-over, those cards have all expired. Any row
+    will do, the lowest key is the cheapest to read; at worst it was written later and the switch comes later."""
+    if not service.open_cards_settled:
+        rows, _token = service.store.read_record_page(limit=1, key_range=(OPEN_CARD_PREFIX, OPEN_CARD_END))
+        # Kept per process, and it stays true: cards a rolled-back version saves are not listed until they expire.
+        service.open_cards_settled = bool(rows) and (
+            _open_card(*rows[0]).created_at + ROLLOUT_MARGIN <= _window(service, now))
+    return service.open_cards_settled
+
+
+def _open_card_rows(principal, rows, since):
+    """(card ID, kind) of this Team's open-card rows whose card was created at or after since (None: any)."""
+    for identifier, record in rows:
+        row = _open_card(identifier, record)
+        if ((row.tenant_id, row.team_id) == (principal.tenant_id, principal.team)
+                and (since is None or row.created_at >= since)):
+            yield row.card_id, row.card_kind
+
+
+def _card_rows(principal, rows):
+    """(card ID, kind) of this Team's cards among every row of a window scan."""
+    for identifier, record in rows:
+        data = record.payload["data"]
+        kind = data.get("record_kind") if data.get("kind") == "native_hitl_packed_record" else data.get("kind")
+        if ((data.get("tenant_id"), data.get("team_id")) == (principal.tenant_id, principal.team)
+                and kind in {"native_hitl_pending", "native_hitl_question", "native_hitl_consent"}):
+            yield identifier, kind
+
+
+def _scan(service, principal, *, limit, after, open_from, since):
+    """One page of this Team's (card ID, kind) and its continuation.
+
+    With open_from, open-card rows of cards that expire at or after its second (a decided card stays here until
+    it expires) and were created at or after since; without, every row the Table last wrote at or after since.
+    since=None drops that bound."""
+    if open_from is not None:
+        rows, token = service.store.read_record_page(limit=limit, continuation=after, key_range=(
+            OPEN_CARD_PREFIX + open_from.strftime("%Y%m%d%H%M%S"), OPEN_CARD_END))
+        return _open_card_rows(principal, rows, since), token
+    rows, token = service.store.read_record_page(limit=limit, continuation=after, modified_since=since)
+    return _card_rows(principal, rows), token
 
 
 def owner_origin_reader(composition, principal):
@@ -126,27 +193,17 @@ def read_team_attention(service, principal, *, cursor=None, limit=20, resolve_or
     if type(limit) is not int or not 1 <= limit <= 20:
         raise Problem(422, "NATIVE_HITL_INVALID_REQUEST", "Team attention requires a bounded page")
     now = service._now()
-    after, since = _cursor(cursor, principal.team, now)
+    after, bound, mode = _cursor(cursor, principal.team, now)
     if cursor is None:
-        # Older rows are past every wait created under the longest TTL; continuation pages keep this same bound.
-        since = (now - timedelta(seconds=max(service.wait_seconds.values())) - CLOCK_MARGIN).astimezone(timezone.utc)
-    rows, token = service.store.read_record_page(limit=limit, continuation=after, modified_since=since)
+        # Older rows are past every wait created under the longest TTL; continuation pages keep the same scan.
+        mode, bound = ("open", now) if _open_cards_settled(service, now) else ("since", _window(service, now))
+    cards, token = _scan(service, principal, limit=limit, after=after, open_from=bound if mode == "open" else None,
+                         since=None if mode == "open" else bound)
     entries = []
-    for identifier, record in rows:
-        data = record.payload["data"]
-        if (data.get("tenant_id"), data.get("team_id")) != (principal.tenant_id, principal.team):
-            continue
-        kind = data.get("kind")
+    for identifier, kind in cards:
         try:
-            if kind == "native_hitl_question":
-                view = service.read_question(principal, identifier)
-            elif kind == "native_hitl_consent":
-                view = service.read_consent(principal, identifier)
-            elif kind == "native_hitl_pending" or (
-                    kind == "native_hitl_packed_record" and data.get("record_kind") == "native_hitl_pending"):
-                view = service.read(principal, identifier)
-            else:
-                continue
+            view = (service.read_question if kind == "native_hitl_question" else
+                    service.read_consent if kind == "native_hitl_consent" else service.read)(principal, identifier)
             item = view.attention
             if item is None:
                 continue
@@ -169,7 +226,7 @@ def read_team_attention(service, principal, *, cursor=None, limit=20, resolve_or
             entries.append(NativeHitlTeamAttentionEntry(item=item, origin=origin))
     service._authorize(principal, owner=True)
     return NativeHitlTeamAttentionPage(
-        team_id=principal.team, items=tuple(entries), next_cursor=_next_cursor(token, principal.team, since, now),
+        team_id=principal.team, items=tuple(entries), next_cursor=_next_cursor(token, principal.team, bound, mode, now),
         observed_at=service._now())
 
 
@@ -184,17 +241,13 @@ def find_approval_ids(service, principal, code):
     A read-only scan like Team attention, but it keeps decided cards so a repeated command can read its own result."""
     service._authorize(principal)
     now = service._now()
-    since = (now - timedelta(seconds=max(service.wait_seconds.values())) - CLOCK_MARGIN).astimezone(timezone.utc)
+    since = _window(service, now)
+    # A card created at or after since also expires after it.
+    open_from = since if _open_cards_settled(service, now) else None
     matches, after = [], None
     while True:
-        rows, after = service.store.read_record_page(limit=20, continuation=after, modified_since=since)
-        for identifier, record in rows:
-            data = record.payload["data"]
-            if ((data.get("tenant_id"), data.get("team_id")) == (principal.tenant_id, principal.team)
-                    and (data.get("kind") == "native_hitl_pending" or (
-                        data.get("kind") == "native_hitl_packed_record"
-                        and data.get("record_kind") == "native_hitl_pending"))
-                    and approval_code(identifier) == code):
-                matches.append(identifier)
+        cards, after = _scan(service, principal, limit=20, after=after, open_from=open_from, since=since)
+        matches.extend(identifier for identifier, kind in cards
+                       if kind == "native_hitl_pending" and approval_code(identifier) == code)
         if after is None:
             return matches

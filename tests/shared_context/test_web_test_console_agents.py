@@ -440,7 +440,8 @@ def _offline_agents(tmp_path, send):
     default = SimpleNamespace(config=None, backend=None, vault=SimpleNamespace(get=lambda: "token"),
                               clock=lambda: datetime(2026, 1, 1, tzinfo=timezone.utc))
 
-    def authenticate(*, automatic, load_models):
+    def authenticate(*, automatic, load_models, background=False):
+        default.background = background
         default.vault = SimpleNamespace(get=lambda: "renewed")
         return {"authentication": "AVAILABLE", "authentication_refresh_at": None}
 
@@ -461,6 +462,15 @@ def test_a_silent_sign_in_refresh_answers_ok_when_only_the_directory_read_fails(
     with pytest.raises(ConsoleError) as manual:  # a sign-in the user pressed still reports the failed read
         agents.authenticate(automatic=False)
     assert (manual.value.code, manual.value.status) == ("AGENT_DIRECTORY_UNAVAILABLE", 503)
+
+def test_a_renewal_with_no_page_open_reads_nothing_from_the_backend(tmp_path):
+    sent = []
+    agents = _offline_agents(tmp_path, lambda *args, **kwargs: sent.append(args))
+    assert agents.authenticate(automatic=True, background=True)["authentication"] == "AVAILABLE"
+    assert sent == [], "the directory is read when a page opens, not by a background renewal"
+    assert agents.default.background, "a failed background try keeps the sign-in only if the flag reaches it"
+    assert agents.default.vault.get() == "renewed"
+
 
 def test_a_slow_directory_read_does_not_block_resolving_an_agent(tmp_path):
     import threading

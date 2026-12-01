@@ -162,6 +162,43 @@ def test_cached_token_is_not_refetched_in_a_loop_and_expiry_can_refresh_again(co
     c.client.close()
 
 
+@pytest.mark.parametrize("first_try_fails", [False, True])
+def test_a_signed_in_bridge_renews_on_time_with_no_page_open(console, tmp_path, signing_key, monkeypatch,
+                                                             first_try_fails):
+    import web_test_console.bridge as bridge
+    from test_m3_auth import token
+    monkeypatch.setattr(bridge, "RENEW_CHECK_SECONDS", 0.01)
+    current = [datetime.now(timezone.utc).replace(microsecond=0)]
+    expires = int(current[0].timestamp()) + 600
+    base = {"scp": "Behavior.Read", "tid": console.console_config.tenant_id,
+            "aud": console.console_config.audience, "oid": console.console_config.human_oid,
+            "appid": console.console_config.client_id}
+    tokens = [token(signing_key, {**base, "exp": expires}), token(signing_key, {**base, "exp": expires + 3600})]
+    calls, renewed = [], Event()
+    def provider():
+        calls.append(len(calls))
+        if len(calls) == 1:
+            return tokens[0]
+        if first_try_fails and len(calls) == 2:
+            raise ConsoleError("LOGIN_REQUIRED", 401)
+        renewed.set()
+        return tokens[1]
+    app = create_app(compatibility_config(console.console_config), tmp_path/"steady.sqlite3",
+                     backend=console.backend_client, token_provider=provider, clock=lambda: current[0])
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        client.get("/")
+        headers = {"Origin": "http://127.0.0.1:8765", "X-Console-CSRF": client.get("/api/state").json()["csrf"]}
+        assert client.post("/api/authenticate", json={}, headers=headers).status_code == 200
+        current[0] += timedelta(seconds=359)
+        assert not renewed.wait(0.3), "an open page renews first, at five minutes; this waits one more"
+        current[0] += timedelta(seconds=1)
+        assert renewed.wait(5), "renewed with no page asking"
+        state = client.get("/api/state").json()
+        assert state["authentication"] == "AVAILABLE" and state["authentication_refresh_at"] == expires + 3300
+        assert len(calls) == (3 if first_try_fails else 2), "a failed try kept the sign-in and tried once more"
+    assert console.backend_requests == []
+
+
 def test_pull_continuation_arguments_remain_startup_compatible_without_actions(console, tmp_path, monkeypatch):
     from web_test_console.__main__ import main
     config = compatibility_config(console.console_config)

@@ -9,6 +9,7 @@ and attaches the API the way a restart does; no claim, save, report, bootstrap o
 import base64
 import json
 from pathlib import Path
+import re
 import socket
 import subprocess
 from types import SimpleNamespace
@@ -38,8 +39,9 @@ class StartupTableTransport(WireTransport):
             if query["$filter"][0].startswith("PartitionKey eq 'm3-"):
                 return super().send(request, **kwargs)
             self.requests.append(request)
-            if query["$filter"][0].startswith(DISCOVERY_FILTER):
-                return self._discovery_page(request, query)
+            discovery = DISCOVERY_FILTER.match(query["$filter"][0])
+            if discovery:
+                return self._discovery_page(request, query, *discovery.groups())
             assert query["$filter"] == ["PartitionKey eq 'authority'"]
             items = [{**entity, "Payload": base64.b64encode(entity["Payload"]).decode(),
                       "Payload@odata.type": "Edm.Binary", "odata.etag": entity.metadata["etag"]}
@@ -48,12 +50,12 @@ class StartupTableTransport(WireTransport):
             return json_response(request, 200, {"value": items}, {})
         return super().send(request, **kwargs)
 
-    def _discovery_page(self, request, query):
+    def _discovery_page(self, request, query, low, high):
         # shortcut: the `Timestamp ge` bound is not applied (no server stamps here); window tests use the
         # test_native_hitl_attention fixture.
         start = query.get("NextRowKey", [None])[0]
         keys = sorted(key for table, partition, key in self.backing.rows if table == "Behavior"
-                      and partition == "authority" and "behavior:v1:row:" <= key < "behavior:v1:row;"
+                      and partition == "authority" and low <= key < high
                       and (start is None or key >= start))
         top = int(query["$top"][0])
         items = []
@@ -66,7 +68,8 @@ class StartupTableTransport(WireTransport):
         return json_response(request, 200, {"value": items}, more)
 
 
-DISCOVERY_FILTER = "PartitionKey eq 'authority' and RowKey ge 'behavior:v1:row:' and RowKey lt 'behavior:v1:row;'"
+# Every data-row page, or the open-card key range (read_record_page key_range).
+DISCOVERY_FILTER = re.compile(r"PartitionKey eq 'authority' and RowKey ge '(behavior:v1:row:[^']*)' and RowKey lt '([^']*)'")
 
 
 def read_startup(c):

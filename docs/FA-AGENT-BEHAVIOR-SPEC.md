@@ -652,6 +652,12 @@ turn_closed；不新建表、index、pending、session 或回填舊記錄。`lim
 [Shared Context](../src/fa-shared-context-poc/README.md#team-hitl-attention-window)。
 （2026-10-10 修訂）下限改用兩種等待期限中較長的一個（`max(FA_NATIVE_HITL_TTL_SECONDS,
 FA_NATIVE_HITL_INTERACTIVE_TTL_SECONDS)`），所以真人自己回合裡超過 600 秒的等待仍會列出。
+（2026-11-30 修訂，取代上面「不新建 index」）建立批准卡、提問與 Connect 卡時，同一筆交易多寫一列只建立、不改寫的
+「開著的卡片」索引列，RowKey 以卡片到期時間開頭；列舉改讀「到期時間 ≥ 這一輪第一頁的 now」這段 RowKey 範圍，
+起點寫進 opaque cursor，續頁沿用，每張卡仍走原 H1 readback。索引列只供發現，不是批准、狀態或期限的權威。
+沒有索引列的舊卡：在索引裡到期最早那一列的「建立時間 + 1 小時」還沒早於時間窗下限之前，仍用上面的時間窗掃描，
+所以舊卡照列；GET 不寫入、不回填。退版後再升級，退版期間建的卡在它到期前不會列出。已決定的卡的索引列留到它到期。Teams 代碼查找同樣讀索引，只留時間窗內建立的批准卡。
+細節與限制見 [Shared Context](../src/fa-shared-context-poc/README.md#team-hitl-open-cards)。
 
 UI 顯示位置可以是 A 原回合，但操作仍先 GET B 原 `pending/{id}`／`questions/{id}`，
 再走原 `/decisions`／`answers`／reconcile，使用 B 原 command／ID／期限與確認。
@@ -1005,7 +1011,17 @@ metadata-only GET、原active／HITL／question及Files未知阻擋不變，沒�
 - 10-08 修正：真人與排程回合給同一份工具清單（固定 runtime 1.0.83 對前面用過、後來移除的工具會告訴模型「不可用」，加回時不會說已恢復）；
   非真人回合呼叫 `propose_routine` 在出卡前就拒絕。見 [README](../src/fa-shared-context-poc/README.md#native-routine-same-tools)。
 
-## 2026-10-23 排程每次執行開新對話（CODE/offline，未部署）
+## 2026-12-01 排程回合改回接在批准它的對話（CODE/offline，未部署）
+
+Neal 12-01 決定（甲，全部套用）：排程每次執行的結果直接出現在主人批准排程的那段對話，助理接著那段對話的內容執行，主人在同一段追問時助理知道排程做了什麼。本節取代下方 10-23 一節的「每次開新對話」；10-07 兩節的時鐘、提案與批准規則不變。
+
+- 新存的派送意圖 `command.conversation_id`＝`routine.conversation_id`＝definition 的 CID（就是 10-23 前的形狀）；API 不再先開平台對話。RID 公式、意圖 CAS、「不補跑」、回條與 `unknown` 契約不變；保存契約與授權不改。
+- 已批准的排程從下一次執行起一律套用（不加欄位）；10-23～12-01 存下、各自開了對話的意圖照原樣跑完，工作台「排程」分組仍顯示那些舊執行。
+- 卡片理由與 `propose_routine` 說明改回「在這個對話執行」，並寫明執行中這段對話要等它跑完才能送新訊息。
+- 代價（Neal 已接受）：context 會逐日變大，10-22 撞 TPM 的根因（runtime 估的 token 數偏低）沒有被證明已解決，第 53 版 65% 壓縮門檻雲端未讀回；排程執行中主人在同一段對話送的新訊息會被拒（`NATIVE_TURN_BUSY`），排程等真人回合結束後由時鐘以同一 RID 接手。
+- 細節見 [README](../src/fa-shared-context-poc/README.md#native-routine-same-conversation)。
+
+## 2026-10-23 排程每次執行開新對話（CODE/offline，未部署；12-01 起被上一節取代）
 
 Neal 10-23 決定：每日排程不需要接續前一天。本節取代「排程回合接在批准它的對話」的做法；10-07 兩節的時鐘、提案與批准規則不變。
 
@@ -1013,7 +1029,7 @@ Neal 10-23 決定：每日排程不需要接續前一天。本節取代「排程
 - 每次執行開一個新對話：`command.conversation_id` 留空，`routine.conversation_id` 是這次的 CID。API 在保存派送意圖前決定 CID（Responses 先建平台對話），
   CID 隨意圖保存，同一 RID 的重試與重疊的時鐘都送同一 CID；RID 公式、「不補跑」、回條與 `unknown` 契約不變。
 - 設定照舊取自批准排程的那個對話（模型、role、skills、能力、connector、通道），不取 Team 目前的新對話模板；只有對話 ID 是新的、不帶歷史。
-- 主人在工作台對話選單的「排程」分組看到「排程 MM-DD HH:MM：內容」（最近 30 個），可在那個對話追問；HITL 卡與提醒照原 RID 出現在那裡。
+- 主人在工作台對話選單的「排程」分組看到每個排程一項「排程：內容」（2026-11-30 起；打開最近一次執行，較早的執行按需顯示在上方、各標「排程 MM-DD HH:MM」，最近 30 次），可在打開的那次對話追問；HITL 卡與提醒照原 RID 出現在那裡。
   仍需要處理的那次，批准排程的對話也顯示「排程（MM-DD HH:MM）執行中或等你處理，在『排程 …』對話」（已接單、還沒結束）或「排程（MM-DD HH:MM）需要處理，在『排程 …』對話」（`unknown`）並連過去（只給主人，不進 Agent prompt）。
 - 單向：新意圖與新回條，舊 API／Hosted 讀不懂（舊 startup 讀取回 409），release 後不能只退其中一個 image。
 - 已存的舊意圖照原樣接原對話；舊長對話不搬、不刪。細節見 [README](../src/fa-shared-context-poc/README.md#native-routine-fresh-conversation)。

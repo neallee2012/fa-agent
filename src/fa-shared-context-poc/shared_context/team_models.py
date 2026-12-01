@@ -81,6 +81,52 @@ class TeamModelRow(WireModel):
     revision: Annotated[int, Field(ge=1)]
 
 
+class TeamModelShownFacts(WireModel):
+    """TeamModelFacts' keys as shown; built-in image facts may leave any of them out (InstructionModel)."""
+    max_output_tokens: Annotated[int, Field(gt=0)] | None = None
+    input_microusd_per_million: Annotated[int, Field(ge=0)] | None = None
+    output_microusd_per_million: Annotated[int, Field(ge=0)] | None = None
+    supports_reasoning_effort: bool | None = None
+    context_window_tokens: Annotated[int, Field(gt=0)] | None = None
+    max_prompt_tokens: Annotated[int, Field(gt=0)] | None = None
+    supports_reasoning_summary: bool | None = None
+    supports_image_input: bool | None = None
+
+
+class TeamModelApprovalView(WireModel):
+    model_name: Annotated[str, Field(min_length=1, max_length=256)]
+    model_version: Annotated[str, Field(max_length=256)] | None
+    sha256: Digest
+    approver_oid: Annotated[str, Field(min_length=1, max_length=64)]
+    approved_at: datetime
+
+
+class TeamModelDeploymentView(WireModel):
+    deployment: ModelDeployment
+    in_foundry: bool | None
+    builtin: bool
+    default: bool
+    status: Literal["enabled", "disabled", "needs_facts", "unusable"]
+    model_name: str | None
+    model_version: str | None
+    model_changed: bool
+    facts: TeamModelShownFacts | None
+    approval: TeamModelApprovalView | None
+    suggested_facts: TeamModelShownFacts | None
+    suggested_note: str | None
+    suggested_sources: tuple[str, ...] | None
+    etag: str | None
+
+
+class TeamModelsView(WireModel):
+    """GET /team-models/v1/deployments, shared by the API and the workbench bridge."""
+    schema_version: Literal["fa-team-models-v1"]
+    team: Identifier
+    default_model: ModelDeployment
+    foundry_error: str | None
+    deployments: tuple[TeamModelDeploymentView, ...]
+
+
 def _sha256(value) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 

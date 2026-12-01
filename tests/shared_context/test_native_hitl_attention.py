@@ -8,12 +8,18 @@ from types import SimpleNamespace
 import pytest
 
 from shared_context.errors import Problem
-from shared_context.native_hitl_wire import NativeHitlAnswer, NativeHitlEnd, NativeHitlQuestion, NativeHitlQuestionCreate, NativeHitlTurn
+from shared_context.native_hitl_wire import (
+    ConnectorConsent, ConnectorConsentCreate, NativeHitlAnswer, NativeHitlEnd, NativeHitlQuestion,
+    NativeHitlQuestionCreate, NativeHitlTurn,
+)
 from test_m3_auth import jwk_client, signing_key
 from test_native_hitl import decision, hitl, post, proposal, read
 
 PATH = "/native-hitl/v1/attention"
 BASE_FILTER = "PartitionKey eq @partition and RowKey ge @start and RowKey lt @end"
+OPEN_START, OPEN_END = "behavior:v1:row:hitl-open-", "behavior:v1:row:hitl-open."
+# A card written this long after the first indexed card no longer needs the old window scan.
+INDEX_SETTLED = timedelta(seconds=86400) + timedelta(minutes=5) + timedelta(hours=1)
 
 
 @pytest.fixture
@@ -36,11 +42,13 @@ def attention(hitl, monkeypatch):
     def query_entities(*, query_filter, parameters, select, results_per_page, raw_request_hook, **options):
         assert query_filter in (BASE_FILTER, BASE_FILTER + " and Timestamp ge @since")
         assert ("since" in parameters) == query_filter.endswith("@since")
-        assert parameters["start"] == "behavior:v1:row:" and parameters["end"] == "behavior:v1:row;"
+        assert (parameters["start"], parameters["end"]) == ("behavior:v1:row:", "behavior:v1:row;") or (
+            parameters["start"].startswith(OPEN_START) and parameters["end"] == OPEN_END and "since" not in parameters)
         assert set(select) == {"PartitionKey", "RowKey", "Payload"}
         assert options["retry_total"] == options["retry_read"] == 0
         since = parameters.get("since")
-        queries.append((parameters.copy(), results_per_page))
+        probe = parameters["start"] == OPEN_START  # the one-row read that shows whether the index has settled
+        (hitl.probes if probe else queries).append((parameters.copy(), results_per_page))
         rows = sorted(
             (copy.deepcopy(entity) for (table, partition, key), entity in hitl.table.backing.rows.items()
              if partition == parameters["partition"] and parameters["start"] <= key < parameters["end"]
@@ -71,7 +79,8 @@ def attention(hitl, monkeypatch):
                     {"PartitionKey": parameters["partition"], "RowKey": str(end)} if end < len(rows) else None)
                 if self.continuation_token is not None:
                     windows[str(end)] = since
-                hitl.returned.append(len(rows[self.offset:end]))
+                if not probe:
+                    hitl.returned.append(len(rows[self.offset:end]))
                 return iter(rows[self.offset:end])
 
         return SimpleNamespace(by_page=lambda continuation_token=None: Pages(continuation_token))
@@ -81,7 +90,7 @@ def attention(hitl, monkeypatch):
 
     monkeypatch.setattr(hitl.table, "query_entities", query_entities, raising=False)
     hitl.composition.for_agent = unavailable
-    hitl.queries, hitl.returned, hitl.windows = queries, [], windows
+    hitl.queries, hitl.returned, hitl.windows, hitl.probes = queries, [], windows, []
     return hitl
 
 
@@ -99,6 +108,17 @@ def question(c, agent_id, principal, rid, *, wait="background"):
     command = NativeHitlQuestionCreate(
         request_id="question-" + rid, question=value, question_digest=value.sha256, wait=wait)
     response = post(c, "/questions", command, principal)
+    assert response.status_code == 200, response.text
+    return command, response.json()["result"]
+
+
+def connect(c, agent_id, principal, rid):
+    call = proposal(c, agent_id=agent_id, rid=rid).action.call
+    asked = ConnectorConsent(
+        call=call, need="consent", connector_id="teams", toolbox_name="fa-connector-team-one-teams",
+        server_label="teams_read", step="tools/list", consent_urls=("https://consent.example.test/login?state=x",))
+    command = ConnectorConsentCreate(request_id="consent-" + rid, consent=asked, consent_digest=asked.sha256)
+    response = post(c, "/consents", command, principal)
     assert response.status_code == 200, response.text
     return command, response.json()["result"]
 
@@ -397,7 +417,7 @@ def test_window_skips_rows_written_before_every_open_wait_and_returns_the_same_c
     assert {entry["item"]["item_id"] for entry in entries} == {edge["pending_id"], b["pending_id"], q["question_id"]}
     assert all(parameters["since"] == c.now - timedelta(seconds=86700) for parameters, _limit in c.queries)
     assert sum(c.returned) == len(data_rows() - old_rows), "older rows are not sent back at all"
-    assert len(old_rows) > 3 * sum(c.returned) and len(c.queries) == 1
+    assert len(old_rows) > 3 * sum(c.returned) and len(c.queries) == 1 and len(c.probes) == 1
     c.now += timedelta(seconds=2)
     assert {entry["item"]["item_id"] for entry in collect(c)} == {b["pending_id"], q["question_id"]}
 
@@ -559,3 +579,171 @@ def test_real_table_sdk_sends_the_timestamp_window_unchanged_on_every_page():
         assert filters == [(expected, None), (expected, ["behavior:v1:row:next"])]
     finally:
         client.close()
+
+
+def filler(c, count, name):
+    """Rows the installation writes that are not cards (turns, receipts, other Teams' records)."""
+    from test_behavior_store import changes, request, write
+    for start in range(0, count, 90):
+        c.store.transact(request(f"{name}-{start}"), lambda _, s=start: changes(
+            *(write(f"{name}-{n}", {"kind": "native_other_record", "value": n}) for n in range(s, min(s + 90, count)))))
+
+
+def settle_index(c):
+    """One card written under the open-card index, then long enough that no card saved without it can still wait."""
+    pending(c, "native-a", c.agent, "first-indexed")
+    c.now += INDEX_SETTLED
+
+
+def scanned(c):
+    c.queries.clear()
+    c.returned.clear()
+    c.probes.clear()
+    return {entry["item"]["item_id"] for entry in collect(c)}
+
+
+def test_a_settled_index_reads_unexpired_cards_not_every_row_the_installation_wrote(attention):
+    c = attention
+    settle_index(c)
+    filler(c, 300, "busy")
+    _a, a = pending(c, "native-a", c.agent, "open-a")
+    _q, q = question(c, "native-b", c.other_agent, "open-b")
+    _d, denied = pending(c, "native-b", c.other_agent, "denied-b")
+    assert post(c, "/decisions", decision(c, denied, choice="deny")).status_code == 200
+    _k, k = connect(c, "native-a", c.agent, "open-k")
+    pending(c, "native-c", c.other_team, "foreign")
+    assert scanned(c) == {a["pending_id"], q["question_id"], k["consent_id"]}
+    # One page of the five unexpired cards' index rows (one Team's decided card and another Team's card included);
+    # none of the 300 other rows or the expired first card. The one-row settled check runs once per process.
+    assert c.returned == [5] and len(c.probes) == 1
+    filler(c, 300, "busier")
+    assert scanned(c) == {a["pending_id"], q["question_id"], k["consent_id"]}
+    assert c.returned == [5] and not c.probes, "more rows elsewhere do not lengthen the scan"
+    assert all(parameters["start"].startswith(OPEN_START) for parameters, _limit in c.queries)
+
+
+def test_a_card_saved_before_the_index_stays_listed_until_every_older_wait_has_expired(attention):
+    c = attention
+    _legacy, legacy = pending(c, "native-a", c.agent, "legacy", wait="interactive")
+    for key in [key for key in c.table.backing.rows if key[2].startswith(OPEN_START)]:
+        del c.table.backing.rows[key]  # as the earlier API version saved it: no index row
+    c.now += timedelta(hours=1)
+    _new, new = pending(c, "native-b", c.other_agent, "new", wait="interactive")
+    assert scanned(c) == {legacy["pending_id"], new["pending_id"]}
+    c.now += timedelta(hours=22, minutes=59)
+    _still, still = pending(c, "native-b", c.other_agent, "still", wait="interactive")
+    assert scanned(c) == {legacy["pending_id"], new["pending_id"], still["pending_id"]}
+    assert all(parameters["start"] == "behavior:v1:row:" for parameters, _limit in c.queries)
+    # The legacy wait has expired, and so has the first indexed card, which is how the index is known to cover all.
+    c.now += timedelta(hours=2, minutes=7)
+    _later, later = pending(c, "native-b", c.other_agent, "later")
+    assert scanned(c) == {still["pending_id"], later["pending_id"]}
+    assert all(parameters["start"].startswith(OPEN_START) for parameters, _limit in c.queries)
+
+
+def test_teams_code_lookup_reads_the_settled_index_and_still_finds_a_decided_card(attention):
+    from shared_context.native_hitl_attention import approval_code, find_approval_ids
+    c = attention
+    settle_index(c)
+    filler(c, 300, "busy")
+    _command, card = pending(c, "native-a", c.agent, "lookup")
+    assert post(c, "/decisions", decision(c, card, choice="deny")).status_code == 200
+    c.queries.clear()
+    c.returned.clear()
+    service = c.app.state.native_hitl
+    assert find_approval_ids(service, c.owner, approval_code(card["pending_id"])) == [card["pending_id"]]
+    assert find_approval_ids(service, c.owner_two, approval_code(card["pending_id"])) == []
+    assert c.returned == [1, 1] and all(parameters["start"].startswith(OPEN_START) for parameters, _l in c.queries)
+
+
+def test_an_index_scan_keeps_its_first_pages_start_across_continuations(attention):
+    c = attention
+    settle_index(c)
+    for index in range(3):
+        pending(c, "native-a", c.agent, f"rid-{index}", wait="interactive")
+    c.queries.clear()
+    found, cursor = set(), None
+    for _ in range(100):
+        params = {"limit": 1, **({} if cursor is None else {"cursor": cursor})}
+        value = c.client.get(PATH, params=params, headers=c.headers(read_only=True)).json()
+        found.update(entry["item"]["item_id"] for entry in value["items"])
+        cursor = value["next_cursor"]
+        if cursor is None:
+            break
+        c.now += timedelta(seconds=5)
+    starts = {parameters["start"] for parameters, _limit in c.queries}
+    assert len(found) == 3 and len(c.queries) == 3 and len(starts) == 1 and starts != {OPEN_START}
+
+
+@pytest.mark.parametrize("extra", [{"open": "2099-01-01T00:00:00+00:00"}, {"open": "2026-10-02T09:00:00"},
+                                   {"open": 1}, {"open": "2026-10-02T09:00:00+00:00",
+                                                 "since": "2026-10-02T09:00:00+00:00"}])
+def test_a_forged_index_start_is_refused_before_any_query(attention, extra):
+    c = attention
+    forged = encoded_cursor(c.owner.team, {"PartitionKey": "unused", "RowKey": "0"}, **extra)
+    response = c.client.get(PATH, params={"cursor": forged}, headers=c.headers(read_only=True))
+    assert response.status_code == 422, response.text
+    assert not c.queries
+
+
+def test_real_table_sdk_sends_the_open_card_key_range_unchanged():
+    from urllib.parse import parse_qs, urlsplit
+    from azure.data.tables import TableClient
+    from shared_context.behavior_store import BehaviorStore
+    from test_behavior_store import Credential, SCOPE, URL, WireTransport, json_response
+
+    filters = []
+
+    class QueryTransport(WireTransport):
+        def send(self, outgoing, **options):
+            query = parse_qs(urlsplit(outgoing.url).query)
+            if outgoing.method != "GET" or "$filter" not in query:
+                return super().send(outgoing, **options)
+            filters.append(query["$filter"])
+            return json_response(outgoing, 200, {"value": []})
+
+    transport = QueryTransport()
+    client = TableClient(URL, SCOPE.table_name, credential=Credential(), transport=transport)
+    try:
+        store = BehaviorStore(client, SCOPE)
+        store.initialize()
+        assert store.read_record_page(key_range=("hitl-open-20261002090000", "hitl-open.")) == ((), None)
+        assert filters == [["PartitionKey eq 'control-one' and RowKey ge 'behavior:v1:row:hitl-open-20261002090000'"
+                            " and RowKey lt 'behavior:v1:row:hitl-open.'"]]
+        for bad in (("b", "a"), ("a", "a"), ("a",), ("a", 1), "a"):
+            with pytest.raises(Problem):
+                store.read_record_page(key_range=bad)
+        assert len(filters) == 1
+    finally:
+        client.close()
+
+
+def test_a_card_an_older_api_saves_during_the_hand_over_stays_listed_until_it_expires(attention):
+    c = attention
+    start = c.now
+    pending(c, "native-a", c.agent, "first-indexed")
+    c.now += timedelta(minutes=59)
+    before = set(c.table.backing.rows)
+    _late, late = pending(c, "native-b", c.other_agent, "late-old", wait="interactive")
+    for key in set(c.table.backing.rows) - before:
+        if key[2].startswith(OPEN_START):
+            del c.table.backing.rows[key]  # an older API instance still serving after the first indexed card
+    c.now = start + timedelta(hours=24, minutes=58)  # a minute before the late card expires
+    assert scanned(c) == {late["pending_id"]}
+    assert all(parameters["start"] == "behavior:v1:row:" for parameters, _limit in c.queries)
+    c.now = start + INDEX_SETTLED
+    assert scanned(c) == set()
+    assert c.queries and all(parameters["start"].startswith(OPEN_START) for parameters, _limit in c.queries)
+
+
+def test_an_index_continuation_on_a_replica_whose_clock_is_behind_still_resumes(attention):
+    c = attention
+    settle_index(c)
+    for index in range(2):
+        pending(c, "native-a", c.agent, f"rid-{index}", wait="interactive")
+    first = c.client.get(PATH, params={"limit": 1}, headers=c.headers(read_only=True)).json()
+    assert first["next_cursor"] is not None
+    c.now -= timedelta(minutes=2)  # the next page lands on a replica two minutes behind
+    response = c.client.get(PATH, params={"cursor": first["next_cursor"]}, headers=c.headers(read_only=True))
+    assert response.status_code == 200, response.text
+    assert len({entry["item"]["item_id"] for entry in first["items"] + response.json()["items"]}) == 2

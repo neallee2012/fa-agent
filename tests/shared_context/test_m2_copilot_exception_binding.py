@@ -1,6 +1,8 @@
 """Real FA adapter, autospecced SDK 1.0.26 failures; no runtime or model I/O."""
 import asyncio
+import contextvars
 import json
+import logging
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import create_autospec
@@ -10,10 +12,12 @@ import pytest
 from copilot import CopilotClient
 from copilot.client import GetStatusResponse
 from copilot.session import CopilotSession
+from copilot.session_events import SessionEvent
 
-from shared_context import m2_copilot
+from shared_context import m2_copilot, sdk_telemetry
 from shared_context.behavior_assistant_boundary import AssistantModelBoundary
 from shared_context.behavior_http_diagnostics import AssistantModelFailure
+from shared_context.behavior_timing import work_timing
 from shared_context.sdk_pin import RUNTIME_VERSION
 from sdk_session_stub import OFFLINE_SESSION_RPC
 
@@ -176,3 +180,44 @@ def test_timeout_still_uses_abort_and_original_timeout_branch(adapter):
         "upstream_error_phase": "sdk_turn", "exception_type": "TimeoutError",
     }
     assert adapter.events == [{"type": "m2.aborted"}]
+
+
+def test_sdk_session_error_logs_one_exportable_redacted_line_and_keeps_the_outcome(adapter, caplog):
+    jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJlLXZhbHVl"
+    message = ("Model call failed for ops@example.com at https://model.invalid/v1/responses?sig=QUERY-CANARY "
+               "via HTTPS://user:PASS-CANARY@blob.invalid/c?sig=SAS-CANARY "
+               f"Bearer {jwt}\n" + "x" * 100_000)  # unbounded regex work on this would stall the SDK's event task
+    event = SessionEvent.from_dict({
+        "id": "00000000-0000-4000-8000-000000000001", "timestamp": "2026-11-30T01:07:53Z", "type": "session.error",
+        "data": {"errorType": "model_call", "message": message, "statusCode": 400, "errorCode": "invalid_request",
+                 "providerErrorCode": "invalid_value", "providerErrorType": "has space", "stack": "STACK-CANARY",
+                 "url": "https://u.invalid/?k=URL-CANARY", "serviceRequestId": "SRID-CANARY"}})
+
+    def failing(*args, **kwargs):
+        on_event = adapter.client.create_session.await_args.kwargs["on_event"]
+        # The SDK delivers events on its own task, which never saw this turn's timing ID.
+        contextvars.Context().run(on_event, event)
+        raise ValueError(CANARY)
+
+    adapter.session.send_and_wait.side_effect = failing
+    caplog.set_level(logging.INFO)
+    with work_timing("turnhash0001"), pytest.raises(RuntimeError) as caught:
+        asyncio.run(m2_copilot.run_copilot(**adapter.options))
+
+    # The turn's outcome is what it was without the log line.
+    assert str(caught.value) == PUBLIC_ERROR
+    assert adapter.boundary.failure == {"upstream_error_phase": "sdk_event", "exception_type": "UNCLASSIFIED"}
+    assert adapter.events == [{"type": "session.error", "diagnostic": adapter.boundary.failure}]
+    records = [r for r in caplog.records if r.getMessage().startswith("FA_NATIVE_SDK_SESSION_ERROR ")]
+    assert len(records) == 1
+    record = records[0]
+    assert record.name in sdk_telemetry.LOG_LOGGERS and sdk_telemetry._exportable(record)
+    line = json.loads(record.getMessage().removeprefix("FA_NATIVE_SDK_SESSION_ERROR "))
+    logged = line.pop("message")
+    assert line == {"job_id": "turnhash0001", "error_type": "model_call", "error_code": "invalid_request",
+                    "status_code": 400, "provider_error_code": "invalid_value", "provider_error_type": None}
+    assert len(logged) == 500
+    assert logged.startswith("Model call failed for [EMAIL] at https://model.invalid/v1/responses?[REDACTED] "
+                             "via HTTPS://blob.invalid/c?[REDACTED] Bearer ")
+    for private in ("ops@example.com", "QUERY-CANARY", "PASS-CANARY", "SAS-CANARY", jwt, "STACK-CANARY", "URL-CANARY", "SRID-CANARY", CANARY):
+        assert private not in record.getMessage()

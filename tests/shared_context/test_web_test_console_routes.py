@@ -49,6 +49,8 @@ ROUTES = [
     ("POST", "/api/team-skills/skills/{artifact}/deactivations"),
     ("POST", "/api/team-skills/skills/{artifact}/deletions"),
     ("POST", "/api/team-skills/drafts"),
+    ("GET", "/api/team-models/deployments"),
+    ("POST", "/api/team-models/deployments/{name}/decisions"),
     ("GET", "/api/team-mcp/servers"),
     ("GET", "/api/team-mcp/connections"),
     ("GET", "/api/team-mcp/skills"),
@@ -227,13 +229,14 @@ INPUT_PATHS = [
     "/api/native-hitl/r1/consents", "/api/native-hitl/r1/consent-reconcile", "/api/groups/open", "/api/groups/list",
     "/api/agent-template/inspect", "/api/agent-template/select", "/api/agent-template/selection-reconcile",
     "/api/team-skills/drafts", "/api/team-skills/skills/s1/decisions", "/api/team-skills/skills/s1/deactivations",
-    "/api/team-skills/skills/s1/deletions",
+    "/api/team-skills/skills/s1/deletions", "/api/team-models/deployments/gpt-6.2-sol-1/decisions",
     "/api/team-mcp/changes", "/api/team-connectors/changes", "/api/agent-connectors",
 ]
 GATED_PATHS = [
     "/api/instructions/deep/er/append", "/api/instructions/deep/er/image-upload", "/api/instructions/r1/next",
     "/api/native-hitl/r1/other", "/api/native-hitl/deep/er/rules", "/api/groups/other",
     "/api/agent-template/other", "/api/team-skills/skills/bad name/decisions", "/api/team-mcp/other",
+    "/api/team-models/deployments/bad name/decisions", "/api/team-models/other",
     "/api/team-connectors/other", "/api/agents/onboarding",
 ]
 
@@ -352,9 +355,9 @@ def test_a_template_reconcile_needs_one_valid_command(native_console, content):
 
 
 @pytest.mark.parametrize("query", [
-    "", "?thread_id=t", "?request_id=a&request_id=b", "?request_id=a&x=1", "?request_id=a&thread_id=t&thread_id=u",
+    "?x=1", "?request_id=a&request_id=b", "?request_id=a&x=1", "?request_id=a&thread_id=t&thread_id=u",
 ])
-def test_received_takes_one_request_id_and_at_most_one_thread(native_console, query):
+def test_received_takes_at_most_one_request_id_and_one_thread(native_console, query):
     assert code(native_console.ui.client.get("/api/instructions/received" + query)) == (403, "LOCAL_REQUEST_DENIED")
 
 

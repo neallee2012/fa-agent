@@ -798,8 +798,8 @@ def routine_flags(monkeypatch):
     monkeypatch.setenv("FA_NATIVE_ROUTINE_CLOCK", "api")
 
 
-def test_a_routine_run_opens_one_platform_conversation_and_its_retry_reuses_it(routine_flags, responses_api, signing_key):
-    """Stage's lane (2026-10-23): each run's CID is a platform conversation the API creates once, before its intent."""
+def test_a_routine_run_continues_the_approval_conversation_and_its_retry_reuses_it(routine_flags, responses_api, signing_key):
+    """Stage's lane (Neal 2026-12-01): every run is a turn of the platform conversation the routine was approved in."""
     from datetime import timedelta
     from test_native_routine_api import clock_call, daily_definition
 
@@ -824,25 +824,22 @@ def test_a_routine_run_opens_one_platform_conversation_and_its_retry_reuses_it(r
     env.state["lose_routine"] = True
     lost = trigger(due)
     assert lost.status_code == 503 and lost.json()["error"]["code"] == "NATIVE_ROUTINE_UNCONFIRMED", lost.text
-    assert len(env.conversations) == 2  # the seed's and this run's
+    assert len(env.conversations) == 1  # only the seed's: a run opens none
     first = trigger(due)
     assert first.status_code == 202, first.text
-    assert len(env.conversations) == 2 and first.json()["conversation_id"] in env.conversations
-    assert first.json()["conversation_id"] != home
+    assert first.json()["conversation_id"] == home and len(env.conversations) == 1
     second = trigger(due + timedelta(days=1))
     assert second.status_code == 202, second.text
-    assert len(env.conversations) == 3
-    assert len({home, first.json()["conversation_id"], second.json()["conversation_id"]}) == 3
+    assert second.json()["conversation_id"] == home and len(env.conversations) == 1
     posted = [json.loads(call.content)["conversation"] for call in env.calls
               if call.method == "POST" and call.url.path.endswith("/responses")]
-    assert posted[-2:] == [first.json()["conversation_id"], second.json()["conversation_id"]]
+    assert posted[-2:] == [home, home]
 
-def test_a_platform_conversation_left_unused_by_a_failed_intent_save_is_logged(
-        routine_flags, responses_api, signing_key, monkeypatch, caplog):
-    """POST /conversations succeeded but the run's intent was not saved; one log line names it."""
+
+def test_a_run_saved_with_its_own_platform_conversation_is_still_sent_there(routine_flags, responses_api, signing_key):
+    """An intent saved 2026-10-23..12-01 names the platform conversation the API opened for it; it goes there unchanged."""
     from datetime import timedelta
-    from shared_context.native_routines import NativeRoutineService
-    from test_native_routine_api import clock_call, daily_definition
+    from test_native_routine_api import clock_call, daily_definition, reserve_fresh
 
     env = responses_api
     case = env.case
@@ -855,16 +852,14 @@ def test_a_platform_conversation_left_unused_by_a_failed_intent_save_is_logged(
         json=daily_definition(enabled=True, conversation_id=seed.json()["conversation_id"], schedule={
             "kind": "daily", "time_zone": "UTC", "local_time": due.strftime("%H:%M")}))
     assert saved.status_code == 200, saved.text
-
-    def unsaved(*_args, **_kwargs):
-        raise Problem(503, "NATIVE_ROUTINE_UNCONFIRMED", "OFFLINE intent save lost")
-
-    monkeypatch.setattr(NativeRoutineService, "_reserve", unsaved)
+    own = "conv-server-own"
+    env.conversations[own] = {"object": "conversation", "id": own, "metadata": {}}
+    reserve_fresh(case, due, conversation_id=own, capture=case.remote.records["seed"].capture)
     case.c.h.time = due + timedelta(seconds=2)
-    lost = clock_call(case.composition, case.foundry.target.agent_id, "trigger",
-                      {"routine_id": "daily-summary", "scheduled_for": due.isoformat()})
-    assert lost.status_code == 503, lost.text
-    created = [cid for cid in env.conversations if cid != seed.json()["conversation_id"]]
-    assert len(created) == 1
-    lines = [record.getMessage() for record in caplog.records if "FA_NATIVE_ROUTINE_CONVERSATION_UNUSED" in record.getMessage()]
-    assert len(lines) == 1 and f"conversation={created[0][:12]}" in lines[0] and len(lines[0].split("rid=")[1].split()[0]) == 12
+    run = clock_call(case.composition, case.foundry.target.agent_id, "trigger",
+                     {"routine_id": "daily-summary", "scheduled_for": due.isoformat()})
+    assert run.status_code == 202, run.text
+    assert run.json()["conversation_id"] == own and len(env.conversations) == 2
+    posted = [json.loads(call.content)["conversation"] for call in env.calls
+              if call.method == "POST" and call.url.path.endswith("/responses")]
+    assert posted[-1] == own

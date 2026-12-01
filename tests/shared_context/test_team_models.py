@@ -23,7 +23,7 @@ from shared_context.errors import Problem
 from shared_context.m3_auth import ApprovalSettings
 from shared_context.team_mcp import TeamMcpFoundryError
 from shared_context.team_models import (
-    MAX_DECISIONS, REFERENCE_FILE, TeamModelDecisionInput, TeamModels, reference_facts,
+    MAX_DECISIONS, REFERENCE_FILE, TeamModelDecisionInput, TeamModels, TeamModelsView, reference_facts,
 )
 from shared_context.team_models_api import PREFIX, deployments_view, install_team_models_routes
 from test_behavior_store import FakeTable, SCOPE
@@ -91,6 +91,13 @@ def setup():
 
     return SimpleNamespace(models=models, image=image, foundry=foundry, decide=decide, current=current,
                            resolve=lambda image=image: models.resolve(image, A.team))
+
+
+def view_of(*args):
+    """The bridge decodes this view with TeamModelsView, so drift fails here before it reaches the console."""
+    view = deployments_view(*args)
+    TeamModelsView.model_validate_json(json.dumps(view))
+    return view
 
 
 def menu(models):
@@ -354,7 +361,7 @@ def test_control_models_reads_the_team_each_time(setup):
 def test_view_lists_chat_deployments_with_state_and_suggestions(setup):
     setup.decide("gpt-4.1-mini", decision("d1", "disable"))
     foundry = Foundry([*FOUNDRY, {**FOUNDRY[1], "name": "gpt-5.4-mini-copy"}])
-    view = {item["deployment"]: item for item in deployments_view(setup.models, setup.image, foundry)["deployments"]}
+    view = {item["deployment"]: item for item in view_of(setup.models, setup.image, foundry)["deployments"]}
     assert set(view) == {"gpt-4.1-mini", "gpt-5.4-mini", NEW, "gpt-5.4-mini-copy"}
     assert view["gpt-4.1-mini"]["status"] == "disabled" and view["gpt-4.1-mini"]["etag"]
     assert view["gpt-5.4-mini"]["status"] == "enabled" and view["gpt-5.4-mini"]["default"] is True
@@ -363,7 +370,7 @@ def test_view_lists_chat_deployments_with_state_and_suggestions(setup):
     assert not any(item["model_changed"] for item in view.values())
     assert view["gpt-5.4-mini-copy"]["suggested_sources"] is None
     moved = Foundry([{**FOUNDRY[0], "model_version": "2026-01-01"}])
-    view = {item["deployment"]: item for item in deployments_view(setup.models, setup.image, moved)["deployments"]}
+    view = {item["deployment"]: item for item in view_of(setup.models, setup.image, moved)["deployments"]}
     assert view["gpt-4.1-mini"]["model_changed"] is True
     assert view["gpt-5.4-mini"]["in_foundry"] is False
 
@@ -385,7 +392,7 @@ def test_a_catalog_model_gets_its_official_values_by_sku_and_enabling_with_them_
     unknown = {**KIMI, "name": "kimi-ptu", "sku": "ProvisionedManaged"}
     foundry = Foundry([*FOUNDRY, KIMI, datazone, unknown])
     view = {item["deployment"]: item for item in
-            deployments_view(setup.models, setup.image, foundry, reference)["deployments"]}
+            view_of(setup.models, setup.image, foundry, reference)["deployments"]}
     assert view["kimi-new"]["suggested_facts"]["input_microusd_per_million"] == 950000
     assert view["kimi-new"]["suggested_facts"]["supports_image_input"] is True
     assert view["kimi-new"]["suggested_sources"] and view["kimi-new"]["suggested_note"]
@@ -395,7 +402,7 @@ def test_a_catalog_model_gets_its_official_values_by_sku_and_enabling_with_them_
     setup.decide("kimi-new", decision("k1", facts=view["kimi-new"]["suggested_facts"]))
     assert "kimi-new" in menu(setup.resolve()) and setup.resolve().select("kimi-new").supports_image_input is True
     view = {item["deployment"]: item for item in
-            deployments_view(setup.models, setup.image, foundry, reference)["deployments"]}
+            view_of(setup.models, setup.image, foundry, reference)["deployments"]}
     assert view["kimi-new"]["status"] == "enabled" and view["kimi-new"]["suggested_facts"] is None
 
 

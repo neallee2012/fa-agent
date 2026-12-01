@@ -1,8 +1,8 @@
 # Team 模型設定：不經 release 就能啟用或停用 Foundry 上的模型
 
-狀態：**第 1 階段（API）已實作並合併（#1331、#1332），dev 已用 API 身分列出部署（2026-11-29 回 200、7 個部署），stage 未驗；第 2～4 階段未做（非部署授權）**｜提出日期：2026-11-27 +08｜第 6 版｜Neal 2026-11-27 問「每個模型的新增、刪除都要經過 deployment，有沒有更簡便的方式」，提議在 Agent Teams 加一個像 toolbox 同步那樣的模型設定 tab；同日決定模型事實由 Team 主人填寫與批准，見「Neal 的決定」。本文不授權部署或雲端寫入；已實作的部分見 [Shared Context README](../../src/fa-shared-context-poc/README.md#team-models)。
+狀態：**第 1 階段（API）已實作並合併（#1331、#1332），dev 已用 API 身分列出部署（2026-11-29 回 200、7 個部署），stage 未驗；第 2 階段（工作台「模型」分頁與 bridge 轉送）已實作，離線測試通過，替身工作台走過同步、填事實啟用、停用與再啟用（2026-11-30），stage 未驗；第 3 階段 2026-12-01 在 dev 改用 `gpt-6.1-sol-p3` 過關（單筆用量紀錄沒讀到，停用後仍有單價是依原始碼；`gpt-6.2-sol` 卡在 Azure 專案端點），見[第 3 階段 dev 結果](#phase-3-dev-1130)；第 4 階段未做（非部署授權）**｜提出日期：2026-11-27 +08｜第 6 版｜Neal 2026-11-27 問「每個模型的新增、刪除都要經過 deployment，有沒有更簡便的方式」，提議在 Agent Teams 加一個像 toolbox 同步那樣的模型設定 tab；同日決定模型事實由 Team 主人填寫與批准，見「Neal 的決定」。本文不授權部署或雲端寫入；已實作的部分見 [Shared Context README](../../src/fa-shared-context-poc/README.md#team-models)。
 
-標示：[原始碼] 是讀過的本 repo 程式（基準見文末）；[SDK] 是讀過的固定版本 SDK 原始碼；[文件] 是官方文件明寫；[實測] 是 2026-11-27 用操作者的 az 使用者身分對 Foundry 帳戶 `cog-fasample-memory-demo` 的呼叫結果；[推論] 是依前述推得、尚未實測；[決定] 是本文自己做、可以再改的取捨。
+標示：[原始碼] 是讀過的本 repo 程式（基準見文末）；[SDK] 是讀過的固定版本 SDK 原始碼；[文件] 是官方文件明寫；[實測] 是實際呼叫或操作的結果：2026-11-27 用操作者的 az 使用者身分對 Foundry 帳戶 `cog-fasample-memory-demo` 的呼叫，以及第 3 階段在 dev 的工作台操作、API、Retail Prices API 與 Azure 指標讀回；[推論] 是依前述推得、尚未實測；[決定] 是本文自己做、可以再改的取捨。
 
 ## 背景
 
@@ -174,8 +174,38 @@ dev 與 stage 的 API 身分（`id-facontext-api`、`id-facontext-api-stage`）�
 |---|---|---|
 | 1 | API：Table 列、兩條路由、`models` 依 Team 解析（`select()` 含已停用、`public()` 不含）、預設與讀取失敗的規則、事實不可改＋測試。部署 dev 後用 API 身分呼叫一次 `GET /deployments` | 一般開發 PR；dev 部署有常設同意；回 403 時的角色變更要 Neal 同意 |
 | 2 | 工作台「模型」tab、bridge 轉送、操作後重抓選單＋測試，用 verify-workbench 的替身層級走過同步、啟用、停用 | 一般開發 PR |
-| 3 | dev 端到端：啟用 `gpt-6.2-sol-1`（填 gpt-6.2-sol 的官方事實）→ 新對話選它跑一個回合 → 帳本有單價 → 停用 → 選單消失、剛才的用量仍有單價 | dev 部署有常設同意；計費回合先核對停損 |
+| 3 | dev 端到端：啟用 `gpt-6.2-sol-1`（填 gpt-6.2-sol 的官方事實）→ 新對話選它跑一個回合 → 帳本有單價 → 停用 → 選單消失、剛才的用量仍有單價（`gpt-6.2-sol-1` 被 Azure 專案端點擋下，實際改用 `gpt-6.1-sol-p3`，見下）| dev 部署有常設同意；計費回合先核對停損 |
 | 4 | stage release PR | 照 release 流程由 Neal 決定 |
+
+<a id="phase-3-dev-1130"></a>
+### 第 3 階段 dev 結果（2026-12-01 改用 `gpt-6.1-sol-p3` 過關）
+
+dev API `ca-fa-behavior-poc--10ffd4a-r4930-1`、真 Hosted、真模型，工作台是 main `5cc32401` 的私人 bridge（新 journal，不是 8765）。證據在本機 `C:/t/fa-verify/20261130-p3-8798/evidence/`（`notes.txt`、截圖、帳本讀回、`15-gpt62-endpoint-probe.txt`），不進 repo。
+
+#### 2026-12-01：`gpt-6.1-sol-p3`（過關）
+
+Neal 同意另建部署，並把停損從 USD1600 調到 USD1650（當時訂閱本月 ActualCost 讀到 USD1604.09）。新部署是 gpt-6.1-sol 2026-09-29、Global Standard、容量 50。內建的 `gpt-6.1-sol` 不能代替它，因為內建模型的單價來自內建設定，驗不到 Team 事實進帳本。
+
+- **先探專案端點**：帶 reasoning effort（low、xhigh）加摘要 `detailed`、不帶 `reasoning`、帶一張圖，四種都回 200 且有文字 [實測]。
+- **啟用**：分頁列成「可啟用（有建議值）」，帶入內建 `gpt-6.1-sol` 的事實：輸入／輸出每百萬 token USD2／USD10、輸出 128,000、context 1,050,000、prompt 272,000，三個能力都勾。單價和 Retail Prices API 的 `6.1-sol ShortCo Inp Std Gl 1M Tokens`（2.0）、`6.1-sol ShortCo Opt Std Gl 1M Tokens`（10.0）一致 [實測]。prompt 272,000 是 FA 的取值，官方表的最大輸入是 922,000 [文件]。確認後聊天選單出現它 [實測]。
+- **回合**：新對話選它，回合 3 秒完成並有回覆；回合明細的單價是每百萬 token 輸入 2,000,000、輸出 10,000,000 micro-USD [實測]。
+- **帳本有單價**：`GET /work-policy/v1/accounting` 的 `model_metered_microusd` 從 15,833,134 增加到 15,862,106，多了 28,972；帳本 ETag 的時間從 2026-11-30 06:02Z 變成回合結束的 2026-12-01 00:43Z [實測]。Azure 指標同一分鐘記到這個部署 14,296 個輸入、38 個輸出 token，14,296×2＋38×10＝28,972 [實測]。金額完全吻合，所以這段期間帳本只記了這個回合的金額 [推論]。
+- **停用**：列變成「已停用」，聊天選單和 `GET /work-policy/v1/models` 都不再列出它；帳本總額與 ETag 沒變 [實測]。
+- **沒驗到**：單筆 `AgentTurnUsageRecord`。dev storage 關閉公開網路存取，這台機器讀不到 Table。單價在寫入那筆紀錄時就存進去（`behavior_instruction_cost.py` 的 `record_agent_turn_usage`），停用只改 Team 列，所以停用後舊用量仍有單價 [原始碼]。
+
+#### 2026-11-30：`gpt-6.2-sol-1`（未過，卡在 Azure 專案端點）
+
+- **啟用與停用都走過**：分頁列出 dev 的 7 個部署；用鍵盤填事實後啟用，聊天選單出現它；停用時確認框列出三項後果，停用後選單沒有它 [實測]。事實是單價 USD2／USD10（Retail Prices API `6.2-sol ShCo Inp Std Gl 1M Tokens` 2.0、`6.2-sol ShCo Opt Std Gl 1M Tokens` 10.0 [實測]）、context 1,050,000 與輸出 128,000（[Foundry Models sold by Azure 的 GPT-6.2 表](https://learn.microsoft.com/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure) [文件]）、prompt 272,000（FA 的取值，官方是 922,000），三個能力都勾。
+- **回合被拒**：回合記成 `unknown／NATIVE_MODEL_REFUSED`，步驟是 `Model provider refused: status=400 code=unsupported_parameter param=reasoning.effort`，沒有用量 [實測]。
+- **兩個端點不一致** [實測，操作者 az 身分直接呼叫；2026-12-01 01:01Z 那一輪存在 `15-gpt62-endpoint-probe.txt`]：
+  - 帳戶端點 `/openai/v1/responses`：`gpt-6.2-sol-1` 與另建的 `gpt-6.2-sol-2`（同型號版本，Global Standard，容量 100，2026-11-30 建）帶不帶 `reasoning` 都正常回答。
+  - 專案端點 `/api/projects/faexample/openai/v1/responses`（Hosted 走這條）：兩個部署帶 `reasoning` 都回 400 `unsupported_parameter`；不帶則回 `completed`，但沒有文字、用量全是 0。`gpt-6.2-sol-1` 的回應標頭是 `x-ms-served-model: gpt-6.2-sol-2026-11-17`，串流沒有任何文字事件。2026-11-30 20:38 與 2026-12-01 08:48（台灣時間）重測，結果相同。
+  - `gpt-6.1-sol`、`gpt-6-luna` 在專案端點帶 `reasoning` 都正常。
+- **和官方文件不符**：[Azure OpenAI reasoning models](https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning)（2026-11-20 更新）的「API and feature support」表，gpt-6.2-sol 2026-11-17 的 Reasoning effort 與 Responses API 都打勾，參數形狀 `"reasoning": {"effort": ...}` 和 FA 送的一樣 [文件]。[generate-responses](https://learn.microsoft.com/azure/foundry/foundry-models/how-to/generate-responses) 只說明專案端點怎麼連，沒寫它支援的參數比較少 [文件]。
+- **主因**：專案端點這一側缺 gpt-6.2-sol 的推理設定 [推論，Microsoft 未證實]。公開的 [Microsoft Q&A 6082523](https://learn.microsoft.com/answers/questions/6082523/gpt-6-2-sol-foundry-project-responses-endpoint-ref)（2026-11-25，讀取時沒有 Microsoft 回覆）回報專案端點拒收 reasoning 參數、帳戶端點正常，並提到 gpt-6-luna 10 月同樣的問題是服務更新修好的；它沒有提到空回覆。
+- **為什麼不繞路**：不帶 `reasoning` 也只拿到空回覆，所以不勾推理的部署一樣跑不了回合 [推論]。改走帳戶端點要動 IAM，還要改三處只認專案端點的檢查（`behavior_model_direct_probe.py:29`、`native_sdk.py:1419`、`behavior_server_config.py:420`），只為等服務更新不值得 [決定]。
+- **現況**：`gpt-6.2-sol-1` 的 Team 列已停用，事實不能改；`gpt-6.2-sol-2` 沒有在 FA 啟用。專案端點修好後，按「啟用」就能用原本的事實回來。
+- **教訓**：啟用前先用 FA 實際送的形狀直接呼叫專案端點，確認有文字。
 
 ## 驗收
 
@@ -213,6 +243,6 @@ dev 與 stage 的 API 身分（`id-facontext-api`、`id-facontext-api-stage`）�
 
 ## 核對基準
 
-- 程式：`origin/main` `3278992e`，worktree `fa-model-tab`。
+- 程式：`origin/main` `3278992e`，worktree `fa-model-tab`；第 3 階段 dev 結果是 `origin/main` `5cc32401`。
 - SDK：`azure-ai-projects==2.3.0`（`DeploymentsOperations.list`、`ModelDeployment`）。
 - Foundry：2026-11-27 用操作者的 az 使用者身分唯讀列出 dev、stage project 的部署與區域模型清單、讀 API 身分的角色指派；在 `poc-kimi-k26-20260922` 寫入一個測試 tag 後移除（tags 由 `null` 變成 `{}`）。沒有用 API 的 managed identity 測過。

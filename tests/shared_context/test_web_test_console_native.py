@@ -450,7 +450,7 @@ def test_b_lists_and_reads_a_conversation_another_agent_opened_without_sending(n
     # Progress reads of the owner's own conversation never list received conversations (2026-10-05 slimming).
     assert progress(c, own["thread_id"]).status_code == 200
     assert not any(command.operation == "received" for _, command in c.api.remote.calls)
-    listed = c.ui.client.get("/api/instructions/models?thread_id=" + own["thread_id"])
+    listed = c.ui.client.get("/api/instructions/received?thread_id=" + own["thread_id"])
     assert listed.status_code == 200, listed.text
     composer = listed.json()["composer"]
     assert composer["thread_id"] == own["thread_id"] and composer["agent_conversation"] is None
@@ -604,7 +604,7 @@ def test_a_page_that_names_no_conversation_opens_the_owners_own_not_a_newer_agen
     c.api.remote.completed("message-from-b")
 
     # The first listing imports it, and a new bridge on the same journal finds it already newest.
-    opened = c.ui.client.get("/api/instructions/models")
+    opened = c.ui.client.get("/api/instructions/received")
     assert opened.status_code == 200, opened.text
     restarted = c.open(loop_factory=lambda: reopened_loop)
     for ui in (c.ui, restarted):
@@ -618,7 +618,7 @@ def test_a_page_that_names_no_conversation_opens_the_owners_own_not_a_newer_agen
     assert named["thread_id"] == "message-from-b" and named["follow_up_blocker"] == "AGENT_CONVERSATION_READ_ONLY"
 
 
-def routine_run(c, capture, day):
+def routine_run(c, capture, day, routine_id="daily-summary"):
     """A completed run of routine_origin()'s routine ``day`` days later, opened in its own conversation (2026-10-23)."""
     from datetime import timedelta
     from shared_context.behavior_native_turn_wire import NativeAgentCommand, NativeRoutineSubmit
@@ -626,8 +626,9 @@ def routine_run(c, capture, day):
 
     target, origin = c.api.remote.target, routine_origin()
     source = origin.model_copy(update={
-        "agent_id": target.agent_id, "conversation_id": f"run-cid-{day}", "occurrence": origin.occurrence.model_copy(
-            update={"scheduled_for": origin.occurrence.scheduled_for + timedelta(days=day)})})
+        "agent_id": target.agent_id, "conversation_id": f"run-cid-{day}",
+        "occurrence": origin.occurrence.model_copy(update={
+            "routine_id": routine_id, "scheduled_for": origin.occurrence.scheduled_for + timedelta(days=day)})})
     run = NativeRoutineSubmit(command=NativeAgentCommand(
         request_id=source.request_id, content="Read the original work."), capture=capture, routine=source)
     c.api.remote.records[source.request_id] = NativeReceipt(
@@ -645,26 +646,40 @@ def test_a_page_that_names_no_conversation_still_opens_a_newer_routine_run(nativ
     own = first(c)
     assert send(c, own).status_code == 200
     rid = routine_run(c, c.api.remote.records[own["request_id"]].capture, 0)
-    assert c.ui.client.get("/api/instructions/models").status_code == 200  # the listing imports it
+    assert c.ui.client.get("/api/instructions/received").status_code == 200  # the listing imports it
     assert c.ui.client.get("/api/instructions/models").json()["composer"]["thread_id"] == rid
 
 
-def test_owner_finds_each_routine_run_as_its_own_dated_conversation_and_can_follow_up(native_console):
-    """2026-10-23 (Neal: 不需要接續前一天): each run opens its own conversation; the owner's list names it by the
-    routine's local scheduled time, and it is the owner's own conversation, so a follow-up goes there."""
+def test_owner_finds_a_routine_as_one_entry_over_its_dated_runs_and_can_follow_up(native_console):
+    """2026-10-23 (Neal: 不需要接續前一天): each run opens its own conversation, the owner's own, so a follow-up goes
+    there. 2026-11-30 (Neal): the list names the routine once; it opens the latest run and carries every run, oldest
+    first, by the routine's local scheduled time."""
     c = native_console
     own = first(c)
     assert send(c, own).status_code == 200
     # The capture this API resolves for the Team's new conversations, as the routine clock would.
     resolved = c.api.remote.records[own["request_id"]].capture
     rids = [routine_run(c, resolved, day) for day in (0, 1)]
-    listed = c.ui.client.get("/api/instructions/models?thread_id=" + own["thread_id"])
+    listed = c.ui.client.get("/api/instructions/received?thread_id=" + own["thread_id"])
     assert listed.status_code == 200, listed.text
-    threads = {thread["thread_id"]: thread for thread in listed.json()["composer"]["threads"]}
+    threads = listed.json()["composer"]["threads"]
+    routines = [thread for thread in threads if "routine" in thread]
+    assert [(thread["thread_id"], thread["label"]) for thread in routines] == [(rids[1], "排程：Read the original work.")]
+    assert not set(rids) & {thread["thread_id"] for thread in threads if "routine" not in thread}
     # routine_origin() is scheduled 2026-10-04 01:00 UTC in Asia/Taipei.
-    assert [threads[rid]["label"] for rid in rids] == [
-        "排程 10-04 09:00：Read the original work.", "排程 10-05 09:00：Read the original work."]
-    assert all("sender_agent_id" not in threads[rid] for rid in rids)
+    series = routines[0]["routine"]
+    assert (series["routine_id"], series["label"]) == ("daily-summary", "Read the original work.")
+    assert [(run["thread_id"], run["local_time"]) for run in series["runs"]] == [
+        (rids[0], "10-04 09:00"), (rids[1], "10-05 09:00")]
+    assert "sender_agent_id" not in routines[0]
+    # The page shows an earlier run above the open one from that run's own turn read, which brings its reply.
+    before = len(c.calls)
+    earlier = c.ui.client.get("/api/instructions/" + rids[0] + "/status")
+    assert earlier.status_code == 200, earlier.text
+    assert next(task for task in earlier.json()["tasks"] if task["task_id"] == rids[0])["reply"]["data"]["text"] == (
+        c.api.remote.text)
+    upstream = c.calls[before:]
+    assert upstream and all(method == "GET" and rids[0] in path for method, path, _ in upstream)
 
     opened = progress(c, rids[1])
     assert opened.status_code == 200, opened.text
@@ -681,9 +696,25 @@ def test_owner_finds_each_routine_run_as_its_own_dated_conversation_and_can_foll
     assert not any(command.operation == "routine_receive" for _, command in c.api.remote.calls)
 
 
+def test_each_routine_is_its_own_entry_ordered_by_its_newest_run(native_console):
+    """Runs group by their routine, not by their text: two routines with the same content stay two entries."""
+    c = native_console
+    own = first(c)
+    assert send(c, own).status_code == 200
+    resolved = c.api.remote.records[own["request_id"]].capture
+    daily = [routine_run(c, resolved, day) for day in (0, 2)]
+    weekly = routine_run(c, resolved, 1, routine_id="weekly-review")
+    listed = c.ui.client.get("/api/instructions/received?thread_id=" + own["thread_id"])
+    assert listed.status_code == 200, listed.text
+    routines = [thread for thread in listed.json()["composer"]["threads"] if "routine" in thread]
+    assert [(thread["thread_id"], thread["routine"]["routine_id"], [run["thread_id"] for run in thread["routine"]["runs"]])
+            for thread in routines] == [
+        (daily[1], "daily-summary", daily), (weekly, "weekly-review", [weekly])]
+
+
 def test_received_import_follows_pages_to_a_known_run_and_lists_the_newest_30_runs(native_console):
     """A daily run adds a conversation a day, so the first 50-key received page is not enough. The
-    import reads on until a page holds a run it already has; the list shows the newest 30 runs (and the open one)."""
+    import reads on until a page holds a run it already has; the routine's one entry carries its newest 30 runs (and the open one)."""
     from datetime import timedelta
     from web_test_console.native import RECEIVED_SECONDS
 
@@ -700,32 +731,34 @@ def test_received_import_follows_pages_to_a_known_run_and_lists_the_newest_30_ru
         return sum(path.endswith("/native-turns/received") for _, path, _ in c.calls)
 
     before = received()
-    listed = c.ui.client.get("/api/instructions/models?thread_id=" + own["thread_id"])
+    listed = c.ui.client.get("/api/instructions/received?thread_id=" + own["thread_id"])
     assert listed.status_code == 200, listed.text
     assert received() - before == 2, (received() - before, listed.json()["composer"]["received_error"])
     threads = listed.json()["composer"]["threads"]
-    runs = [thread for thread in threads if "routine" in thread]
-    assert threads[0]["thread_id"] == own["thread_id"] and len(runs) == 30
+    routines = [thread for thread in threads if "routine" in thread]
+    assert threads[0]["thread_id"] == own["thread_id"] and len(routines) == 1
+    runs = routines[0]["routine"]["runs"]
     # routine_origin() is 2026-10-04 01:00 UTC in Asia/Taipei; the run 60 days later is on 12-03.
-    assert runs[0]["thread_id"] == latest and runs[0]["label"] == "排程 12-03 09:00：Read the original work."
-    assert [run["routine"]["scheduled_for"] for run in runs] == sorted(
-        (run["routine"]["scheduled_for"] for run in runs), reverse=True)
+    assert len(runs) == 30 and routines[0]["thread_id"] == latest == runs[-1]["thread_id"]
+    assert runs[-1]["local_time"] == "12-03 09:00"
+    assert [run["scheduled_for"] for run in runs] == sorted(run["scheduled_for"] for run in runs)
     assert last_year not in {run["thread_id"] for run in runs}
 
     # The next listing stops at the first page: it already holds imported runs.
     newer = routine_run(c, resolved, 61)
     c.c.h.time += timedelta(seconds=RECEIVED_SECONDS + 1)
     before = received()
-    again = c.ui.client.get("/api/instructions/models?thread_id=" + own["thread_id"])
+    again = c.ui.client.get("/api/instructions/received?thread_id=" + own["thread_id"])
     assert again.status_code == 200 and received() - before == 1
     assert next(thread for thread in again.json()["composer"]["threads"] if "routine" in thread)["thread_id"] == newer
 
-    # An older run still opens by its RID and stays listed while it is the open one, with its year.
+    # An older run still opens by its RID and stays among its routine's runs while it is the open one, with its year.
     opened = progress(c, last_year)
     assert opened.status_code == 200, opened.text
     shown = [thread for thread in opened.json()["composer"]["threads"] if "routine" in thread]
-    assert len(shown) == 31 and shown[-1]["thread_id"] == last_year
-    assert shown[-1]["label"] == "排程 2025-10-04 09:00：Read the original work."
+    assert len(shown) == 1 and shown[0]["thread_id"] == newer
+    runs = shown[0]["routine"]["runs"]
+    assert len(runs) == 31 and runs[0]["thread_id"] == last_year and runs[0]["local_time"] == "2025-10-04 09:00"
 
 
 def test_received_import_reads_one_page_for_an_agent_without_received_conversations(native_console):
@@ -742,7 +775,7 @@ def test_received_import_reads_one_page_for_an_agent_without_received_conversati
         c.api.remote.records[rid] = original.model_copy(update={"request_id": rid})
     c.c.h.time += timedelta(seconds=RECEIVED_SECONDS + 1)
     before = sum(path.endswith("/native-turns/received") for _, path, _ in c.calls)
-    listed = c.ui.client.get("/api/instructions/models?thread_id=" + own["thread_id"])
+    listed = c.ui.client.get("/api/instructions/received?thread_id=" + own["thread_id"])
     assert listed.status_code == 200, listed.text
     assert sum(path.endswith("/native-turns/received") for _, path, _ in c.calls) - before == 1
     assert listed.json()["composer"]["received_error"] is None
@@ -757,7 +790,7 @@ def test_received_import_imports_again_a_run_whose_finish_was_lost(native_consol
     own = first(c)
     assert send(c, own).status_code == 200
     rid = routine_run(c, c.api.remote.records[own["request_id"]].capture, 0)
-    assert c.ui.client.get("/api/instructions/models?thread_id=" + own["thread_id"]).status_code == 200
+    assert c.ui.client.get("/api/instructions/received?thread_id=" + own["thread_id"]).status_code == 200
     journal = c.ui.console.journal
     assert "native_receipt" in journal.get(rid, RECEIVED_PHASE)
     with journal.connect() as db:
@@ -765,10 +798,44 @@ def test_received_import_imports_again_a_run_whose_finish_was_lost(native_consol
             {"state": "UNKNOWN", "code": "RECONCILE_REQUIRED", "observed_at": c.c.h.time.isoformat()}).decode(),
             rid, RECEIVED_PHASE))
     c.c.h.time += timedelta(seconds=RECEIVED_SECONDS + 1)
-    listed = c.ui.client.get("/api/instructions/models?thread_id=" + own["thread_id"])
+    listed = c.ui.client.get("/api/instructions/received?thread_id=" + own["thread_id"])
     assert listed.status_code == 200, listed.text
     assert journal.get(rid, RECEIVED_PHASE)["native_receipt"]["request_id"] == rid
     assert any(thread["thread_id"] == rid for thread in listed.json()["composer"]["threads"])
+
+
+def test_agent_open_never_waits_for_the_received_listing(native_console):
+    """Dev 2026-12-01: the listing is a Hosted read (2-8 s) that held 「正在讀取這位助理的對話…」. Opening the Agent
+    no longer reads it, and the page's later listing holds nothing that another read or a send waits for."""
+    import threading
+
+    c = native_console
+    own = first(c)
+
+    def listings():
+        return sum(path.endswith("/native-turns/received") for _, path, _ in c.calls)
+
+    before = listings()
+    assert c.ui.client.get("/api/instructions/models?thread_id=" + own["thread_id"]).status_code == 200
+    assert listings() == before, "agent open reads no listing"
+    entered, release, listed = threading.Event(), threading.Event(), {}
+
+    def hold(request):
+        if request.url.path.endswith("/native-turns/received"):
+            entered.set()
+            assert release.wait(10)
+    c.before[0] = hold
+    worker = threading.Thread(target=lambda: listed.update(
+        response=c.ui.client.get("/api/instructions/received?thread_id=" + own["thread_id"])))
+    worker.start()
+    try:
+        assert entered.wait(10), "the listing reached the API"
+        assert c.ui.client.get("/api/state?thread_id=" + own["thread_id"]).status_code == 200
+        assert send(c, own).status_code == 200, "a send goes out while the listing is still reading"
+    finally:
+        release.set()
+        worker.join(10)
+    assert listed["response"].status_code == 200, listed["response"].text
 
 
 def test_an_api_without_the_received_page_never_blocks_the_owner_conversation(native_console):
@@ -777,7 +844,7 @@ def test_an_api_without_the_received_page_never_blocks_the_owner_conversation(na
     c.mutate[0] = lambda request, response: (
         httpx.Response(404, json={"error": {"code": "BEHAVIOR_NOT_FOUND"}}) if request.url.path.endswith("/received")
         else response)
-    shown = c.ui.client.get("/api/instructions/models?thread_id=" + own["thread_id"])
+    shown = c.ui.client.get("/api/instructions/received?thread_id=" + own["thread_id"])
     assert shown.status_code == 200, shown.text
     assert shown.json()["composer"]["received_error"]["code"]
     assert shown.json()["composer"]["can_submit"] is True

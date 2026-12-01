@@ -69,3 +69,48 @@ def test_received_route_reads_one_owner_page_and_refuses_a_page_that_does_not_ad
         assert case.client.get(PREFIX + "/received" + query, headers=case.headers).status_code == 422
     assert all(command.operation not in {"submit", "agent_receive"} for _, command in case.remote.calls)
     assert json.loads(first.text)["items"] == []
+
+
+def _overlapping_reads(monkeypatch, fail=None):
+    import asyncio
+    from azure.ai.agentserver.core.storage import FoundryStateStore
+
+    read, seen, never = FoundryStateStore.get_item, {"running": 0, "most": 0, "order": 0}, asyncio.Event()
+
+    async def overlapping(self, key, **kwargs):
+        seen["running"] += 1
+        seen["most"] = max(seen["most"], seen["running"])
+        try:
+            if fail is not None and key.startswith("rid:"):
+                if key == fail:
+                    await asyncio.sleep(0.01)
+                    raise OSError("storage connection reset")
+                await never.wait()  # only a cancel ends the page's other reads
+            # Later keys finish first, so the page keeps key order only if results are matched by key.
+            seen["order"] += 1
+            await asyncio.sleep(0.05 / seen["order"])
+            return await read(self, key, **kwargs)
+        finally:
+            seen["running"] -= 1
+    monkeypatch.setattr(FoundryStateStore, "get_item", overlapping)
+    return seen
+
+
+def test_received_reads_its_receipts_together_and_keeps_their_order(harness, monkeypatch):
+    for rid in ("message-1", "message-2", "message-3"):
+        assert harness.invoke(agent_receive(rid=rid)).status_code == 202
+        harness.wait(rid, "completed")
+    one_by_one = received(harness)
+    seen = _overlapping_reads(monkeypatch)
+    assert received(harness) == one_by_one and len(one_by_one.items) == 3
+    assert seen["most"] > 1, "the receipts were read one at a time"
+
+
+def test_a_failed_receipt_read_stops_the_others_and_reports_the_store_as_unknown(harness, monkeypatch):
+    for rid in ("message-1", "message-2", "message-3"):
+        assert harness.invoke(agent_receive(rid=rid)).status_code == 202
+        harness.wait(rid, "completed")
+    seen = _overlapping_reads(monkeypatch, fail="rid:message-2")
+    response = harness.invoke(NativeReceivedRead())
+    assert response.status_code == 503 and "NATIVE_STATE_STORE_UNKNOWN" in response.text
+    assert seen["running"] == 0, "no receipt read is left running after the page failed"

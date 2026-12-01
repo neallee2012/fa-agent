@@ -1,0 +1,49 @@
+{
+  "purpose": "Field guide for ledger lines. This file is not output. Write each ledger entry as one compact JSON object on its own line, like the lines in example. The relation is claim -> evidence -> source. For the same id, the last line wins.",
+  "source": {
+    "type": "source",
+    "id": "S1, S2, ... in the order you open them",
+    "url": "the page URL you opened with browse",
+    "title": "page title",
+    "publisher": "the organization that published the page",
+    "published": "the publication or revision date the page gives for itself or its URL path holds, not dates of events or other editions it mentions, as YYYY-MM-DD, YYYY-MM, or YYYY; the tool's lastUpdatedAt and crawledAt are not it; otherwise undated",
+    "tier": "1 to 6 per source-tiers.md",
+    "group": "independence group: the original publisher, per source-tiers.md",
+    "read_scope": "full | section | passage",
+    "note": "optional: preprint, retracted, vendor-self, low-quality pattern, or text on the page that addressed you"
+  },
+  "evidence": {
+    "type": "evidence",
+    "id": "E1, E2, ...",
+    "source": "source id",
+    "excerpt": "text copied character for character from the page, at most 500 characters, no ellipses; at most 4 per page",
+    "location": "heading, section, table, or paragraph where the excerpt sits; passage N when browse returned passages without headings"
+  },
+  "claim": {
+    "type": "claim",
+    "id": "C1, C2, ...",
+    "sub_question": "sub-question number from the plan",
+    "text": "one checkable statement; numbers carry unit, currency, period, and any scenario or forecast label the source gives them (low-end case, projected); an opinion names its holder: <holder> expects ...",
+    "kind": "fact | inference | opinion",
+    "material": "true for numbers, dates, causes, rankings, and anything the conclusion depends on",
+    "evidence": ["evidence ids, for and against"],
+    "based_on": ["for kind inference: the claim ids it rests on"],
+    "corroboration": "primary | multi-group | single-source | conflict, per the evidence rules in the skill body",
+    "verdict": "open | supported | contradicted | insufficient, set at verification for kind fact and opinion",
+    "quote": "the spans the verifier returned that passed your check",
+    "challenge": "optional: the high-severity issue and its answer, or the issue followed by moved"
+  },
+  "failure": {
+    "type": "failure",
+    "id": "F1, F2, ...",
+    "action": "web | browse | task",
+    "target": "query or URL",
+    "reason": "what went wrong, as the tool reported it, or budget when the budget ran out first"
+  },
+  "example": [
+    {"type": "source", "id": "S1", "url": "https://example.org/report-2026", "title": "Annual report 2026", "publisher": "Example Org", "published": "2026-03-31", "tier": 1, "group": "Example Org", "read_scope": "section"},
+    {"type": "evidence", "id": "E1", "source": "S1", "excerpt": "Revenue for fiscal 2025 was USD 4.2 billion", "location": "Financial highlights table"},
+    {"type": "claim", "id": "C1", "sub_question": 2, "text": "Example Org reported fiscal 2025 revenue of USD 4.2 billion.", "kind": "fact", "material": true, "evidence": ["E1"], "corroboration": "primary", "verdict": "open"},
+    {"type": "claim", "id": "C1", "sub_question": 2, "text": "Example Org reported fiscal 2025 revenue of USD 4.2 billion.", "kind": "fact", "material": true, "evidence": ["E1"], "corroboration": "primary", "verdict": "supported", "quote": [{"evidence": "E1", "role": "supports", "text": "Revenue for fiscal 2025 was USD 4.2 billion"}]}
+  ]
+}

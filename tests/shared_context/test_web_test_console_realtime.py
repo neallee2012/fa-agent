@@ -138,7 +138,7 @@ def test_negotiate_refuses_a_reply_too_deep_to_parse(console):
 def test_received_import_takes_one_rid_and_never_switches_the_open_conversation(console):
     start, *_ = console
     ui, _ = start()
-    assert ui.get("/api/instructions/received", headers=AGENT).status_code == 403
+    assert ui.get("/api/instructions/received?thread_id=a&thread_id=b", headers=AGENT).status_code == 403
     assert ui.get("/api/instructions/received?request_id=a&request_id=b", headers=AGENT).status_code == 403
     assert ui.get("/api/instructions/received?request_id=a&x=1", headers=AGENT).status_code == 403
     bad = ui.get("/api/instructions/received?request_id=../x", headers=AGENT)

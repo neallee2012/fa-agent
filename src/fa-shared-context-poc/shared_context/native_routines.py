@@ -6,13 +6,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from time import monotonic
 from typing import Annotated, Literal
-from uuid import uuid4
 
 from pydantic import Field, model_validator
 
 from .behavior_native_turn_api import NativeTurnGateway, older_image
 from .behavior_native_capture import pinned_to, resolve_routine_capture
-from .behavior_native_responses_api import open_conversation, platform_client, submit_native_turn, turn_profile
+from .behavior_native_responses_api import submit_native_turn, turn_profile
 from .behavior_native_turn_wire import (
     NativeAgentCommand, NativeConversationRead, NativeRead, NativeRoutineSubmit, material_digest,
 )
@@ -23,7 +22,6 @@ from .behavior_team_registry import IdentityRegistration, identity_key
 from .behavior_wire import Identifier, WireModel
 from .errors import Problem
 from .native_agent_api import NativeAgentRelayGateway
-from .native_responses_wire import NATIVE_RESPONSES_PROFILE
 from .native_routine_auth import (
     NativeRoutineApiClock, routine_clock_enabled,
 )
@@ -91,7 +89,7 @@ def _same_occurrence(original, submission):
 
 
 def _check_run_conversation(submission, definition):
-    """A run saved before 2026-10-23 continues its definition's conversation; a later one names none (its own is
+    """A run continues its definition's conversation, except one saved 2026-10-23..12-01, which names none (its own is
     ``routine.conversation_id``). Any other command CID is not an original run of this definition."""
     if submission.command.conversation_id not in (None, definition.conversation_id):
         raise Problem(409, "NATIVE_ROUTINE_INVALID", "the run names a conversation its routine was not approved in")
@@ -380,8 +378,9 @@ class NativeRoutineService:
         rid = submission.command.request_id
         intent_key = routine_key(control, "intent", rid)
         head_key = routine_key(control, "head", definition.routine_id)
-        # Without the run's CID: two overlapping clocks each open a conversation for the same run, and the second
-        # reserve then reads back the first one's intent (``_intent`` below), so the RID keeps one conversation and turn.
+        # Without the run's CID: between 2026-10-23 and 12-01 each run opened its own conversation and the second of two
+        # overlapping clocks had to read back the first one's intent. Since 12-01 that CID is the definition's; kept so
+        # the reserve request digest does not change.
         request = ControlRequest(
             request_id=routine_key(control, "reserve", rid),
             request_digest=material_digest(submission.model_dump(mode="json", exclude={"routine": {"conversation_id"}})),
@@ -690,13 +689,13 @@ class NativeRoutineService:
         # The conversation the owner approved the routine in; it still gives each run its model.
         home, _ = NativeTurnGateway._invoke(
             client, NativeConversationRead(conversation_id=definition.conversation_id))
-        # Neal 2026-10-23 「不需要接續前一天」: each run opens its own conversation, so run N+1 carries none of run N's
-        # history. An intent saved before then keeps continuing the definition's conversation, as it was submitted.
-        continuing = intent is not None and intent.submission.command.conversation_id is not None
+        # Neal 2026-12-01 (甲): a new run continues the conversation the owner approved the routine in, as before
+        # 2026-10-23. An intent saved 10-23..12-01 named its own conversation and keeps it, as it was submitted.
+        continuing = intent is None or intent.submission.command.conversation_id is not None
         if continuing and environment_command is None:
             NativeTurnGateway._same_session(client, home)
         if intent is None:
-            intent = self._new_intent(run, client, definition, home, current)
+            intent = self._new_intent(run, definition, home, current)
         submission = intent.submission
         conversation = home if continuing else None
         if environment_command is None:
@@ -760,39 +759,23 @@ class NativeRoutineService:
             return self._switched(sessions, run.raw_client, command, authorize, run.rid), None
         return sessions._destination(run.raw_client, version, authorize), command
 
-    def _new_intent(self, run, client, definition, home, current):
+    def _new_intent(self, run, definition, home, current):
         control, composition = run.control, run.composition
         scheduled = _occurrence(definition.schedule, run.command.scheduled_for, control.runtime._now())
         if scheduled < definition.approved_at:
             raise Problem(409, "ROUTINE_OCCURRENCE_STALE", "an unregistered occurrence predating approval cannot be backfilled")
         # The model the owner runs in the routine's conversation, not the project default.
-        submitted = NativeAgentCommand(request_id=run.rid, content=definition.content, model=home.capture.model.id)
-        # Settings come from the conversation the owner approved the routine in, as before 2026-10-23, never the
-        # Team's current new-conversation template: role, skills, capabilities, connectors and channel stay the
-        # approved ones. Only the conversation is new (resolved with home's CID, sent without one).
+        submitted = NativeAgentCommand(
+            request_id=run.rid, conversation_id=definition.conversation_id, content=definition.content,
+            model=home.capture.model.id)
+        # Settings come from the conversation the owner approved the routine in, never the Team's current
+        # new-conversation template: role, skills, capabilities, connectors and channel stay the approved ones.
         capture = resolve_routine_capture(
-            control, composition.assistant.authority,
-            submitted.model_copy(update={"conversation_id": definition.conversation_id}), conversation=home,
-            authorize=current)
-        # The profile submit_native_turn recomputes for a new conversation; the intent carries the same one.
-        profile = turn_profile(capture)
-        # The run's CID is fixed in the intent below, so every retry of this RID reuses it.
-        # shortcut: a lost reserve race or a crash before the reserve leaves one empty platform conversation that
-        # nothing lists or reads (logged below when the process survives); reserve the CID before creating it if
-        # that ever matters.
-        cid = (open_conversation(platform_client(composition, client), before_send=current)
-               if profile == NATIVE_RESPONSES_PROFILE else "native-" + uuid4().hex)
-        orphaned = profile == NATIVE_RESPONSES_PROFILE
-        try:
-            intent = self._reserve(control, run.agent_id, definition, NativeRoutineSubmit(
-                command=submitted, capture=capture,
-                routine=routine_origin_for(definition, scheduled, conversation_id=cid), state_profile=profile))
-            orphaned = orphaned and intent.submission.routine.conversation_id != cid
-            return intent
-        finally:
-            if orphaned:
-                logging.getLogger(__name__).warning(
-                    "FA_NATIVE_ROUTINE_CONVERSATION_UNUSED rid=%s conversation=%s", run.rid[:12], cid[:12])
+            control, composition.assistant.authority, submitted, conversation=home, authorize=current)
+        return self._reserve(control, run.agent_id, definition, NativeRoutineSubmit(
+            command=submitted, capture=capture,
+            routine=routine_origin_for(definition, scheduled, conversation_id=definition.conversation_id),
+            state_profile=turn_profile(capture, conversation=home)))
 
     def _advance_environment(self, run, sessions, command, submission, current):
         """Its progress while the environment is not ready, None once it is."""

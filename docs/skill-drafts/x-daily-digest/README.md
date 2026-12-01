@@ -31,7 +31,7 @@
 1. **Team MCP `XNews`**：URL 用 `https://api.x.com/mcp?read_only=true`，憑證用 app-only Bearer（header `Authorization: Bearer ...`）。`require_approval` 設 `never`，不然 08:07 的排程回合會卡在等批准。`allowed_tools` 要包含 `config.json` `tools` 裡的 5 個名稱，而且只能放 X 伺服器真的有的工具：填錯一個，整個 Team MCP 都列不出工具，所有用到 Team MCP 的回合都會在開始前失敗（`NATIVE_CAPABILITY_UNKNOWN`）。stage 2026-11-29 加了不存在的 `search_posts_recent` 就是這樣，Foundry 回 `INVALID_ALLOWED_TOOLS`。
 2. **新增 skill**：名稱 `x-daily-digest`；用途填 `SKILL.md` frontmatter 裡 `description:` 後面那一行；內文貼 `SKILL.md` 全文；附檔上傳 `config.json`、`x-api.md`、`style.md`，檔名不要改。批准後到助理範本選用。
 3. **助理能力**：`fa-skills-v1`、`fa-skill-resources-v1`（讀取 skill 附檔）、`fa-shell-v1`、Team MCP `XNews`。
-4. **排程**：在選用 skill **之後**開的新對話裡請助理提案，台北時間每天 08:07，內容寫「先用 read_skill 讀 x-daily-digest，再照它產出今天的 X 日報」。repo 記過點名 skill 卻沒呼叫 `read_skill` 的情況，所以要明講工具名。排程每次開新對話，設定沿用批准排程的那個對話。
+4. **排程**：在選用 skill **之後**開的新對話裡請助理提案，台北時間每天 08:07，內容寫「先用 read_skill 讀 x-daily-digest，再照它產出今天的 X 日報」。repo 記過點名 skill 卻沒呼叫 `read_skill` 的情況，所以要明講工具名。2026-12-01 起排程每次都接在批准它的那個對話執行（設定也沿用那個對話），結果直接出現在那裡。
 
 改帳號清單、List 或預算就是改 `config.json`，會產生新版本，要重新批准。
 
@@ -53,10 +53,19 @@ Grok Bot 2026-11-29 的日報（Neal 提供的涵蓋說明，台北時間 11/28 
 
 FA 版每頁 20 則、一回合最多 12 次 X 呼叫、保留 2 次，最多讀 200 則，不含回覆。量比 Grok 少，但來源是挑過的 AI 帳號，不是整個首頁，所以 AI 候選的比例應該比 Grok 的四成高（推估，還沒對過）。
 
-同一天 fa-stage-b 用這份設定實際跑了一回合（stage log `github.copilot.session.usage_info`）：15 次模型呼叫、約 233 秒，對話從 2.4 萬 token 長到 12.9 萬；讀 X 的那段從 4.1 萬漲到 12.9 萬。9 次 `search_posts_all` 和 1 次 `get_posts_by_ids` 都成功，所以目前這組憑證可以用全文搜尋（是不是 app-only 見「還沒驗證」）。原始結果整段留在對話裡，每輪模型呼叫都重送，所以：
+同一天 fa-stage-b 用這份設定實際跑了一回合（stage log `github.copilot.session.usage_info`）：15 次模型呼叫、約 233 秒，對話從 2.4 萬 token 長到 12.9 萬；讀 X 的那段從 4.1 萬漲到 12.9 萬。9 次 `search_posts_all` 和 1 次 `get_posts_by_ids` 都成功，所以目前這組憑證可以用全文搜尋（是不是 app-only 見「還沒驗證」）。存成檔案的結果讀進對話後一樣每輪重送（見下方「結果存成檔案」），所以：
 
 - 每頁改 40 則，結束時推估超過 20 萬，接近 `gpt-6.1-sol` 一次最多送的 27.2 萬。一頁也推估約 7.1 萬字元（實測 20 則 3.55 萬），超過 64×1024 字元會被切尾，切尾重抓會吃掉翻頁次數。
 - 加呼叫次數一樣讓對話變長。11-20 stage 有個約 20.6 萬 token 的對話，一回合 7、8 次呼叫就撞到每分鐘 50 萬 token（`docs/progress.md` 第 52 版段落）。
+
+### 結果存成檔案（11-30 沒交付的原因）
+
+Copilot SDK 1.0.34 的工具結果超過 20,480 bytes 時，不放進對話，改存到 `/session-state/temp`，助理要用 `read_tool_output` 分段讀（一次最多 16,000 字元）。一頁 20 則約 3.5 萬字元，所以幾乎每頁都是這樣。
+
+- 11-29 交付成功的那一回合（stage fa-stage-b，「處理過程」只保留最後 8 KiB 的步驟）：看得到兩次搜尋後各讀 4 次 `read_tool_output`（預設每次 8000 字元），再存檔交付。上面 15 次模型呼叫、9 次搜尋的是同一天較早的另一回合，它的步驟裡也有很多 `read_tool_output`，所以一次模型呼叫會同時發好幾個工具呼叫（推論）。
+- 11-30 08:30 排程那一回合：工具步驟全部成功，81 秒後正常結束。助理讀了幾段，推理摘要寫「tools aren't available」，就不交付了。
+
+skill 原本沒寫怎麼讀存檔，也沒寫讀不完時仍要交付。現在 `x-api.md` 有「Results saved as a file」，`SKILL.md` 加了「Always deliver」。讀存檔不算 X 呼叫，但每讀一次都重送整段對話。每次 8000 字元、照 `next_offset` 依序讀，是 11-29 成功時的讀法；16000 沒試過，結果本身也可能又超過 20,480 bytes 被存檔。一次猜好幾個位置一起讀可以少幾次模型呼叫，但位置超過檔尾時平台回的是「Authority refused … Do not claim completion」，容易讓助理以為不能交付，所以不用。有沒有撞到 TPM 還沒核對。
 
 ### 欄位不再減
 
@@ -81,5 +90,6 @@ src/fa-shared-context-poc/.venv/Scripts/python.exe -I docs/skill-drafts/x-daily-
 
 - stage 的 `team-XNews` 實際填的是不是 app-only Bearer（設計上只能用 app-only，但沒讀回憑證）。2026-11-29 從 stage 讀回 Team toolbox 定義：URL 是 `https://api.x.com/mcp?read_only=true`，`config.json` 用到的 5 個工具伺服器上都有，沒有近期搜尋（`search_posts_recent`）。
 - 11-29 那一回合有沒有撞到 TPM，沒有核對。
+- 11-30 修正後的版本還沒在 stage 跑過：一頁要讀 4、5 次，整回合會不會撞到 TPM 還不知道。
 - 只拿掉 `referenced_posts`、保留 `entities.mentions.username` 時，`entities` 和 `note_post` 會不會回來。沒測，因為原文本身就要留。
 - 你 X 帳號底下有沒有可以當成「關注列表」的公開 List。有的話把 id 填進 `list_id`，最接近原版的首頁時間軸。

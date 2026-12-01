@@ -85,6 +85,37 @@ def test_a_changed_config_cannot_reopen_the_journal_bound_to_the_original(consol
     create_app(console.console_config, console.journal, backend=console.backend_client, clock=lambda: console.time)
 
 
+def test_a_kept_journal_connection_never_carries_another_calls_transaction(tmp_path):
+    """Each thread keeps one journal connection between calls. A call nested in another gets its own, so its commit
+    cannot end the outer transaction, and a failed transaction is rolled back, not carried into the next call."""
+    from web_test_console.bridge import Journal
+
+    journal = Journal(tmp_path / "kept.sqlite3", SimpleNamespace(sha256="a" * 64))
+    with pytest.raises(RuntimeError):
+        with journal.connect() as outer:
+            outer.execute("BEGIN IMMEDIATE")
+            outer.execute("INSERT INTO intents VALUES ('rid', 'submit', '{}', '{}')")
+            assert journal.get("rid", "submit") is None, "a nested read sees only committed rows"
+            raise RuntimeError
+    assert journal.get("rid", "submit") is None, "the failed outer write stays rolled back"
+    journal.begin("rid", "submit", {"created_at": "2026-12-01T00:00:00+00:00"})
+    assert journal.get("rid", "submit")["code"] == "RECONCILE_REQUIRED"
+
+
+def test_a_kept_journal_connection_reports_each_committed_write_once(tmp_path, monkeypatch):
+    """Remote mode uploads the journal after every commit that changed rows; reads on a kept connection never do."""
+    from web_test_console.bridge import Journal
+
+    journal = Journal(tmp_path / "persist.sqlite3", SimpleNamespace(sha256="a" * 64))
+    persisted = []
+    monkeypatch.setattr(Journal, "after_commit", persisted.append)
+    journal.begin("rid", "submit", {"created_at": "2026-12-01T00:00:00+00:00"})
+    assert journal.get("rid", "submit") is not None and journal.entries("submit")
+    assert journal.kept.db is not None, "the connection stays open for the next call on this thread"
+    journal.finish("rid", "submit", {"state": "CONFIRMED"})
+    assert persisted == [journal.path, journal.path], "one upload per write, none for the reads between them"
+
+
 def test_the_api_connection_stays_open_between_warm_turns(tmp_path):
     """dev 10-07: warm turns are about 12 s apart and the 5 s keep-alive re-did TCP+TLS before each send (+~240 ms).
     httpx ignores a client's `limits` when a transport is given, so the effective pool is the one checked here."""

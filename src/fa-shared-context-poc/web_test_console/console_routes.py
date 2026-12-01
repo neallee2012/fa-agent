@@ -58,8 +58,8 @@ def is_append_shape(body):
 
 
 def check_received_query(query):
-    require(set(query) <= {"request_id", "thread_id"} and all(len(query.getlist(key)) == 1 for key in query)
-            and "request_id" in query, "LOCAL_REQUEST_DENIED", 403)
+    require(set(query) <= {"request_id", "thread_id"} and all(len(query.getlist(key)) == 1 for key in query),
+            "LOCAL_REQUEST_DENIED", 403)
 
 
 def check_platform_history_query(query):
@@ -261,7 +261,7 @@ def install_conversation_routes(app, scope, boundary, prewarm):
     def instruction_received(request: Request, console=Depends(requested_console)):
         query = request.query_params
         check_received_query(query)
-        return {**scope.state(console.instruction_received(query["request_id"], query.get("thread_id")), request),
+        return {**scope.state(console.instruction_received(query.get("request_id"), query.get("thread_id")), request),
                 "csrf": csrf}
 
     @app.get("/api/instructions/{task_id}/reply")
