@@ -15,6 +15,7 @@ from copilot.session_events import AssistantMessageData, SessionIdleData
 
 from shared_context import m2_copilot, sdk_telemetry
 from shared_context.behavior_assistant_boundary import AssistantModelBoundary
+from shared_context.behavior_capabilities import MAX_TOOL_RESULT_CHARS
 from shared_context.behavior_capability_prompt import CapabilitySession
 from shared_context.behavior_delegation_runtime import SdkDelegationRuntime
 from shared_context.behavior_delegation_wire import child_configuration
@@ -236,6 +237,13 @@ def test_session_files_replace_the_disk_for_the_session_and_the_client(sdk):
     assert options["create_session_fs_handler"](None) is files
     assert sdk.factory.call_args.kwargs["session_fs"] == SESSION_FS
     assert "infinite_sessions" not in options
+
+
+def test_a_whole_team_tool_result_stays_in_the_conversation_instead_of_a_file(sdk):
+    # stage 2026-12-02: each ~35K-char X page went to a file and was read back in 4-5 model calls, each resending
+    # the whole conversation, until the turn hit the token rate limit.
+    sdk.run(**sdk.instruction(session_files=session_files()))
+    assert sdk.options()["large_output"]["max_size_bytes"] >= MAX_TOOL_RESULT_CHARS
 
 
 def test_the_client_runs_the_pinned_runtime_alone_in_the_turns_directories(sdk, monkeypatch):

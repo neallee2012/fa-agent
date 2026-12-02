@@ -27,6 +27,10 @@ TOOL_OUTPUT_READ_GUIDANCE = (
 TOOL_OUTPUT_READ_REFUSAL = (
     "read_tool_output may only read this session's /session-state/temp and its contents. "
     "Use the existing authorized tools for other files; shell commands still follow the Team rules.")
+# The runtime's 20,480-byte default sent a whole Team tool result (up to MAX_TOOL_RESULT_CHARS) to a file, read back
+# 8,000 chars per model call, each call resending the conversation; one ~35K-char X page cost 4-5 extra calls.
+# 96 KiB keeps one capped, mostly-ASCII result inline; mostly-CJK text can still go to a file and be read back.
+LARGE_TOOL_OUTPUT_BYTES = 96 * 1024
 # The SDK keeps every Hosted MCP screenshot's base64 in events.jsonl. Each running large result keeps room for one
 # large viewport screenshot plus the rest of the turn; otherwise the write fails and the whole turn is lost.
 LARGE_RESULT_RESERVE_BYTES = 3 * 1024 * 1024

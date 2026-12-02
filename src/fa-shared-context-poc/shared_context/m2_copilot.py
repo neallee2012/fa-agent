@@ -2035,9 +2035,10 @@ def _bind_turn_callbacks(options, turn, prepared, wiring):
     if wiring.hooks:
         options["hooks"] = wiring.hooks if live is None else {name: live.hook(name) for name in wiring.hooks}
     if files is not None:
-        from .behavior_sdk_files import SESSION_FS
+        from .behavior_sdk_files import LARGE_TOOL_OUTPUT_BYTES, SESSION_FS
         options["working_directory"] = SESSION_FS["initial_working_directory"]
         options["create_session_fs_handler"] = lambda _: files
+        options["large_output"] = {"max_size_bytes": LARGE_TOOL_OUTPUT_BYTES}
     if prepared.compact_task is not None:
         # The pinned runtime omits checkpoint files when disabled.
         # Unexpected automatic starts are fenced by the model gateway.

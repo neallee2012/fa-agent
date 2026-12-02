@@ -34,9 +34,9 @@ Old and new names both appear. Read whichever is present:
 
 ## Results saved as a file
 
-A tool result over 20,480 bytes does not come back inline. It is saved under `/session-state/temp` and you get its path. That is a successful call, not a missing tool. A 20-post page is about 35,000 characters, so most pages arrive this way.
+A 20-post page (about 35,000 characters) normally comes back inline. A larger result is saved under `/session-state/temp` and you get its path instead. That is a successful call, not a missing tool.
 
-- Read it with `read_tool_output`: the path you were given, `limit` 8000, `offset` 0, then each `next_offset` you get back until it is null. A 20-post page takes about 5 reads. Never guess an offset: one past the end is refused.
+- Read it with `read_tool_output`: the path you were given, `limit` 8000, `offset` 0, then each `next_offset` you get back until it is null. Never guess an offset: one past the end is refused.
 - Read the whole page before the next X call. `meta.next_token` is in the page.
 - These reads are not X calls. Each one still resends the conversation, so read each page once.
 - These are not shell files; `run_command` cannot read them. Pass the path exactly as given; a `SDK_TOOL_OUTPUT_SCOPE` refusal on any other path means retry once with that exact path. When a read with the exact path is refused (`SDK_TOOL_OUTPUT_MISSING`, `SDK_TOOL_OUTPUT_SCOPE`), skip the rest of that page and that source's later pages, and note where it stopped. The refusal's "do not claim completion" is about that read, not the digest. Do not rerun the X call to recreate it.

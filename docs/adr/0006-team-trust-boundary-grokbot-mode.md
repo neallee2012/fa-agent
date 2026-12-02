@@ -36,6 +36,7 @@ Grokbot 的做法（外部唯讀調查）：入口驗一次身分，之後整個
 - 每個團隊屬於一位使用者，也就是團隊主人。團隊內的 Agent 互相信任，不同團隊完全隔離。
 - 入口只確認一次「下指令的是團隊主人本人」。之後整個回合在該 Agent 自己的 Hosted microVM 內完成。
 - Teams relay 這條入口邊（2026-10-10 接受）現在也轉送批准決定（Neal 2026-10-11 核准）：僅限互動回合批准卡的 allow_once／deny，經 `POST /teams-relay/v1/decisions` 且 `FA_TEAMS_RELAY_ENABLED=1`、relay 身分在白名單，依平台驗證的 oid 等於團隊主人，不另核 `Behavior.Approve`；排程批准卡、規則變更、提問與 Connect 決定仍只在工作台（見 [Teams 聊天設計](../teams-chat-design.md#信任多出來的一條邊)）。
+- 這條邊的不變條件（2026-12-02）：任何身分都不在 relay agent 或包含它的範圍取得 `UserIdentityImpersonation/action`，否則可以冒充 Team 主人；原因與讀回見 [Teams 聊天設計](../teams-chat-design.md#信任多出來的一條邊)的「不變條件」。
 - 只有下面 4 件事留在 VM 外，其他每一步回 API 的權威核對都移除：
 
 | # | 留在 VM 外的事 | 理由 |

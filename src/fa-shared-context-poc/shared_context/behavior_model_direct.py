@@ -146,7 +146,7 @@ def _stream_error(event):
     """The provider error of a Responses stream that failed before any output, or None."""
     kind = event.get("type") if isinstance(event, dict) else None
     if kind == "error":
-        # Foundry nests the error; a top-level shape has type "error", so it is never read as a throttle.
+        # Foundry nests the error; a top-level shape has type "error", so only its code can mark a throttle.
         return event["error"] if isinstance(event.get("error"), dict) else event
     if kind == "response.failed":
         response = event.get("response")
@@ -358,7 +358,9 @@ class DirectResponses:
                         await response.aclose()
                         raise
                     error = _stream_error(first)
-                    throttled = error is not None and error.get("type") == "too_many_requests"
+                    # stage 12-02: a token rate limit arrives as code rate_limit_exceeded with no type.
+                    throttled = error is not None and (error.get("type") == "too_many_requests"
+                                                       or error.get("code") == "rate_limit_exceeded")
                     if not throttled:
                         if error is not None:
                             # Unknown: the provider may have processed it. Fixed identifiers only, never the message.

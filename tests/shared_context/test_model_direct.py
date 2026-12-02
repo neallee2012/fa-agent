@@ -450,6 +450,18 @@ def test_an_in_stream_throttle_before_output_is_resent_then_refused_like_a_429(w
     assert TOKEN not in caplog.text
 
 
+def test_an_in_stream_token_rate_limit_without_a_type_is_resent_like_a_429(waits, caplog):
+    # stage 2026-12-02: gpt-6.1-sol refused with code rate_limit_exceeded, no type and no headers, and the turn died.
+    sent = []
+    throttled = in_stream_failure(kind=None, code="rate_limit_exceeded", headers={})
+    sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL, transport=streams(
+        [throttled, throttled, sse(*LIFECYCLE) + completed()], sent))
+    with caplog.at_level(logging.WARNING):
+        assert b"response.completed" in asyncio.run(send(sender, body()))
+    assert len(waits) == 2 and len(sent) == 3 and sent[0].content == sent[2].content
+    assert caplog.text.count("FA_MODEL_DIRECT_RETRY status=200 in_stream=true") == 2 and "source=backoff" in caplog.text
+
+
 def test_in_stream_retry_headers_that_are_not_text_fall_back_to_backoff(waits):
     sent = []
     sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL, transport=streams(

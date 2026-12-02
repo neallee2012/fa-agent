@@ -171,13 +171,17 @@ ADR-0006 第 1 節是「入口確認一次下指令的是團隊主人本人」�
 
 為什麼可以接受（推論）：
 
-- `x-agent-user-id` 由平台依登入者的 token 設定；同一個人從 Teams 和直接打 API 得到同一個值（已實測）。官方 runtime contract 說閘道只轉 `x-client-*`、追蹤類和內容協商 header（官方文件），所以呼叫者自己塞的 `x-agent-user-id` 進不了容器。
+- `x-agent-user-id` 由平台依登入者的 token 設定；同一個人從 Teams 和直接打 API 得到同一個值（已實測）。官方 runtime contract 說閘道只轉 `x-client-*`、追蹤類和內容協商 header（官方文件），所以呼叫者自己塞的 `x-agent-user-id` 進不了容器。例外見下面的「不變條件」。
 - relay 的程式是 FA 自己的，image 固定 digest，和 FA Agent 一樣由部署線發布。
 - FA API 只收設定裡那個 relay 身分的呼叫，而且一個 relay 只能代表它對應的那一個 Agent。
 - 直接呼叫 relay endpoint 的人，`x-agent-user-id` 就是他自己的 oid，不是主人就被規則 3 擋下。
 - 批准決定也走這條邊（Neal 2026-10-11 核准）：Teams 面沒有 `Behavior.Approve` 委派 token，relay 身分加上 API 核對過等於主人的平台 oid，代替那張 token。範圍僅限互動回合批准卡的 allow_once／deny，只經 `POST /teams-relay/v1/decisions`，且 `FA_TEAMS_RELAY_ENABLED=1`、relay 身分在白名單；排程批准卡、規則變更、提問回答與 Connect 決定仍只能在工作台。
 
 已知風險：官方 contract 要求把 `x-agent-user-id` 當成不透明的值（官方文件，ADR-0007 第 225 行已記），「它等於 Entra oid」只是 10-10 的實測。平台若改格式，比對會失敗，結果是 Teams 一律回「只回應主人」，而不是放錯人進來。備案是第一次使用時在工作台把這個值和主人配對一次，等平台真的改格式時再加。Neal 10-10 已接受這條邊（原文「同意，照預設接受」）。
+
+不變條件（2026-12-02 補）：上面「呼叫者塞的 header 進不了容器」有一個例外。依官方文件（protocol 2.0.0，未在 FA 的 relay 上實測），持有 `Microsoft.CognitiveServices/accounts/AIServices/agents/endpoints/UserIdentityImpersonation/action` 的身分可以帶 `x-ms-user-identity` 指定代表哪位使用者，平台會把那位使用者當成 `x-agent-user-id` 交給容器；沒有這個權限時平台回 403（https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/multiplex-session-users ）。所以任何身分都不在 relay agent 或包含它的範圍（project、account、resource group、subscription）取得這個權限，否則持有者可以冒充 Team 主人。同一頁說內建角色不含它，要自訂角色才能授予。
+
+2026-12-02 用 `az role definition list --custom-role-only true` 讀回 dev 與 stage 共用訂用帳戶的 6 個自訂角色，actions 與 dataActions 都沒有任何 `Microsoft.CognitiveServices` 項目。這只證明這個訂用帳戶目前沒有自訂角色能授予它，沒有讀 role assignment，也沒有任何機制強制這條規則；之後新增自訂角色時要再查一次。
 
 ## 容易踩的坑
 
