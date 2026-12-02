@@ -42,6 +42,9 @@ def action_display(pending):
     if action.category == "routine":
         routine = {key: value[:DISPLAY_CHARS] if isinstance(value := action.arguments.get(key), str) else None
                    for key in ("local_time", "time_zone", "content")}
+        # An interval card must read back as one (Neal 2026-12-01); bool and float are not an allowed interval.
+        if type(every := action.arguments.get("every_minutes")) is int:
+            routine["every_minutes"] = every
     return {"tool": action.tool, "category": action.category, "target": action.target[:DISPLAY_CHARS],
             "command": command[:DISPLAY_CHARS] if isinstance(command, str) else None,
             "toolbox": pending.command.review.source == "toolbox",

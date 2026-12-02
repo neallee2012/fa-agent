@@ -1,4 +1,5 @@
-"""An owner's allow on a routine approval card writes that card's one daily definition before the decision is recorded.
+"""An owner's allow on a routine approval card writes that card's one definition (daily or interval) before the
+decision is recorded.
 
 The assistant only drafts (``propose_routine`` raises the existing approval card); nothing it says and no chat reply
 counts as approval. The write happens only in the owner's own ``/decisions`` request, as that owner, from the card's

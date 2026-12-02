@@ -42,6 +42,10 @@ class NativeRoutineClock(BackgroundLoop):
         self._stopping = False
         # Last logged value per agent / occurrence / issue; a steady state is logged once, not every minute.
         self._notes = {}
+        # Interval slot each routine skipped while its last run was open; that slot never runs after the run ends.
+        # shortcut: in memory, so a restart forgets it and may run that slot within its half-interval window; persist
+        # it on the routine head if restarts mid-run become common.
+        self._blocked = {}
 
     def _note(self, key, value, message, *args, settled=False):
         if self._notes.get(key) != value:
@@ -92,7 +96,15 @@ class NativeRoutineClock(BackgroundLoop):
     def _visit(self, agent_id, deadline, counts):
         after = None
         while True:
-            page = self.service.due(self.principal, agent_id, after)
+            skipped = []
+            page = self.service.due(self.principal, agent_id, after, skipped)
+            for routine_id, scheduled, reason in skipped:
+                if reason == "pending":
+                    self._blocked[(agent_id, routine_id)] = scheduled
+                # Said once per slot and reason: an open run blocks each later slot of its interval routine.
+                self._note(("skip", agent_id, routine_id), (scheduled, reason),
+                           "FA_NATIVE_ROUTINE_CLOCK_SKIPPED agent=%s routine=%s scheduled_for=%s reason=%s",
+                           agent_id[:8], routine_id[:16], scheduled.isoformat(), reason)
             for issue in page.issues:
                 self._note(("issue", agent_id, issue.routine_id), issue.code,
                            "FA_NATIVE_ROUTINE_CLOCK_ISSUE agent=%s routine=%s code=%s",
@@ -100,6 +112,8 @@ class NativeRoutineClock(BackgroundLoop):
             for item in page.occurrences:
                 if self._stopping or self.monotonic() >= deadline:
                     counts["deferred"] += 1
+                    continue
+                if self._blocked.get((agent_id, item.routine_id)) == item.scheduled_for:
                     continue
                 key = ("rid", item.request_id)
                 try:

@@ -476,7 +476,7 @@ class TeamsRelay:
             return RelayReply(state="failed", text=TEXT["duplicate"])
         readback = found[0]
         if readback.pending.command.action.category == "routine":
-            # An allow on a routine card also writes its daily definition (the workbench route does that); not here.
+            # An allow on a routine card also writes its definition (the workbench route does that); not here.
             return RelayReply(state="failed", text=TEXT["approval_workbench"])
         for attempt in range(2):
             outcome = self._settled(readback, command.choice)

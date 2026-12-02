@@ -194,7 +194,7 @@ def install_native_hitl_routes(app, composition, *, environ=None):
 
     add("/rules", NativeHitlRuleChange, owner=True)
     add("/pending", NativeHitlPendingCreate, owner=False)
-    # An allow on a routine card first writes that card's own daily definition (native_routine_proposals).
+    # An allow on a routine card first writes that card's own definition, daily or interval (native_routine_proposals).
     add("/decisions", NativeHitlDecision, owner=True, before=proposals.before)
     add("/observations", NativeHitlClose, owner=False)
     add("/authorize", NativeHitlAuthorize, owner=False)

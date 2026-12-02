@@ -86,7 +86,7 @@ class RoutineSettings:
             after = page.next_after
         else:
             raise ConsoleError("ROUTINE_SETTINGS_RESPONSE_INVALID", 502)
-        # Only this login's own daily routines; one-time work reminders are not schedules the owner set.
+        # Only this login's own routines (daily or interval); one-time work reminders are not schedules the owner set.
         return {"schema_version": "fa-console-routines-v1", "agent_id": self.agent_id,
                 "routines": [view.model_dump(mode="json") for view in views if self._mine(view.definition)],
                 "can_manage": self.console.vault.allows("Behavior.Approve")}

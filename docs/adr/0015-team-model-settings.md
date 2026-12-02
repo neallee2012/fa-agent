@@ -1,6 +1,6 @@
 # Team 模型設定：不經 release 就能啟用或停用 Foundry 上的模型
 
-狀態：**第 1 階段（API）已實作並合併（#1331、#1332），dev 已用 API 身分列出部署（2026-11-29 回 200、7 個部署），stage 未驗；第 2 階段（工作台「模型」分頁與 bridge 轉送）已實作，離線測試通過，替身工作台走過同步、填事實啟用、停用與再啟用（2026-11-30），stage 未驗；第 3 階段 2026-12-01 在 dev 改用 `gpt-6.1-sol-p3` 過關（單筆用量紀錄沒讀到，停用後仍有單價是依原始碼；`gpt-6.2-sol` 卡在 Azure 專案端點），見[第 3 階段 dev 結果](#phase-3-dev-1130)；第 4 階段未做（非部署授權）**｜提出日期：2026-11-27 +08｜第 6 版｜Neal 2026-11-27 問「每個模型的新增、刪除都要經過 deployment，有沒有更簡便的方式」，提議在 Agent Teams 加一個像 toolbox 同步那樣的模型設定 tab；同日決定模型事實由 Team 主人填寫與批准，見「Neal 的決定」。本文不授權部署或雲端寫入；已實作的部分見 [Shared Context README](../../src/fa-shared-context-poc/README.md#team-models)。
+狀態：**第 1 階段（API）已實作並合併（#1331、#1332），dev 已用 API 身分列出部署（2026-11-29 回 200、7 個部署），stage 未驗；第 2 階段（工作台「模型」分頁與 bridge 轉送）已實作，離線測試通過，替身工作台走過同步、填事實啟用、停用與再啟用（2026-11-30），stage 未驗；第 3 階段 2026-12-01 在 dev 改用 `gpt-6.1-sol-p3` 過關（單筆用量紀錄沒讀到，停用後仍有單價是依原始碼；`gpt-6.2-sol` 卡在 Azure 專案端點），見[第 3 階段 dev 結果](#phase-3-dev-1130)；第 4 階段：分頁隨 stage 第 62 版上線（2026-12-01，[紀錄](../progress.md#stage-v62-1201)），stage 未實測**｜提出日期：2026-11-27 +08｜第 6 版｜Neal 2026-11-27 問「每個模型的新增、刪除都要經過 deployment，有沒有更簡便的方式」，提議在 Agent Teams 加一個像 toolbox 同步那樣的模型設定 tab；同日決定模型事實由 Team 主人填寫與批准，見「Neal 的決定」。本文不授權部署或雲端寫入；已實作的部分見 [Shared Context README](../../src/fa-shared-context-poc/README.md#team-models)。
 
 標示：[原始碼] 是讀過的本 repo 程式（基準見文末）；[SDK] 是讀過的固定版本 SDK 原始碼；[文件] 是官方文件明寫；[實測] 是實際呼叫或操作的結果：2026-11-27 用操作者的 az 使用者身分對 Foundry 帳戶 `cog-fasample-memory-demo` 的呼叫，以及第 3 階段在 dev 的工作台操作、API、Retail Prices API 與 Azure 指標讀回；[推論] 是依前述推得、尚未實測；[決定] 是本文自己做、可以再改的取捨。
 
@@ -201,6 +201,7 @@ Neal 同意另建部署，並把停損從 USD1600 調到 USD1650（當時訂閱�
   - 帳戶端點 `/openai/v1/responses`：`gpt-6.2-sol-1` 與另建的 `gpt-6.2-sol-2`（同型號版本，Global Standard，容量 100，2026-11-30 建）帶不帶 `reasoning` 都正常回答。
   - 專案端點 `/api/projects/faexample/openai/v1/responses`（Hosted 走這條）：兩個部署帶 `reasoning` 都回 400 `unsupported_parameter`；不帶則回 `completed`，但沒有文字、用量全是 0。`gpt-6.2-sol-1` 的回應標頭是 `x-ms-served-model: gpt-6.2-sol-2026-11-17`，串流沒有任何文字事件。2026-11-30 20:38 與 2026-12-01 08:48（台灣時間）重測，結果相同。
   - `gpt-6.1-sol`、`gpt-6-luna` 在專案端點帶 `reasoning` 都正常。
+  - 2026-12-01 20:00（+08）重測 `gpt-6.2-sol-1`：專案端點帶 `reasoning.effort: low` 仍回 400 `unsupported_parameter`（request id `e9f943eb595fbec9b5afb09c7ab89f1e`），帳戶端點同一請求回 200 [實測]。
 - **和官方文件不符**：[Azure OpenAI reasoning models](https://learn.microsoft.com/azure/foundry/openai/how-to/reasoning)（2026-11-20 更新）的「API and feature support」表，gpt-6.2-sol 2026-11-17 的 Reasoning effort 與 Responses API 都打勾，參數形狀 `"reasoning": {"effort": ...}` 和 FA 送的一樣 [文件]。[generate-responses](https://learn.microsoft.com/azure/foundry/foundry-models/how-to/generate-responses) 只說明專案端點怎麼連，沒寫它支援的參數比較少 [文件]。
 - **主因**：專案端點這一側缺 gpt-6.2-sol 的推理設定 [推論，Microsoft 未證實]。公開的 [Microsoft Q&A 6082523](https://learn.microsoft.com/answers/questions/6082523/gpt-6-2-sol-foundry-project-responses-endpoint-ref)（2026-11-25，讀取時沒有 Microsoft 回覆）回報專案端點拒收 reasoning 參數、帳戶端點正常，並提到 gpt-6-luna 10 月同樣的問題是服務更新修好的；它沒有提到空回覆。
 - **為什麼不繞路**：不帶 `reasoning` 也只拿到空回覆，所以不勾推理的部署一樣跑不了回合 [推論]。改走帳戶端點要動 IAM，還要改三處只認專案端點的檢查（`behavior_model_direct_probe.py:29`、`native_sdk.py:1419`、`behavior_server_config.py:420`），只為等服務更新不值得 [決定]。

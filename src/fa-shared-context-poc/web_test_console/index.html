@@ -529,7 +529,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;margin:8px 0;backgr
 <div id="hitl-history-items"></div></details></details>
 </div>
 <div id="settings-routines" role="tabpanel" hidden>
-<p class="reason">排程只能在對話裡建立：助理提出每日時間和要做的事，你在批准卡上按「允許這次」才會生效。這裡列出這位助理的每日排程；停用會保存一個停用的新版本，下一次到點就不會執行。刪除會先停用再從清單移除，之後不會再執行、不能復原到清單；原內容與批准紀錄仍保存在系統裡。這裡不能修改；要改內容，請停用或刪除後在對話裡重新請助理提出。</p>
+<p class="reason">排程只能在對話裡建立：助理提出每天的時間或固定間隔和要做的事，你在批准卡上按「允許這次」才會生效。這裡列出這位助理的排程；停用會保存一個停用的新版本，下一次到點就不會執行。刪除會先停用再從清單移除，之後不會再執行、不能復原到清單；原內容與批准紀錄仍保存在系統裡。這裡不能修改；要改內容，請停用或刪除後在對話裡重新請助理提出。</p>
 <div class="settings-tools"><button id="routines-read">重新讀取排程</button></div>
 <p id="routines-note" class="reason" role="status"></p>
 <div id="routines-list"></div>
@@ -3631,7 +3631,7 @@ function renderSkillReviews(ready){
     list.append(row);
   }
 }
-// 排程 tab: this Agent's daily routines. They are created only by the owner's allow on an approval card in a chat;
+// 排程 tab: this Agent's routines (daily or interval). They are created only by the owner's allow on an approval card in a chat;
 // here the owner can disable one, which saves a disabled version against the exact version shown, or delete one, which
 // disables it first and then removes it from the list and the clock. A disable or delete whose reply was lost is
 // clicked again: the bridge finds it already off and resends the same version or delete request.
@@ -3714,7 +3714,7 @@ function renderRoutineSettings(ready){
     const row=document.createElement("div"),title=document.createElement("strong");
     const body=document.createElement("p"),meta=document.createElement("small");
     row.className="settings-review";row.setAttribute("data-routine",routine.routine_id);
-    title.textContent=`每天 ${draft.local_time}（${draft.time_zone}）· ${routine.enabled?"啟用中":"已停用"}`;
+    title.textContent=`${routineWhen(draft)}（${draft.time_zone}）· ${routine.enabled?"啟用中":"已停用"}`;
     body.textContent=draft.content;body.style.whiteSpace="pre-wrap";body.style.overflowWrap="anywhere";
     // Disabling publishes a new version, so a disabled one's approved_at is when it was disabled.
     meta.textContent=`來源對話 ${routine.conversation_id.slice(0,8)} · ${routine.enabled?"批准於":"停用於"} ${hitlTime(routine.approved_at)}`;
@@ -5394,7 +5394,8 @@ function hitlWhyLines(entry){
     rules=hitlRulesView&&hitlRulesView.rules.revision>=value.rules.revision?hitlRulesView.rules:value.rules;
   const revision=review.rules_revision,same=revision===rules.revision,matched=review.matched_rule_ids||[];
   const behavior=rule=>rule.behavior==="ask_first"?"先問我":"自動允許";
-  const lines=[action.category==="routine"?ROUTINE_CARD_REASON:hitlReason(review,{revision,rules:same?rules.rules:[]}),
+  const lines=[action.category==="routine"?routineReason(routineDraft(action.arguments)):
+    hitlReason(review,{revision,rules:same?rules.rules:[]}),
     `當時審查用的是第 ${revision} 版規則`+(same?"，就是目前這一版。":`；目前是第 ${rules.revision} 版。`)];
   // D2 (Neal 2026-11-05): the model's own words, labelled as such, replace the plain rule list; applies comes from
   // matched_rule_ids, never from the text, and an uncertain (or invalid) review decided nothing per rule, so it never
@@ -5473,15 +5474,44 @@ function hitlRuleDrafts(action){
   const drafts={exact:fits(exact)?exact:"",kind:tooLong?"":kind.text||"",why:tooLong?"較寬的草稿超過 512 字。":kind.why||""};
   return {...drafts,first:navigate&&drafts.kind||drafts.exact};
 }
-// A routine card (propose_routine) shows the exact daily draft an allow saves; only the owner's click schedules it.
+// A routine card (propose_routine) shows the exact draft an allow saves, daily or every N minutes from its first time
+// (Neal 2026-12-01); only the owner's click schedules it.
 const ROUTINE_CARD_REASON="排程一律要你在這張卡上按「允許這次」；助理說的話或你在對話裡的回覆都不算批准。"+
   "批准後每天到點在這個對話自動執行（會接著這段對話的內容），執行中這段對話要等它跑完才能送新訊息；"+
   "每次執行時的操作仍照一般批准規則；要停用請到「助理清單右側的 ⚙ → 排程」。";
-function routineDraft(value){
-  return typeof value?.local_time==="string"&&typeof value.time_zone==="string"&&typeof value.content==="string"?
-    {local_time:value.local_time,time_zone:value.time_zone,content:value.content}:null;
+const ROUTINE_INTERVALS=[15,20,30,60,120,180,240,360,480,720];
+function routineReason(draft){
+  return ROUTINE_CARD_REASON+(draft?.every_minutes?`一天最多執行 ${1440/draft.every_minutes} 次，每次都會用模型額度；`+
+    "前一次還沒結束或晚了半個間隔，這一次就跳過、不補跑。":"");
 }
-function routineText(draft){return `每天 ${draft.local_time}（${draft.time_zone}）在這個對話執行：「${draft.content}」`}
+// An interval the API would refuse is no draft at all: the card then shows the plain tool, never a daily schedule.
+function routineDraft(value){
+  const every=value?.every_minutes??null;
+  return typeof value?.local_time==="string"&&typeof value.time_zone==="string"&&typeof value.content==="string"&&
+    (every===null||ROUTINE_INTERVALS.includes(every))?
+    {local_time:value.local_time,time_zone:value.time_zone,content:value.content,...(every?{every_minutes:every}:{})}:null;
+}
+// Interval slots wrap the whole day, so the title says so instead of reading as "from 09:10 until midnight".
+function routineWhen(draft){
+  return draft.every_minutes?`全天每 ${draft.every_minutes} 分鐘，從 ${draft.local_time} 起算`:`每天 ${draft.local_time}`;
+}
+// Display only: the next three local times after now in the routine's zone; a DST jump is not modelled.
+function routineNext(draft){
+  let now;
+  try{
+    const parts=Object.fromEntries(new Intl.DateTimeFormat("en-US",{timeZone:draft.time_zone,hour:"2-digit",minute:"2-digit",
+      hourCycle:"h23"}).formatToParts(new Date(Date.now())).map(part=>[part.type,part.value]));
+    now=Number(parts.hour)*60+Number(parts.minute);
+  }catch{return []}
+  const [hour,minute]=draft.local_time.split(":").map(Number),step=draft.every_minutes;
+  const slots=Array.from({length:1440/step},(_,k)=>(hour*60+minute+k*step)%1440).sort((a,b)=>a-b);
+  const pad=value=>String(value).padStart(2,"0");
+  return [...slots.filter(slot=>slot>now),...slots].slice(0,3).map(slot=>`${pad(Math.floor(slot/60))}:${pad(slot%60)}`);
+}
+function routineText(draft){
+  const next=draft.every_minutes?routineNext(draft):[];
+  return `${routineWhen(draft)}（${draft.time_zone}${next.length?`；接下來 ${next.join("、")}`:""}）在這個對話執行：「${draft.content}」`;
+}
 function hitlReason(review,rules){
   // A Foundry toolbox tool's own require_approval=always asks for every call; no Team rule is involved.
   if(review.source==="toolbox")
@@ -5597,7 +5627,7 @@ function renderHitlCard(reference,label,thread,item=null,entry=null){
   }
   const why=document.createElement("p"),review=view.pending.command.review;
   why.className="reason";why.setAttribute("data-hitl-reason",pid);
-  why.textContent=action.category==="routine"?ROUTINE_CARD_REASON:hitlReason(review,value.rules);
+  why.textContent=action.category==="routine"?routineReason(routine):hitlReason(review,value.rules);
   row.append(why);
   const details=document.createElement("details"),caption=document.createElement("summary");
   details.setAttribute("data-hitl-details",pid);caption.textContent="詳細";details.append(caption);
@@ -5752,7 +5782,8 @@ function hitlDisplay(readback){
   return action?{tool:action.tool,category:action.category,target:cut(action.target),
     command:action.category==="shell"&&typeof action.arguments?.command==="string"?cut(action.arguments.command):null,
     toolbox:command.review?.source==="toolbox",
-    ...(routine?{routine:{local_time:cut(routine.local_time),time_zone:cut(routine.time_zone),content:cut(routine.content)}}:{})}:null;
+    ...(routine?{routine:{local_time:cut(routine.local_time),time_zone:cut(routine.time_zone),content:cut(routine.content),
+      ...(routine.every_minutes?{every_minutes:routine.every_minutes}:{})}}:{})}:null;
 }
 function hitlActionText(display){
   if(typeof display?.tool!=="string")return "助理要使用一個工具";

@@ -2559,6 +2559,32 @@ Neal 10:33 在 stage 請 A「每天晚上6點自動幫我整理 Stratechery 和�
   - 反向 10 項（sync 清單少旗標、工作台清單少旗標、`meta` 不跑 sync 規則、`meta` 不檢查 API、時鐘沒開 `ROUTINES` 也放行、Hosted 組合不檢查、`guard` 不看副本數、Hosted 開 API 沒開不擋、工作台開 API 沒開不擋、`minReplicas: null` 會當掉）各自 RED，還原後 GREEN。
   - 既有 stage CI、版本發布、Agent sync、「＋」相關測試 148 passed；`meta` 在沒有 pydantic 的一般 python 跑得起來，現在的 `stage.json` 照常通過。
 
+<a id="native-routine-interval"></a>
+**2026-12-01 固定間隔排程（Neal 12-01：接原對話、最短 15 分鐘、沒說時用 60、不加旗標；設計稿 [routine-interval-design.md](../../docs/routine-interval-design.md)）：**
+讓助理能做「每小時看一次錯誤率」這類定期巡檢。不加新的排程種類，只在每日排程加一個可選欄位。
+
+- **資料形狀**：`NativeDailySchedule` 與 `propose_routine` 的參數 `NativeRoutineProposal` 多一個 `every_minutes`，只收 15、20、30、60、120、180、240、360、480、720（都整除一天），
+  沒寫時不輸出。意思是「每天從 `local_time` 起每隔 N 分鐘一次」，每個本地日都是同一組時刻，例如 `09:10`＋`15` ＝每小時的 :10、:25、:40、:55。
+  沒有 `every_minutes` 的每日排程 dump 與 `definition.sha256` 一個位元組都不變（`test_native_routine_wire.py` 用基準 commit 算的值比對）。
+  reminder 帶 `every_minutes` 會被拒。v2 wire 凍結（`v2_drift()`）照舊是 `[]`，只重產 `native_profile_snapshot.json`。
+- **時刻計算**：`behavior_routine_wire._slots` 列出一天的格子，`latest_occurrence`、`_occurrence` 與 `next_daily_run` 都用它；只有 `local_time` 時就是原本的一格，每日排程的行為不變。
+  `_occurrence` 對間隔排程一樣核「在格子上（否則 `ROUTINE_OCCURRENCE_INVALID`）、不在未來（`_FUTURE`）、是最近一格（`_STALE`）」。
+  夏令時間照每日的規則：不存在的格子直接略過，重複的格子記 `ROUTINE_LOCAL_TIME_AMBIGUOUS` 不跑，其他格照常。
+  所以有夏令時間的時區一次會少跑不只一格：`America/New_York` 每 15 分鐘的排程，秋天那天 01:00、01:15、01:30、01:45 是重複的時刻，兩輪都不跑（共 8 次）；春天 02:00～02:45 不存在，直接略過。
+- **只跑準時的那一格**（只對有 `every_minutes` 的排程，在 `due()` 判斷，排在原本的「批准前不跑、不重複登記」之後）：
+  1. 這個排程還有一次停在 `accepted`／`started`（`head.pending` 非空，包括等批准卡、等真人回合結束）就不登記新格子，只重送那一次；
+  2. 現在比格子晚超過半個間隔（例如 15 分鐘排程晚 7.5 分鐘）就不登記，等下一格。API 停機幾小時後也只跑下一個新格子。
+  被跳過的格子不寫紀錄，時鐘記一行 `FA_NATIVE_ROUTINE_CLOCK_SKIPPED agent=… routine=… scheduled_for=… reason=pending|late`，同一格同一原因只記一次。
+  因 `pending` 跳過的格子，前一次結束後也不補跑，即使還沒晚半個間隔：時鐘記住這一格（`NativeRoutineClock._blocked`），之後 `due()` 再列出它也不送。
+  shortcut：只記在時鐘的記憶體，API 剛好在這段時間重啟就會忘記，那一格可能在半個間隔內補跑一次；重啟常發生在執行中時，再改存到排程的 head。
+  每日排程照舊：重啟後仍補跑最近一次，也不因為前一次沒結束而略過。
+  shortcut：兩條規則只在 `due()`，不寫進 `_reserve` 的 CAS；只有 API 自己的時鐘會呼叫 `trigger`，兩個重疊的時鐘也只會登記同一格（同一 RID）。日後若開放別的 producer，再把「pending 非空」搬進 `_reserve`。
+- **卡住的那一次會讓巡檢停下**：一次停在 `accepted`／`started` 不結束，之後每一格都被跳過，只有時鐘的 log；主人在批准對話的既有提醒看得到「排程（MM-DD HH:MM）執行中或等你處理」。不另加上限或自動放棄。
+- **接原對話（甲'）**：和每日排程一樣在批准它的對話執行，`_new_intent`、`trigger` 不改。代價同上一段的 12-01，而且來得更快：每小時一次，一兩天內 context 就可能到壓縮門檻【推論】；排程執行中主人在同一段對話送的新訊息會被拒。
+- **工具說明**：`propose_routine` 說明多一句「巡檢要設 every_minutes（15～720），local_time 是每天的第一次；使用者沒說多久一次就用 60」；回報的 `next_run_at` 是下一格。
+- **相容與退版**：工作台要和 API 一起換版（舊工作台會把間隔卡顯示成「每天 HH:MM」）。舊 API 讀到帶 `every_minutes` 的 definition 會解碼失敗，那位助理所有排程都不會跑，所以退版前先停用並刪除間隔排程【推論，未實測】。
+- 驗證：離線測試（`test_native_routine_wire.py`、`test_native_routine_api.py`、`test_native_routine_clock.py`、`test_native_routine_proposals.py`）與 standin 真人路徑；沒有在 dev 或雲端跑過。
+
 <a id="native-routine-same-conversation"></a>
 **2026-12-01 改回接在批准排程的對話（Neal 12-01「甲，全部套用」；取代下方 10-23 的「每次開新對話」）：**
 Neal 要排程結果直接出現在原本的對話、追問時助理知道排程做了什麼；只改工作台顯示（#1348 的「排程」分組）做不到後者。
@@ -3720,7 +3746,7 @@ automation_write 有共用 action 類別，但本片不憑批准增生未實作 
 沿該回合現有 `DirectResponses/DirectCompletions` sender、身分、model 與用量紀錄；不另建 deployment 或第二個 judge。
 輸入是完整 typed action、當前 Team 規則及可核的真人原要求；已由 SDK 原 `user.message` 證實的追加文字
 只供**新動作**的要求脈絡，已開始的動作固定原脈絡。「同意」不是 `NativeHitlDecision`，不解鎖等待。
-Agent 來源不能冒充真人，payload 的 `verified_human_request` 不代填。**同 Team Agent 轉交的回合**（`receipt.source` 非 None，與排程互斥；Neal 2026-11-19 決定，依 ADR-0006 同 Team 互信）照樣呼叫審查模型，payload 另帶 `request_origin=team_agent`，system prompt 追加「只依規則」：只有某條 `allow_automatically` 規則涵蓋這個確切動作、且沒有比對到 Ask first 或其他阻擋才 allow，其餘 ask，takeover 照舊 deny。程式守門：這種回合模型回 allow 但 matched 裡沒有 `allow_automatically` 規則，改成 ask（reason `reviewed`，卡片顯示通用文案；不新增 wire 值）。原因：stage 上 A 請 B 查天氣，B 每次 `playwright-browser_click` 都出卡，Neal 存了三次「以後允許這類」仍每次都問，因為沒有真人原話就直接 ask、根本不看規則。排程回合沒有追加輸入時仍明確 ask（`human_request_unavailable`，排程不是永久批准）。
+Agent 來源不能冒充真人，payload 的 `verified_human_request` 不代填。**同 Team Agent 轉交的回合**（`receipt.source` 非 None，與排程互斥；Neal 2026-11-19 決定，依 ADR-0006 同 Team 互信）照樣呼叫審查模型，payload 另帶 `request_origin=team_agent`，system prompt 追加「只依規則」：只有某條 `allow_automatically` 規則涵蓋這個確切動作、且沒有比對到 Ask first 或其他阻擋才 allow，其餘 ask，takeover 照舊 deny。程式守門：這種回合模型回 allow 但 matched 裡沒有 `allow_automatically` 規則，改成 ask（reason `reviewed`，卡片顯示通用文案；不新增 wire 值）。原因：stage 上 A 請 B 查天氣，B 每次 `playwright-browser_click` 都出卡，Neal 存了三次「以後允許這類」仍每次都問，因為沒有真人原話就直接 ask、根本不看規則。**排程回合沒有 owner 追加輸入時**（Neal 2026-12-01 決定）比照辦理：payload 帶 `request_origin=routine`、`verified_human_request` 仍是 null，同一段「只依規則」提示與同一個程式守門。排程本身不是操作批准，只有 owner 存過的 `allow_automatically` 規則能放行；排程原文不給審查模型（第一版，Neal 同日決定）。`propose_routine` 一律 ask，有追加輸入的排程回合照真人追加文字審查，都不變。原因：stage 上 fa-stage-b 的 x-daily-digest 每天 08:30 跑，批准卡存的逐字命令規則（`003ecfae`）隔天同一命令仍出卡，因為排程回合直接 ask、不看規則。`human_request_unavailable` 只剩防呆（沒有真人原話也不是這兩種來源）。
 回覆嚴格核 schema／matched IDs／revision，Ask 規則勝 automatic allow；不可用、無效或不確定都是 ask 並記原因。
 有比對到 Ask first 規則時，審查回 allow 或 deny 都改成 ask，交給真人決定；只有 takeover 維持 deny（7b3f SP16-04：審查對比對到 R1 的改檔直接 deny、沒出卡；總協調 10/03 依「不要比 grokbot 嚴格」修正，grokbot 的 Ask first 規則一律停下來問人）。
 takeover 判斷固定 deny；登入、密碼、2FA、CAPTCHA、付款確認轉真人 VM viewer，一次批准也不繞過。

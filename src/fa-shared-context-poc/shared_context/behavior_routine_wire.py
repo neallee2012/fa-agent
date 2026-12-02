@@ -63,22 +63,26 @@ def _zone(name):
         raise Problem(503, "ROUTINE_TIME_ZONE_UNAVAILABLE", "the configured time zone is unavailable") from None
 
 
+def _slots(definition):
+    """A day's local run times: ``local_time`` alone, or every ``every_minutes`` around the clock from it."""
+    hour, minute = map(int, definition.local_time.split(":"))
+    step = getattr(definition, "every_minutes", None) or 1440
+    return sorted(time(*divmod((hour * 60 + minute + step * k) % 1440, 60)) for k in range(1440 // step))
+
+
 def latest_occurrence(definition, now):
     zone = _zone(definition.time_zone)
     local_now = now.astimezone(zone)
-    hour, minute = map(int, definition.local_time.split(":"))
-    latest = datetime.combine(local_now.date(), time(hour, minute))
-    candidates = _instants(latest, zone)
-    if (candidates and now < candidates[0]) or (
-        not candidates and local_now.replace(tzinfo=None) < latest
-    ):
-        latest -= timedelta(days=1)
-    return _unique_instant(latest, zone)
+    slots = _slots(definition)
+    for latest in (datetime.combine(local_now.date(), slot) for slot in reversed(slots)):
+        candidates = _instants(latest, zone)
+        if (candidates and now >= candidates[0]) or (not candidates and local_now.replace(tzinfo=None) >= latest):
+            return _unique_instant(latest, zone)
+    return _unique_instant(datetime.combine(local_now.date() - timedelta(days=1), slots[-1]), zone)
 
 
 def _occurrence(definition, supplied, now):
     zone = _zone(definition.time_zone)
-    hour, minute = map(int, definition.local_time.split(":"))
     expected = latest_occurrence(definition, now)
     local = supplied if supplied.tzinfo is None else supplied.astimezone(zone).replace(tzinfo=None)
     actual = _unique_instant(local, zone)
@@ -86,7 +90,7 @@ def _occurrence(definition, supplied, now):
         raise Problem(422, "ROUTINE_OCCURRENCE_INVALID", "the submitted time does not match its local occurrence")
     if actual > now:
         raise Problem(409, "ROUTINE_OCCURRENCE_FUTURE", "the occurrence is not due")
-    if local.time() != time(hour, minute):
+    if local.time() not in _slots(definition):
         raise Problem(422, "ROUTINE_OCCURRENCE_INVALID", "the submitted time is not on the approved schedule")
     if actual != expected:
         raise Problem(409, "ROUTINE_OCCURRENCE_STALE", "only the most recent due occurrence can be triggered")

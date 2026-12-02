@@ -779,3 +779,77 @@ def test_closed_observations_do_not_fill_the_first_agent_reminder_page(routine_a
     assert observed.status_code == 200, observed.text
     assert [item["request_id"] for item in observed.json()["routine_turns"]] == [active]
     assert observed.json()["next_after"] is None
+
+
+def interval_case(case, every_minutes, *, first=None, request_id="definition-1"):
+    """An interval routine (Neal 2026-12-01) whose first slot is ``first``, a minute from now unless given."""
+    first = first or case.c.h.time.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    definition = daily_definition(request_id, enabled=True, schedule={
+        "kind": "daily", "time_zone": "UTC", "local_time": first.strftime("%H:%M"), "every_minutes": every_minutes})
+    saved = case.client.post(case.routine_prefix + "/definitions", json=definition, headers=case.headers)
+    assert saved.status_code == 200, saved.text
+    return first
+
+
+def due_slots(case):
+    """(scheduled_for, registered) of every listed occurrence, as datetimes."""
+    return sorted((datetime.fromisoformat(item["scheduled_for"]), item["registered"])
+                  for item in case.due().json()["occurrences"])
+
+
+@pytest.mark.parametrize("routine_api", ["clock"], indirect=True)
+def test_an_interval_slot_waits_while_its_previous_run_is_unfinished_and_never_backfills(routine_api):
+    case = routine_api
+    first = interval_case(case, 15)
+    case.c.h.time = first + timedelta(seconds=2)
+    assert due_slots(case) == [(first, False)]
+    body = {"routine_id": "daily-summary", "scheduled_for": first.isoformat()}
+    rid = case.trigger(body).json()["request_id"]
+    # Rule 1: the next slot arrives while the first run is still open; only the open run is re-sent.
+    case.c.h.time = first + timedelta(minutes=15, seconds=2)
+    assert due_slots(case) == [(first, True)]
+    case.remote.completed(rid)
+    assert case.trigger(body).json()["status"] == "completed"  # the clock's next send settles it
+    second = first + timedelta(minutes=15)
+    assert due_slots(case) == [(second, False)]
+    # Rule 2: more than half an interval late, the slot is skipped, not run late.
+    case.c.h.time = first + timedelta(minutes=30 + 7, seconds=31)
+    assert due_slots(case) == []
+    case.c.h.time = first + timedelta(minutes=45, seconds=2)
+    assert due_slots(case) == [(first + timedelta(minutes=45), False)]
+
+
+@pytest.mark.parametrize("routine_api", ["clock"], indirect=True)
+def test_an_interval_routine_starts_at_the_first_slot_after_approval_and_after_a_restart_runs_only_a_fresh_slot(
+        routine_api):
+    case = routine_api
+    passed = case.c.h.time.replace(second=0, microsecond=0) - timedelta(minutes=5)
+    interval_case(case, 60, first=passed)
+    case.c.h.time += timedelta(seconds=2)
+    assert due_slots(case) == [], "a slot before the approval is never run"
+    case.c.h.time = passed + timedelta(hours=1, seconds=2)
+    slot = passed + timedelta(hours=1)
+    assert due_slots(case) == [(slot, False)]
+    # Down for hours: the latest slot is 40 minutes old (over half of 60), so nothing runs until the next one.
+    case.c.h.time = passed + timedelta(hours=5, minutes=40)
+    assert due_slots(case) == []
+    case.c.h.time = passed + timedelta(hours=6, seconds=2)
+    assert due_slots(case) == [(passed + timedelta(hours=6), False)]
+    accepted = case.trigger({"routine_id": "daily-summary", "scheduled_for": (passed + timedelta(hours=6)).isoformat()})
+    assert accepted.status_code == 202, accepted.text
+    stale = case.trigger({"routine_id": "daily-summary", "scheduled_for": (passed + timedelta(hours=5)).isoformat()})
+    assert stale.status_code == 409 and stale.json()["error"]["code"] == "ROUTINE_OCCURRENCE_STALE"
+
+
+@pytest.mark.parametrize("routine_api", ["clock"], indirect=True)
+def test_a_daily_routine_keeps_its_catch_up_and_lists_a_new_day_beside_an_open_run(routine_api):
+    case = routine_api
+    first = case.c.h.time.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    definition = daily_definition(enabled=True, schedule={
+        "kind": "daily", "time_zone": "UTC", "local_time": first.strftime("%H:%M")})
+    assert case.client.post(case.routine_prefix + "/definitions", json=definition, headers=case.headers).status_code == 200
+    case.c.h.time = first + timedelta(hours=5)
+    assert due_slots(case) == [(first, False)], "a daily run is still caught up late"
+    case.trigger({"routine_id": "daily-summary", "scheduled_for": first.isoformat()})
+    case.c.h.time = first + timedelta(days=1, hours=5)
+    assert due_slots(case) == [(first, True), (first + timedelta(days=1), False)]

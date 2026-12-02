@@ -3,7 +3,7 @@
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from time import monotonic
 from typing import Annotated, Literal
 
@@ -301,7 +301,8 @@ class NativeRoutineService:
         return self._view(self._version(control, agent_id, command.request_id))
 
     def delete(self, principal, agent_id, routine_id, command):
-        """Only a disabled daily routine, at the version the owner saw; a resend of the request ID replays its receipt."""
+        """Only a disabled routine (daily or interval), at the version the owner saw; a resend of the request ID replays
+        its receipt."""
         command = NativeRoutineDelete.model_validate_json(command.model_dump_json())
         _, control = self._context(principal, agent_id, write=True)
         head_key = routine_key(control, "head", routine_id)
@@ -329,7 +330,7 @@ class NativeRoutineService:
                 raise Problem(409, "NATIVE_ROUTINE_INVALID", "the original routine head names no saved version")
             definition = self._scope(control, agent_id, saved.definition)
             if definition.kind != "routine" or definition.enabled:
-                raise Problem(409, "NATIVE_ROUTINE_CHANGED", "only a disabled daily routine can be deleted")
+                raise Problem(409, "NATIVE_ROUTINE_CHANGED", "only a disabled routine can be deleted")
             index = _scoped(control, agent_id, rows[index_key], NativeRoutineIndex)
             if index is None or routine_id not in index.routine_ids:
                 raise Problem(409, "NATIVE_ROUTINE_INVALID", "the original routine head and index differ")
@@ -445,7 +446,9 @@ class NativeRoutineService:
             issues.append(NativeRoutineIssue(routine_id=definition.routine_id, code=code))
             return None
 
-    def due(self, clock, agent_id, after=None):
+    def due(self, clock, agent_id, after=None, skipped=None):
+        """``skipped``: a list this fills with (routine ID, slot, reason) for interval slots not run, for the clock's
+        log."""
         self._clock(clock)
         control = self.owner.for_agent(agent_id).runtime.work_policy
         self._current(control)
@@ -454,7 +457,7 @@ class NativeRoutineService:
         def read():
             self._current(control)
             index = _scoped(control, agent_id, control.store.read_record(routine_key(control, "index", "definitions")), NativeRoutineIndex)
-            values, issues = {}, []
+            values, issues, skips = {}, [], []
             now = control.runtime._now()
             for identifier in (() if index is None else index.routine_ids):
                 definition = self._current_definition(control, agent_id, identifier)
@@ -473,10 +476,18 @@ class NativeRoutineService:
                 if scheduled is None or scheduled < definition.approved_at or (
                         head.last_scheduled_for is not None and scheduled <= head.last_scheduled_for):
                     continue
+                # An interval routine only runs on time and one at a time; a skipped slot is never run later (Neal
+                # 2026-12-01). A daily one still catches up its latest run, beside an open one.
+                every = getattr(definition.schedule, "every_minutes", None)
+                if every is not None and (head.pending or now - scheduled > timedelta(minutes=every / 2)):
+                    skips.append((identifier, scheduled, "pending" if head.pending else "late"))
+                    continue
                 rid = native_routine_request_id(binding.tenant_id, binding.team_id, agent_id, identifier, scheduled)
                 values.setdefault(rid, NativeRoutineDue(
                     routine_id=identifier, scheduled_for=scheduled, request_id=rid, registered=False))
             selected = sorted(key for key in values if after is None or key > after)
+            if skipped is not None:
+                skipped[:] = skips
             return NativeRoutineDuePage(
                 occurrences=tuple(values[key] for key in selected[:20]),
                 next_after=selected[19] if len(selected) > 20 else None,

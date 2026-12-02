@@ -324,6 +324,15 @@ request_origin is team_agent. Decide from the rules alone: allow only when an au
 action and no Ask-first rule or other blocker matches. Do not allow because the action looks read-only or because
 it was requested; otherwise return ask. Takeover steps still require takeover_required=true and deny."""
 
+# Neal 2026-12-01: a scheduled run with no owner append is reviewed like a handoff; the routine is never the approval.
+_REVIEW_ROUTINE = """
+This turn is an automatic run of a routine the Team owner scheduled, not a human request, so verified_human_request is
+null and request_origin is routine. The schedule is not approval for any operation. Decide from the rules alone: allow
+only when an automatic-allow rule covers this exact action and no Ask-first rule or other blocker matches. Do not allow
+because the action looks read-only or because it was requested; otherwise return ask. Takeover steps still require
+takeover_required=true and deny."""
+_REVIEW_ORIGINS = {"team_agent": _REVIEW_TEAM_AGENT, "routine": _REVIEW_ROUTINE}
+
 # The cap counts reasoning tokens too, and a review cut off by it returns no verdict (so it asks). The verdict is a few
 # dozen tokens; Microsoft's reasoning guide suggests reserving 25,000 for an unmeasured workload, and this smaller
 # bound still leaves reasoning models room while keeping one runaway review's cost bounded.
@@ -346,10 +355,10 @@ class NativeAutoReview:
         self.sender = sender
 
     async def __call__(self, action, rules, human_request, origin=None):
-        if human_request is None and origin != "team_agent":
+        if human_request is None and origin not in _REVIEW_ORIGINS:
             return NativeHitlReview(rules_revision=rules.revision, source="unavailable", outcome="ask",
                                    reason="human_request_unavailable")
-        system = _REVIEW_SYSTEM + (_REVIEW_TEAM_AGENT if origin == "team_agent" else "")
+        system = _REVIEW_SYSTEM + _REVIEW_ORIGINS.get(origin, "")
         payload = json.dumps({"action": action.model_dump(mode="json"), "rules_revision": rules.revision,
                               "rules": [rule.model_dump(mode="json") for rule in rules.rules],
                               "verified_human_request": human_request,
@@ -594,7 +603,7 @@ class NativeHitlRuntime:
         if prior.reviews and prior.reviews[-1].rules_revision == rules.revision:
             return rules, prior.reviews[-1]
         setting = self.toolbox_approvals.get(call.action.tool) if call.action.category == "mcp" else None
-        team_agent = False
+        origin = None
         if call.action.category == "routine":
             # A schedule is always the owner's own click on its card; no Auto Review or Team rule can allow it.
             reviewed = NativeHitlReview(rules_revision=rules.revision, source="default", outcome="ask")
@@ -602,15 +611,16 @@ class NativeHitlRuntime:
             reviewed = NativeHitlReview(rules_revision=rules.revision, source="toolbox",
                                         outcome="ask" if setting == "always" else "allow", reason="toolbox_" + setting)
         else:
-            team_agent = self.context.receipt.source is not None
-            reviewed = await (self.reviewer(call.action, rules, call.human_request, origin="team_agent")
-                              if team_agent else self.reviewer(call.action, rules, call.human_request))
+            origin = ("team_agent" if self.context.receipt.source is not None else
+                      "routine" if self.context.receipt.routine is not None and call.human_request is None else None)
+            reviewed = await (self.reviewer(call.action, rules, call.human_request, origin=origin)
+                              if origin else self.reviewer(call.action, rules, call.human_request))
         if not isinstance(reviewed, NativeHitlReview) or reviewed.rules_revision != rules.revision:
             raise Problem(503, "NATIVE_HITL_REVIEW_DENIED", "the review did not identify its original rule revision")
         known = {rule.rule_id: rule for rule in rules.rules}
         if not set(reviewed.matched_rule_ids) <= set(known):
             raise Problem(409, "NATIVE_HITL_RULES_CHANGED", "the reviewed rules are not current")
-        if team_agent and reviewed.outcome == "allow" and not any(
+        if origin and reviewed.outcome == "allow" and not any(
                 known[key].behavior == "allow_automatically" for key in reviewed.matched_rule_ids):
             # No human words on this turn: an allow must rest on an automatic-allow rule, not the model's say-so.
             reviewed = reviewed.model_copy(update={"outcome": "ask", "reason": "reviewed"})

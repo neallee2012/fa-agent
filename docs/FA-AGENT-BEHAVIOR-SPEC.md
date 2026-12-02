@@ -1011,6 +1011,17 @@ metadata-only GET、原active／HITL／question及Files未知阻擋不變，沒�
 - 10-08 修正：真人與排程回合給同一份工具清單（固定 runtime 1.0.83 對前面用過、後來移除的工具會告訴模型「不可用」，加回時不會說已恢復）；
   非真人回合呼叫 `propose_routine` 在出卡前就拒絕。見 [README](../src/fa-shared-context-poc/README.md#native-routine-same-tools)。
 
+## 2026-12-01 固定間隔排程（CODE/offline，未部署）
+
+Neal 12-01 決定：排程可以「每天從某個時間起每 N 分鐘一次」，用於定期巡檢；間隔排程和每日排程一樣在批准它的對話執行（甲'），最短 15 分鐘，使用者沒說多久一次時用 60，不另加旗標。設計見 [routine-interval-design.md](routine-interval-design.md)。
+
+- 不加新的排程種類：每日排程與 `propose_routine` 的參數多一個可選的 `every_minutes`（15、20、30、60、120、180、240、360、480、720），沒寫就是原本的每日排程，資料與 digest 不變。reminder 不收間隔。
+- 時刻、RID 公式、意圖 CAS、批准卡流程、授權（排程回合不是真人回合、`propose_routine` 在排程回合仍拒絕）與 `unknown` 契約都不變；夏令時間不存在或重複的那一格跳過，其他格照常。
+- 只補最近一次的規則對間隔排程多兩條：前一次還沒結束（`accepted`／`started`）就跳過這一格；晚了超過半個間隔也跳過。被跳過的格子不補跑、不寫紀錄，只在時鐘記一行。每日排程不變。
+- 批准卡寫明間隔、接下來三次與「一天最多執行 N 次，每次都會用模型額度」；工作台必須和 API 同版，舊工作台會把間隔卡顯示成每天一次。
+- 代價：每次執行都接在同一段對話，context 比每日排程更快變大；排程執行中主人在那段對話送的新訊息會被拒。一次卡住不結束時，之後每一格都被跳過，巡檢停下，直到那次結束。
+- 細節見 [README](../src/fa-shared-context-poc/README.md#native-routine-interval)、[工作台 README](../src/fa-shared-context-poc/web_test_console/README.md#routine-interval-workbench)。
+
 ## 2026-12-01 排程回合改回接在批准它的對話（CODE/offline，未部署）
 
 Neal 12-01 決定（甲，全部套用）：排程每次執行的結果直接出現在主人批准排程的那段對話，助理接著那段對話的內容執行，主人在同一段追問時助理知道排程做了什麼。本節取代下方 10-23 一節的「每次開新對話」；10-07 兩節的時鐘、提案與批准規則不變。
@@ -1638,7 +1649,7 @@ SDK child 先通過既有 typed task 驗證，再於原 pre-tool hook await 同�
 用原模型 transport／身分／同一回合用量。只信 typed action、owner-approved 規則與可核真人要求，
 不把模型／工具／外部內容當人類決定。schema／matched IDs／revision 不明、審查失敗或無可核真人要求均 ask，
 但同 Team Agent 轉交的回合（`receipt.source`）沒有真人原話時只依規則審查：要有 automatic allow 規則涵蓋才放行，
-否則 ask（Neal 2026-11-19，ADR-0006 互信；排程回合沒有追加輸入時仍 ask）；
+否則 ask（Neal 2026-11-19，ADR-0006 互信）；排程回合沒有 owner 追加輸入時同樣只依規則（Neal 2026-12-01；排程不是操作批准，原文不給審查）；
 保公開原因；Ask 優先於 automatic allow，reviewer deny／takeover 與既有能力上限不能被 once 蓋過
 （例外：比對到 Ask first 的非 takeover deny 已改為 ask，同內容／同原 call 已有的有效真人 once 可接續）。
 比對到 Ask first 規則時，reviewer 的 allow 或非 takeover 的 deny 都改為 ask，由真人決定（2026-10-03 釐清，比照 grokbot）。

@@ -518,6 +518,17 @@ API、bridge、權限與請求內容都沒變。設定頁還是同一頁（`#set
   - 證據（standin：真 bridge＋真簽章 API＋假 Hosted、固定回覆；dev 未實測）：連線後批准對話依序顯示原訊息與 10 次排程執行、各有回覆，沒有「排程」分組；
     之後用鍵盤送的追問記在同一個 `conversation_id`、排在排程後面並完成。
 
+<a id="routine-interval-workbench"></a>
+- **固定間隔排程（12-01）**：卡片參數多了可選的 `every_minutes`（見 [Shared Context README](../README.md#native-routine-interval)）。工作台一定要和 API 同版，否則間隔卡會被看成每天一次。
+  - **卡片摘要**：「要排程：全天每 60 分鐘，從 09:00 起算（Asia/Taipei；接下來 10:00、11:00、12:00）在這個對話執行：「…」」。
+    「接下來」三次由頁面用 `local_time`、`every_minutes` 與時區算（純顯示，不算夏令時間的跳格；瀏覽器不認得時區時省略這段）。
+  - **卡片理由**：在原本的理由後面多一句「一天最多執行 N 次，每次都會用模型額度；前一次還沒結束或晚了半個間隔，這一次就跳過、不補跑。」「執行中這段對話要等它跑完」那句照留。
+  - **不會顯示成每天**：`every_minutes` 不是允許的值（例如 10、`"60"`、60.5、true）時，`routineDraft` 不當成排程，卡片只顯示一般的「要使用：propose_routine…；完整參數見詳細」。
+  - **決定紀錄**：bridge 的 `display.routine` 只有在 `every_minutes` 是整數時才多存這個欄位；頁面的 `hitlDisplay` 一樣，重新整理後紀錄仍寫間隔。
+  - **排程分頁**：標題「全天每 60 分鐘，從 09:00 起算（Asia/Taipei）· 啟用中」；停用與刪除的確認框用同一段摘要文字。分頁說明改成「助理提出每天的時間或固定間隔和要做的事」。
+  - 證據（standin `--routines`：真 bridge＋真簽章 API＋假 Hosted；API 時鐘固定在 fixture 的 2026-09，間隔排程不會真的執行；dev 未實測）：
+    種好的間隔卡顯示上面的摘要與理由，真點「允許這次」後紀錄寫間隔，⚙ → 排程看到間隔標題，停用、刪除的確認框都寫間隔，刪除後只剩兩個每日替身排程。
+
 <a id="routine-fresh-conversation-workbench"></a>
 - **每次執行一個對話（10-23～12-01）**：排程不再接在批准它的對話，而是每次開新對話（見 [Shared Context README](../README.md#native-routine-fresh-conversation)）。
   - **匯入**：沿用匯入「其他助理開的對話」的同一條路（`received` 清單的 `routine_runs`、thread＝第一個 RID）。

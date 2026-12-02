@@ -35,7 +35,7 @@ PREFIX = "/work-policy/v1/native-turns"
 _NOT_ACCEPTED = frozenset({"AGENT_VERSION_FOLLOWING", "NATIVE_ADMISSION_PENDING"})
 _FETCH = object()
 RECEIVED_SECONDS = 15
-# Pages of the received listing read per refresh, newest first (a daily routine run adds a key a day, past the first
+# Pages of the received listing read per refresh, newest first (a routine run adds a key per run, past the first
 # page's 50 keys). It stops at the first page holding an imported RID, and after a first page holding no received
 # conversation (an Agent without them reads one page). shortcut: unimported runs behind either of those, or past this
 # many pages, stay out of the list; they still open by RID (reminder link, push hint, progress ?thread_id=).

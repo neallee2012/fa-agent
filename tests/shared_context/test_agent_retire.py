@@ -205,7 +205,7 @@ def test_the_routine_clock_skips_a_retired_agent_and_says_so_once(team_agent, ca
     _register_scope(case)
     _retire(case)
     visited = []
-    service = SimpleNamespace(owner=case.a, due=lambda principal, agent_id, after: visited.append(agent_id)
+    service = SimpleNamespace(owner=case.a, due=lambda principal, agent_id, after, skipped=None: visited.append(agent_id)
                               or SimpleNamespace(issues=(), occurrences=(), next_after=None))
     clock = NativeRoutineClock(service)
     with caplog.at_level(logging.WARNING):

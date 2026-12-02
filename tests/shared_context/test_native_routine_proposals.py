@@ -238,6 +238,8 @@ def test_without_every_flag_an_allow_is_refused_but_a_deny_still_closes_the_card
     {"arguments": {"local_time": "09:00", "time_zone": "Mars/Base", "content": CONTENT}},
     {"arguments": {"local_time": "09:00", "time_zone": "UTC", "content": "   "}},
     {"arguments": {"local_time": "09:00", "time_zone": "UTC", "content": CONTENT, "enabled": False}},
+    {"arguments": {"local_time": "09:00", "time_zone": "UTC", "content": CONTENT, "every_minutes": 10}},
+    {"arguments": {"local_time": "09:00", "time_zone": "UTC", "content": CONTENT, "every_minutes": "60"}},
     {"tool": "run_command"}, {"target": "conversation:another-cid"}, {"source": "unavailable"},
 ])
 def test_only_a_valid_draft_that_asks_the_owner_becomes_a_schedule_card(proposals, change):
@@ -303,6 +305,35 @@ def test_hosted_asks_the_owner_for_every_schedule_and_runs_the_tool_only_after_t
     assert (result.schedule.local_time, result.schedule.time_zone, result.content) == ("09:00", "Asia/Taipei", CONTENT)
     assert result.next_run_at == datetime(2026, 10, 8, 1, 0, tzinfo=timezone.utc) == next_daily_run(result.schedule, now)
     assert result.authorization is False
+
+
+def test_the_tool_offers_an_interval_and_reports_its_next_slot():
+    """Interval routines (Neal 2026-12-01): an optional every_minutes, 60 when the user does not say how often."""
+    now = datetime(2026, 10, 7, 2, 20, tzinfo=timezone.utc)
+    tool = propose_routine_tool(clock=lambda: now)
+    assert "every_minutes" in tool.description and "use 60" in tool.description
+    assert "every_minutes" not in tool.parameters["required"]
+    assert tool.parameters["properties"]["every_minutes"]["anyOf"][0]["enum"] == [
+        15, 20, 30, 60, 120, 180, 240, 360, 480, 720]
+    draft = {"local_time": "09:10", "time_zone": "Asia/Taipei", "content": CONTENT}
+    hourly = NativeRoutineProposalResult.model_validate_json(asyncio.run(tool.handler(
+        {"arguments": {**draft, "every_minutes": 60}})).text)
+    assert hourly.schedule.every_minutes == 60
+    assert hourly.next_run_at == datetime(2026, 10, 7, 3, 10, tzinfo=timezone.utc)
+    daily = NativeRoutineProposalResult.model_validate_json(asyncio.run(tool.handler({"arguments": draft})).text)
+    assert "every_minutes" not in daily.model_dump(mode="json")["schedule"]
+    assert daily.next_run_at == datetime(2026, 10, 8, 1, 10, tzinfo=timezone.utc)
+
+
+def test_owner_allow_on_an_interval_card_writes_its_every_minutes(proposals):
+    case = proposals
+    case.draft = {**case.draft, "every_minutes": 15}
+    pending = proposed(case)
+    assert card(case, pending)["pending"]["command"]["action"]["arguments"]["every_minutes"] == 15
+    assert decide(case, pending).status_code == 200
+    saved = definitions(case)[0]["definition"]
+    assert saved["schedule"] == {"kind": "daily", "time_zone": "UTC", "local_time": case.draft["local_time"],
+                                 "every_minutes": 15}
 
 
 @pytest.mark.parametrize("zone,expected", [
@@ -395,7 +426,7 @@ def routine_console(request, monkeypatch, signing_key):
     return c
 
 
-def console_card(c, call_id="console-routine", local_time="07:30"):
+def console_card(c, call_id="console-routine", local_time="07:30", **interval):
     from shared_context.behavior_auth import BehaviorPrincipal
     from shared_context.behavior_team_registry import resolve_agent_scope
     draft = first(c)
@@ -410,7 +441,7 @@ def console_card(c, call_id="console-routine", local_time="07:30"):
         call=NativeHitlCall(agent_id=original.agent_id, conversation_id=original.conversation_id,
                            request_id=original.request_id, sdk_session_id="offline-sdk", tool_call_id=call_id),
         category="routine", tool="propose_routine", target="conversation:" + original.conversation_id,
-        arguments={"local_time": local_time, "time_zone": "Asia/Taipei", "content": "整理昨天的新聞"})
+        arguments={"local_time": local_time, "time_zone": "Asia/Taipei", "content": "整理昨天的新聞", **interval})
     command = NativeHitlPendingCreate(
         request_id="pending-" + call_id, action=action, action_digest=action.sha256,
         review=NativeHitlReview(rules_revision=c.hitl.rules(c.c.human).revision, source="default", outcome="ask"))
@@ -453,6 +484,36 @@ def test_console_card_decision_then_settings_lists_and_disables_the_schedule_onc
     assert len([call for call in c.calls if call[:2] == (
         "POST", f"/native-routines/v1/agents/{routine['agent_id']}/definitions")]) == writes
     assert c.ui.client.get("/api/routines").json()["routines"][0]["definition"]["enabled"] is False
+
+
+def test_console_interval_card_keeps_its_interval_in_the_saved_display_and_the_settings_list(routine_console):
+    c = routine_console
+    draft, pid = console_card(c, local_time="09:10", every_minutes=60)
+    thread = draft["thread_id"]
+    value = c.ui.client.get(f"/api/native-hitl/{thread}/pending/{pid}").json()
+    saved = ui_post(c, f"/api/native-hitl/{thread}/decisions", {
+        "approval": value["readback"]["approval"], "choice": "allow_once",
+        "expected_rules_revision": value["rules"]["revision"], "expected_rules_etag": value["rules"]["etag"],
+        "rule": None})
+    assert saved.status_code == 200, saved.text
+    record = next(item for item in progress(c, thread).json()["composer"]["native_hitl"]["commands"]
+                  if item["request_id"] == saved.json()["request_id"])
+    assert record["display"]["routine"] == {
+        "local_time": "09:10", "time_zone": "Asia/Taipei", "content": "整理昨天的新聞", "every_minutes": 60}
+    routine = c.ui.client.get("/api/routines").json()["routines"][0]["definition"]
+    assert routine["schedule"] == {"kind": "daily", "time_zone": "Asia/Taipei", "local_time": "09:10", "every_minutes": 60}
+    assert ui_post(c, f"/api/routines/{routine['routine_id']}/deletions/{routine['request_id']}").status_code == 200
+    assert c.ui.client.get("/api/routines").json()["routines"] == []
+
+
+@pytest.mark.parametrize("every_minutes", ["60", True, 60.0])
+def test_a_routine_display_keeps_only_an_integer_interval(every_minutes):
+    from web_test_console.native_hitl import action_display
+    arguments = {"local_time": "09:10", "time_zone": "Asia/Taipei", "content": "x", "every_minutes": every_minutes}
+    pending = SimpleNamespace(command=SimpleNamespace(
+        action=SimpleNamespace(category="routine", tool="propose_routine", target="conversation:x", arguments=arguments),
+        review=SimpleNamespace(source="default")))
+    assert action_display(pending)["routine"] == {"local_time": "09:10", "time_zone": "Asia/Taipei", "content": "x"}
 
 
 def test_console_disable_refuses_a_version_the_owner_did_not_see(routine_console):

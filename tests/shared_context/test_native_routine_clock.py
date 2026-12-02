@@ -133,14 +133,17 @@ def test_due_occurrence_is_one_rid_and_one_turn_across_ticks_and_a_restart(clock
     assert len(case.remote.calls) == before and list(routine_records(case)) == [rid]
 
 
-def test_two_overlapping_clocks_admit_one_turn(clock_api, monkeypatch):
-    """Old and new revisions both pass the read before either reserves: CAS intent + N1 RID keep one turn."""
+@pytest.mark.parametrize("every_minutes", [None, 15])
+def test_two_overlapping_clocks_admit_one_turn(clock_api, monkeypatch, every_minutes):
+    """Old and new revisions both pass the read before either reserves: CAS intent + N1 RID keep one turn, daily or
+    interval (an interval slot's skip rules are read before the reserve, so both clocks still list the same slot)."""
     from shared_context.native_routine_clock import NativeRoutineClock
     from shared_context.native_routines import NativeRoutineService
 
     case = clock_api
     due = due_minute(case)
-    publish(case, due.strftime("%H:%M"))
+    publish(case, due.strftime("%H:%M"), **({} if every_minutes is None else {"schedule": {
+        "kind": "daily", "time_zone": "UTC", "local_time": due.strftime("%H:%M"), "every_minutes": every_minutes}}))
     case.c.h.time = due + timedelta(seconds=2)
     other = NativeRoutineClock(NativeRoutineService(case.composition, enabled=True))
     other.agent_ids = case.clock.agent_ids
@@ -395,3 +398,51 @@ def test_stop_ends_the_loop_and_queued_runs_but_leaves_the_run_in_flight(owner):
     assert inflight.result(5) == (None, True)
     asyncio.run(worker.stop())  # nothing left to close; the same as a stop before any start
     assert worker._task is None and worker._executor is None
+
+
+def test_a_skipped_interval_slot_is_logged_once_per_slot_and_reason(clock_api, caplog):
+    case = clock_api
+    due = due_minute(case)
+    publish(case, due.strftime("%H:%M"), schedule={
+        "kind": "daily", "time_zone": "UTC", "local_time": due.strftime("%H:%M"), "every_minutes": 15})
+    case.c.h.time = due + timedelta(seconds=2)
+    assert case.clock.tick()["triggered"] == 1
+    skipped = lambda: [line for line in caplog.text.splitlines() if "FA_NATIVE_ROUTINE_CLOCK_SKIPPED" in line]
+    # The first run is still open when the next slot arrives: every tick re-sends it, the new slot is said once.
+    for minute in range(3):
+        case.c.h.time = due + timedelta(minutes=15 + minute, seconds=2)
+        assert case.clock.tick()["triggered"] == 1
+    assert len(skipped()) == 1 and "reason=pending" in skipped()[0]
+    assert list(routine_records(case)) == [expected_rid(case, due)]
+    # Finished, but the slot is now over half an interval old: skipped as late, once.
+    case.remote.completed(expected_rid(case, due))
+    for minute in range(8, 11):
+        case.c.h.time = due + timedelta(minutes=15 + minute, seconds=2)
+        case.clock.tick()
+    assert len(skipped()) == 2 and "reason=late" in skipped()[1]
+    assert list(routine_records(case)) == [expected_rid(case, due)]
+    case.c.h.time = due + timedelta(minutes=30, seconds=2)
+    assert case.clock.tick()["triggered"] == 1 and len(skipped()) == 2
+    assert expected_rid(case, due + timedelta(minutes=30)) in routine_records(case)
+
+
+def test_an_interval_slot_skipped_while_a_run_was_open_stays_skipped_after_it_ends(clock_api):
+    case = clock_api
+    due = due_minute(case)
+    publish(case, due.strftime("%H:%M"), schedule={
+        "kind": "daily", "time_zone": "UTC", "local_time": due.strftime("%H:%M"), "every_minutes": 15})
+    case.c.h.time = due + timedelta(seconds=2)
+    assert case.clock.tick()["triggered"] == 1
+    case.c.h.time = due + timedelta(minutes=15, seconds=2)
+    case.clock.tick()
+    # The open run ends well inside half an interval (the next tick's resend settles it); the slot it blocked is
+    # still not run late.
+    case.remote.completed(expected_rid(case, due))
+    case.c.h.time = due + timedelta(minutes=16, seconds=2)
+    case.clock.tick()
+    case.c.h.time = due + timedelta(minutes=17, seconds=2)
+    assert case.clock.tick()["triggered"] == 0
+    assert list(routine_records(case)) == [expected_rid(case, due)]
+    case.c.h.time = due + timedelta(minutes=30, seconds=2)
+    assert case.clock.tick()["triggered"] == 1
+    assert expected_rid(case, due + timedelta(minutes=30)) in routine_records(case)

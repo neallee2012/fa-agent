@@ -4,6 +4,17 @@
 
 **閱讀分工：** 新工作階段先讀 [CURRENT-STATE](status/CURRENT-STATE.md)。本檔保留詳細事件、結果與歷史；以下「目前／下一步」屬各段日期的觀察，不自動代表最新工作狀態或操作批准。維護方式見 [CONVENTIONS](CONVENTIONS.md#8-current-state)。
 
+<a id="stage-v62-1201"></a>
+## 2026-12-01：stage 第 62 版（Team 模型分頁、排程接回原對話、工作台加速）
+
+- **第 62 版**（#1368，`2026.12.01-62`，Neal 合併，台灣時間 12-01 19:38，merge `4ae280ef`）：工作台 Team「模型」分頁（ADR-0015 第 2 階段）；排程每次執行接回批准它的對話（#1355、#1348）；開頁、切換助理、送出前讀取加速（#1354、#1356、#1358、#1364、#1366）；Team MCP 工具名稱上限 64 字元（#1357）；Team 待辦只讀開著的卡片（#1350）；`read_tool_output` 讀錯位置改回可更正提示（#1345）；SDK 錯誤去敏 log（#1347）。
+  - **內容**（`0ff1e3ec..d7bbc650`）：上列 PR，以及文件 #1344、#1346、#1349、#1352、#1359～#1363、#1365。
+  - **部署**：deploy-staging run 46638365208 成功（19:38～19:52），guard 讀到 `serving 0ff1e3ecaa27; core changed: True; Hosted-only changed: 0`，與 release PR 本機推算相同；相容閘門 decision: pass（0 refusals）；sync 與 follow 的 job 都 Succeeded。public-sync run 46640643430 成功（19:52～19:57），`[A] fingerprint matches`、`gate 2: PASS`，公開 tag `v2026.12.01-62`，公開樹 `66e683af`（與第一道指紋相同）。
+  - **第一道另外處理**：ADR-0018 引用別的專案已刪資源群組的告警名稱，清單比對抓不到（資源已刪），新增替換規則 `name-othersample`。
+  - **#1355 的兩個風險待 stage 首跑**：stage 有兩個每日排程，agent `00000000`（台灣 08:07，stage A）與 `00000000`（08:30，B 的 x-daily-digest）。12-01（第 61 版）帳戶 `InputTokens`：08:08 那分鐘 34,584；08:31～08:42 共 1,055,346（dev 與 stage 共用帳戶，可能混到 dev）。12-02 首跑後比對：A 接回當初長到 306K 的對話，看 input tokens 與 429／TPM。另一個排程 `baf9ada6` 每天 `PROFILE_SELECTION_SOURCES_CHANGED` 被拒，11-30 起就有，不是本版造成。
+  - **#1350**：dev 12-01 19:14 建了一張卡（拒絕），約 12-02 20:15 後才能量到一輪從約 21 頁降到約 1 頁。
+  - **沒有驗證**：stage 沒有實測分頁、排程接原對話、加速與長工具名稱；各 Agent 實際換版沒讀回。
+
 <a id="sre-gap-1201"></a>
 ## 2026-12-01：Azure SRE Agent 對照的 dev 驗證（唯讀 Azure 查詢、排程無人值守）
 
@@ -24,8 +35,12 @@
 - **待 Neal 決定的文件**：
   - [ADR-0017](adr/0017-team-azure-mcp-per-team.md)：每個 Team 一台 Azure MCP。
   - [ADR-0018](adr/0018-alert-ingress-push.md)：告警入口。
-  - [間隔排程](routine-interval-design.md)。
   - [維運知識庫](ops-knowledge-base-options.md)。
+- **間隔排程**：Neal 選甲'（接原對話）、最短 15 分鐘、預設 60，不加旗標（[設計](routine-interval-design.md)）。#1367 在 v62 release 之後合併，接著部署 dev。
+- **週四 12-03 demo（FA 助理維運 AKS 與 Azure VM，用 fa-context-b）**：
+  - Neal 12-01 批准：週三早上啟動 AKS、重套故障 pod；建測試 VM `vm-fa-demo-dev`（D2s_v4、無公開 IP、製造 CPU 故障，demo 後刪除）；週三下午彩排 10～20 回合；12 月停損 USD 300（整個訂用帳戶）。
+  - 已做：Azure MCP 加 `compute`（revision `--0000002`，仍 `--read-only`，31 個工具全唯讀），dev Team MCP 改 toolbox v11。
+  - 修復只展示「唯讀診斷＋給真人的指令」；讓助理按批准卡執行修復（預先核准範本）週四前做不完。
 
 <a id="perf-coldopen-1201"></a>
 ## 2026-12-01：每天第一次打開工作台的等待（dev 量測，未改程式）
@@ -448,7 +463,7 @@ CURRENT-STATE 只剩 9 bytes 空間，依 [CONVENTIONS](CONVENTIONS.md#8-current
   - 10-26～29 A 先用 `WebIQ-browse` 讀同一頁，3～4 秒成功回傳，之後仍改用 playwright；10-30、31 直接用 playwright。原因沒有查，推斷是 WebIQ 拿到的內容不夠。
   - 影響是排程每天多等 10 分鐘。報告內容沒有讀，所以缺不缺這個來源不確定。
   - [第 36 版紀錄](#stage-v36-1026)推論 10-26 那 10 分鐘是模型呼叫卡住，現在由此取代：10:00:38 開始的就是這次批准等待。
-  - **工作台的「自動允許」規則對這裡沒有用**：排程回合沒有真人訊息時，審查不看規則，一律回 `ask`（`NativeAutoReview`，`human_request_unavailable`）。
+  - **工作台的「自動允許」規則對這裡沒有用**：排程回合沒有真人訊息時，審查不看規則，一律回 `ask`（`NativeAutoReview`，`human_request_unavailable`）。2026-12-01 Neal 決定改成只依規則審查（`request_origin=routine`），見 [Shared Context README](../src/fa-shared-context-poc/README.md) 的獨立 Auto Review 段。
   - 當時的選項：把這個來源從排程拿掉、排程改只用 WebIQ 讀這一頁（10-26～29 讀得到，內容夠不夠沒查），或改程式讓已批准的排程可以適用規則。後者會動到「排程不是永久批准」的界線，要另外設計。
   - **Neal 2026-11-01 決定先停下排程**：10:02（台灣時間）在 stage 工作台停用，讀回是 `enabled=false`。A 只有這一個排程，所以 Stratechery 也一起停了。要再用得在對話裡重新提出並批准。停用後的 18:00 有沒有真的不跑，寫這段時還沒到點。
 

@@ -12694,6 +12694,75 @@ async function openRoutineSettings(read,available=true){
 const routineRows=ui=>ui.nodes.get("routines-list").children;
 const routinePosts=ui=>ui.calls.filter(call=>call.method==="POST"&&call.url.startsWith("/api/routines/"));
 
+// Interval routines (Neal 2026-12-01): an interval card never reads as a plain 「每天 HH:MM」. `when` is 08:00 in Taipei.
+const INTERVAL_DRAFT={...ROUTINE_DRAFT,every_minutes:60};
+const INTERVAL_TEXT="全天每 60 分鐘，從 09:00 起算（Asia/Taipei；接下來 09:00、10:00、11:00）在這個對話執行：「檢查 Foundry 有沒有新文章」";
+async function routineCard(argumentsValue){
+  const data=hitlAgent("agent-one"),view=hitlRead(data),pid=view.readback.approval.pending_id,posts=[];
+  const action=view.readback.pending.command.action;
+  Object.assign(action,{category:"routine",tool:"propose_routine",target:"conversation:"+action.call.conversation_id,
+    arguments:copy(argumentsValue)});
+  const ui=await open(data,{now:Date.parse(when),hitl:async(url,options)=>{
+    if(options.method==="POST"){
+      posts.push(JSON.parse(options.body));
+      return {ok:true,json:async()=>hitlCommandReply(posts.at(-1))};
+    }
+    return {ok:true,json:async()=>copy(view)};
+  }});
+  await ui.tick();await ui.tick();
+  return {ui,pid,posts};
+}
+test("routine from chat: an interval card shows its interval, the next three runs and the daily limit",async()=>{
+  const {ui,pid,posts}=await routineCard(INTERVAL_DRAFT);
+  assert.equal(hitlNodes(ui,"data-hitl-summary",pid)[0].textContent,"要排程："+INTERVAL_TEXT);
+  const reason=hitlNodes(ui,"data-hitl-reason",pid)[0].textContent;
+  assert.match(reason,/一天最多執行 24 次，每次都會用模型額度；前一次還沒結束或晚了半個間隔，這一次就跳過、不補跑。/);
+  assert.match(reason,/執行中這段對話要等它跑完才能送新訊息/);
+  hitlNodes(ui,"data-hitl-choice","allow_once")[0].events.click();await ui.tick();await ui.tick();
+  assert.equal(posts.length,1);
+  assert.deepEqual(hitlNodes(ui,"data-hitl-record",pid)[0].children.map(node=>node.textContent),
+    ["助理要排程："+INTERVAL_TEXT,"你允許了這次"]);
+  const daily=await routineCard(ROUTINE_DRAFT);
+  assert.doesNotMatch(hitlNodes(daily.ui,"data-hitl-reason",daily.pid)[0].textContent,/一天最多執行/);
+});
+
+test("routine from chat: a card whose interval is not an allowed value never reads as a daily schedule",async()=>{
+  for(const every_minutes of [10,"60",60.5,true]){
+    const {ui,pid}=await routineCard({...ROUTINE_DRAFT,every_minutes});
+    assert.match(hitlNodes(ui,"data-hitl-summary",pid)[0].textContent,/^要使用：propose_routine/,String(every_minutes));
+  }
+});
+
+test("routine from chat: a saved interval decision reads back with its interval",async()=>{
+  const data=nativeChat("completed"),task=data.tasks[0],thread=data.composer.thread_id;
+  data.composer.native_hitl={enabled:true,can_approve:true,references:[],commands:[],error:null};
+  data.composer.attention=[];
+  data.composer.native_hitl.commands=[{request_id:"d".repeat(64),kind:"decision",state:"CONFIRMED",thread_id:thread,code:null,
+    receipt:null,observation:null,command:{kind:"decision",request_id:"d".repeat(64),pending_id:"3".repeat(64),
+      pending_digest:"b".repeat(64),choice:"allow_once",rule:null,expected_rules_revision:0,expected_rules_etag:null},
+    selection:{pending_id:"3".repeat(64),pending_digest:"b".repeat(64),call:{agent_id:"configured-agent",
+      conversation_id:task.admission.conversation_id,request_id:task.task_id,sdk_session_id:"sdk",tool_call_id:"routine"}},
+    display:{tool:"propose_routine",category:"routine",target:"conversation:x",command:null,toolbox:false,
+      routine:copy(INTERVAL_DRAFT)},
+    created_at:"2026-01-01T00:01:00+00:00"}];
+  const ui=await open(data,{now:Date.parse(when)});
+  const slot=turnNode(ui).children.find(node=>node.className==="turn-attention");
+  assert.deepEqual(slot.children.map(node=>node.children.map(line=>line.textContent)),
+    [["助理要排程："+INTERVAL_TEXT,"你允許了這次"]]);
+});
+
+test("routine settings: an interval schedule's title and confirmation show its interval",async()=>{
+  const view=routineView("r1");
+  Object.assign(view.definition.schedule,{local_time:"09:10",every_minutes:15});
+  const ui=await openRoutineSettings(routinesRead([view]));
+  assert.equal(routineRows(ui)[0].children[0].textContent,"全天每 15 分鐘，從 09:10 起算（Asia/Taipei）· 啟用中");
+  ui.holder.now=Date.parse(when);
+  routineRows(ui)[0].children[3].children[0].events.click();ui.holder.confirmation=await ui.answer(false);
+  assert.match(ui.holder.confirmation,
+    /^停用這個排程？\n全天每 15 分鐘，從 09:10 起算（Asia\/Taipei；接下來 08:10、08:25、08:40）在這個對話執行：「檢查 Foundry 有沒有新文章」/);
+  assert.equal(routinePosts(ui).length,0);
+});
+
 test("routine settings: the 排程 tab appears only where routines are on",async()=>{
   const off=await openRoutineSettings(routinesRead([]),false);
   assert.equal(off.nodes.get("settings-tab-routines").hidden,true);
@@ -12704,7 +12773,7 @@ test("routine settings: the 排程 tab appears only where routines are on",async
   assert.equal(on.nodes.get("settings-catalog").hidden,true);
   assert.deepEqual(shownTabs(on),[...AGENT_TABS,"routines"],"排程 is one Agent's own tab, never on the Team page");
   assert.equal(on.text("routines-note"),"這位助理目前沒有排程。");
-  assert.match(html,/排程只能在對話裡建立：助理提出每日時間和要做的事，你在批准卡上按「允許這次」才會生效。/);
+  assert.match(html,/排程只能在對話裡建立：助理提出每天的時間或固定間隔和要做的事，你在批准卡上按「允許這次」才會生效。/);
 });
 
 test("routine settings: the owner disables one schedule against the version shown, and a lost reply resends that same version",async()=>{

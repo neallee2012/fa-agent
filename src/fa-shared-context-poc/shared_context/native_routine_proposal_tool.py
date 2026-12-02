@@ -1,4 +1,5 @@
-"""Hosted ``propose_routine``: the assistant drafts a daily routine; only the owner's click on its card schedules it.
+"""Hosted ``propose_routine``: the assistant drafts a daily or interval routine; only the owner's click on its card
+schedules it.
 
 Registered only when native routines, routine proposals and native HITL are on. The handler runs only after the
 owner allowed this exact draft on the approval card, when the API has already saved it; it writes nothing itself.
@@ -13,12 +14,14 @@ from .native_routine_wire import (
 
 DESCRIPTION = (
     "Propose a daily scheduled routine when the user asks you to do something every day at a set time "
-    "(for example: check a site for new articles every morning at 9). Use this instead of cron, shell timers or "
-    "sleeping in the sandbox: this environment sleeps when idle and cannot keep its own timers. The owner must "
-    "approve the exact draft on an approval card; until then nothing is scheduled, and neither your words nor a "
-    "chat reply count as approval. Once approved it runs every day in this conversation, and each run's tool calls "
-    "still follow the normal approval rules. One call proposes one routine; to change one, the owner disables it "
-    "in settings and you propose a new one.")
+    "(for example: check a site for new articles every morning at 9). For a recurring check (for example: look at "
+    "the error rate every hour) also set every_minutes (15-720); local_time is then the first run of each day, and "
+    "if the user does not say how often, use 60. Use this instead of cron, shell timers or sleeping in the sandbox: "
+    "this environment sleeps when idle and cannot keep its own timers. The owner must approve the exact draft on an "
+    "approval card; until then nothing is scheduled, and neither your words nor a chat reply count as approval. Once "
+    "approved it runs every day (or every interval) in this conversation, and each run's tool calls still follow the "
+    "normal approval rules. One call proposes one routine; to change one, the owner disables it in settings and you "
+    "propose a new one.")
 
 
 def propose_routine_tool(clock=None, *, default_time_zone=None):
