@@ -224,7 +224,7 @@ def test_only_the_owner_with_approve_can_decide_a_schedule(proposals, who):
 def test_without_every_flag_an_allow_is_refused_but_a_deny_still_closes_the_card(proposals, monkeypatch, flag):
     case = proposals
     pending = proposed(case)
-    monkeypatch.delenv(flag)
+    monkeypatch.setenv(flag, "0")
     refused = decide(case, pending)
     assert refused.status_code == 409 and refused.json()["error"]["code"] == "NATIVE_ROUTINE_PROPOSALS_DISABLED"
     assert definitions(case) == [] and card(case, pending)["status"] == "pending"
@@ -357,6 +357,7 @@ def test_the_writing_guide_is_a_read_so_a_refused_call_in_a_scheduled_turn_leave
 def test_propose_routine_is_offered_only_with_its_flags_and_hitl_and_the_same_in_every_turn(
         harness, monkeypatch, tmp_path, proposals_flag, with_hitl, offered):
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     monkeypatch.setenv("FA_NATIVE_ROUTINE_PROPOSALS", proposals_flag)
     seen = []
 
@@ -592,8 +593,9 @@ def test_a_resent_card_decision_does_not_revive_a_deleted_schedule(proposals, mo
     assert case.due().json()["occurrences"] == []
 
 
-def test_console_routines_are_unavailable_without_native_routines(native_console):
-    c = native_console
+def test_console_routines_are_unavailable_without_native_routines(request, monkeypatch):
+    monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "0")
+    c = request.getfixturevalue("native_console")
     assert c.ui.client.get("/api/state").json()["routines_available"] is False
     response = c.ui.client.get("/api/routines")
     assert response.status_code == 409 and response.json()["error"]["code"] == "ROUTINE_SETTINGS_UNAVAILABLE"

@@ -22,7 +22,10 @@ async def read_received(runtime, command: NativeReceivedRead) -> NativeReceivedP
             raise Problem(503, "NATIVE_STATE_STORE_UNKNOWN", "the original receipt page did not advance")
         keys = [key.key for key in page.keys if key.key.startswith("rid:")]
         for key, item in zip(keys, await _read_all(store, keys)):
-            receipt = runtime._check_rid(item, key[4:]).value.receipt
+            original = runtime._scanned_rid(item, key[4:])
+            if original is None:
+                continue
+            receipt = original.value.receipt
             source, routine = receipt.source, receipt.routine
             agent = source is not None and source.kind == "agent_request"
             # Only an input that opened its own conversation here; replies, notices and older runs join existing ones.

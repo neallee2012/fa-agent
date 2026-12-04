@@ -45,6 +45,7 @@ class NativeTransport:
         self.target, self.calls, self.records = target, [], {}
         self.error = None
         self.reply_override = None
+        self.continuations = {}  # NativeContinuationView by the RID it continues
         self.lose_submit = False
         self.text = "\u539f\u6587\n" * 20_000
         self.single_text = "\u539f\u6587"
@@ -99,6 +100,10 @@ class NativeTransport:
             value = self.records.get(command.request_id)
             if value is None:
                 return httpx.Response(404, json={"error": {"code": "NATIVE_RID_MISSING"}})
+        elif command.operation == "continuation":
+            value = self.continuations.get(command.request_id)
+            if value is None:
+                return httpx.Response(404, json={"error": {"code": "NATIVE_CONTINUATION_MISSING"}})
         elif command.operation in {"submit", "routine_receive"}:
             # Like Hosted `_submit_locked`: `rid:<RID>` create-or-read is the only dedup.
             existing = self.records.get(command.command.request_id)

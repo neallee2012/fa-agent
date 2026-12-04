@@ -1,0 +1,16 @@
+# AKS command MCP server (ADR-0019 section 5); build context: src/fa-shared-context-poc.
+# The official Azure CLI image, plus the MCP SDK in its own venv so az's Python packages stay untouched.
+FROM mcr.microsoft.com/azure-cli:2.89.1-azurelinux3.0
+# No passwd entry for uid 10001 (the image has no useradd): az keeps its login under /tmp. Each start logs in again
+# with the UAMI; the token cache stays in this container (server.py refuses "@file" command values that could read it).
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 AZURE_CORE_COLLECT_TELEMETRY=no HOME=/tmp AZURE_CONFIG_DIR=/tmp/.azure
+WORKDIR /app
+COPY requirements-aks-command-mcp.txt ./
+RUN python3 -m venv /opt/mcp \
+    && /opt/mcp/bin/pip install --no-cache-dir -r requirements-aks-command-mcp.txt \
+    && /opt/mcp/bin/pip check
+COPY aks_command_mcp ./aks_command_mcp
+USER 10001
+RUN /opt/mcp/bin/python -c "import aks_command_mcp.server, aks_command_mcp.__main__" && az version --output none
+EXPOSE 8080
+ENTRYPOINT ["/opt/mcp/bin/python", "-m", "aks_command_mcp"]

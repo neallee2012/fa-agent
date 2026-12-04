@@ -145,8 +145,9 @@ class JwtVerifier:
         self.settings = settings
         self.keys = key_client or tenant_key_client(settings.tenant_id)
 
-    def verified_claims(self, request: Request) -> dict:
-        """Validate the access token without selecting a route-specific principal."""
+    def verified_claims(self, request: Request, *, audience: str | None = None) -> dict:
+        """Validate the access token without selecting a route-specific principal. ``audience`` replaces the API's
+        own for one route only (the ADR-0018 alert webhook's separate audience app)."""
         authorization = request.headers.get("authorization", "")
         scheme, _, token = authorization.partition(" ")
         if scheme.lower() != "bearer" or not token or len(token) > 16384:
@@ -157,7 +158,7 @@ class JwtVerifier:
                 raise jwt.InvalidTokenError("RS256 and kid are required")
             key = self.keys.get_signing_key_from_jwt(token).key
             claims = jwt.decode(
-                token, key, algorithms=["RS256"], audience=self.settings.audience,
+                token, key, algorithms=["RS256"], audience=self.settings.audience if audience is None else audience,
                 issuer=self.settings.issuers, leeway=0,
                 options={"require": ["exp", "iss", "aud", "tid", "oid"], "strict_aud": True},
             )

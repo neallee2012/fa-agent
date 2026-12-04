@@ -3237,7 +3237,8 @@ function renderTeamMcp(ready){
 const CONNECTOR_APPROVAL={never:"不用批准，直接執行",always:"每次都要我批准"};
 const CONNECTOR_UNKNOWN=["TEAM_CONNECTOR_OUTCOME_UNKNOWN","TEAM_CONNECTOR_RESPONSE_INVALID","AGENT_CONNECTORS_RESPONSE_INVALID",
   "LOCAL_OFFLINE","BACKEND_OFFLINE","BACKEND_UNAVAILABLE","RESULT_UNKNOWN"];
-const CONNECTOR_REVOKE={teams:"停用不會撤銷授權。要撤銷 Microsoft 365 的授權，請管理員到 Entra 系統管理中心撤銷這個應用程式的權限（會影響整個組織）。"};
+const CONNECTOR_REVOKE={teams:"停用不會撤銷授權。要撤銷 Microsoft 365 的授權，請管理員到 Entra 系統管理中心撤銷這個應用程式的權限（會影響整個組織）。",
+  arm:"停用不會撤銷授權。要撤銷 Azure 的授權，請管理員到 Entra 系統管理中心撤銷這個應用程式的權限，或拿掉同意帳號的 Azure 角色。"};
 const CONNECTOR_STATUS={"not-added":"尚未加入。",enabled:"已加入 · 連線狀態：要實際使用才知道",
   disabled:"已加入，但已停用：所有助理從下一回合起都不能用 · 連線狀態：要實際使用才知道",
   foreign:"這個 connector 目前的 toolbox 預設版本不是這裡寫的；這裡不修改，請通知部署線。"};
@@ -3408,7 +3409,7 @@ function buildTeamConnectorCards(manage){
     about.append(summary,added,revoke);
     if(/^https:\/\/[^\s/?#]+\/?$/.test(card.revoke_url)){
       const link=document.createElement("a");link.href=card.revoke_url;link.target="_blank";link.rel="noopener noreferrer";
-      link.textContent=card.connector_id==="teams"?"開啟 Entra 系統管理中心":"開啟撤銷授權的頁面";about.append(link);
+      link.textContent=card.connector_id in CONNECTOR_REVOKE?"開啟 Entra 系統管理中心":"開啟撤銷授權的頁面";about.append(link);
     }
     row.append(title,disclosure,status,about);
     const retrying=teamConnectorRetry?.command.connector_id===card.connector_id;
@@ -5476,13 +5477,13 @@ function hitlRuleDrafts(action){
 }
 // A routine card (propose_routine) shows the exact draft an allow saves, daily or every N minutes from its first time
 // (Neal 2026-12-01); only the owner's click schedules it.
-const ROUTINE_CARD_REASON="排程一律要你在這張卡上按「允許這次」；助理說的話或你在對話裡的回覆都不算批准。"+
-  "批准後每天到點在這個對話自動執行（會接著這段對話的內容），執行中這段對話要等它跑完才能送新訊息；"+
-  "每次執行時的操作仍照一般批准規則；要停用請到「助理清單右側的 ⚙ → 排程」。";
 const ROUTINE_INTERVALS=[15,20,30,60,120,180,240,360,480,720];
 function routineReason(draft){
-  return ROUTINE_CARD_REASON+(draft?.every_minutes?`一天最多執行 ${1440/draft.every_minutes} 次，每次都會用模型額度；`+
-    "前一次還沒結束或晚了半個間隔，這一次就跳過、不補跑。":"");
+  const every=draft?.every_minutes;
+  return "排程一律要你在這張卡上按「允許這次」；助理說的話或你在對話裡的回覆都不算批准。"+
+    `批准後${every?`每 ${every} 分鐘`:"每天"}到點在這個對話自動執行（會接著這段對話的內容），執行中這段對話要等它跑完才能送新訊息；`+
+    "每次執行時的操作仍照一般批准規則；要停用請到「助理清單右側的 ⚙ → 排程」。"+
+    (every?`一天最多執行 ${1440/every} 次，每次都會用模型額度；前一次還沒結束或晚了半個間隔，這一次就跳過、不補跑。`:"");
 }
 // An interval the API would refuse is no draft at all: the card then shows the plain tool, never a daily schedule.
 function routineDraft(value){
@@ -5552,6 +5553,32 @@ function sendNativeHitlDecision(reference,choice,target=null,entry=null){
   },target).then(()=>readAfterFailedControl("decision:"+reference.pending_id));
 }
 const TOOLBOX_TARGET_KEYS=["parentUrl","entityUrl","actionUrl","functionUrl"];
+function toolboxArmResourceId(request){
+  if(!request||typeof request!=="object"||Array.isArray(request))return "";
+  const scope=request.scope;
+  if(!scope||typeof scope!=="object"||typeof scope.subscriptionId!=="string"||!scope.subscriptionId)return "";
+  const parts=["/subscriptions",scope.subscriptionId];
+  if(typeof scope.resourceGroupName==="string"&&scope.resourceGroupName)parts.push("resourceGroups",scope.resourceGroupName);
+  const namespace=request.providerNamespace,segments=request.resourceSegments,hasSegments=Array.isArray(segments);
+  if(hasSegments||typeof namespace==="string"&&namespace){
+    if(!(typeof namespace==="string"&&namespace&&hasSegments&&segments.length))return "";
+    parts.push("providers",namespace);
+    for(const segment of segments){
+      if(!segment||typeof segment!=="object"||typeof segment.resourceType!=="string"||!segment.resourceType||
+        typeof segment.resourceName!=="string"||!segment.resourceName)return "";
+      parts.push(segment.resourceType,segment.resourceName);
+    }
+  }else if(parts.length<4)return "";
+  return parts.join("/");
+}
+function toolboxArmHint(request){
+  const id=toolboxArmResourceId(request);
+  if(!id)return "";
+  const scope=request.scope,segments=Array.isArray(request.resourceSegments)?request.resourceSegments:[];
+  const last=segments.length?segments[segments.length-1]:null,name=last&&typeof last.resourceName==="string"?last.resourceName:"";
+  const group=typeof scope?.resourceGroupName==="string"?scope.resourceGroupName:"";
+  return name&&group?`（${name}，${group}）`:`（${id}）`;
+}
 // jsonBody arrives as JSON text or a value; it is shown whole, indented when it parses, otherwise as sent.
 function toolboxBodyText(value){
   if(typeof value!=="string")return JSON.stringify(value,null,2);
@@ -5602,8 +5629,9 @@ function renderHitlCard(reference,label,thread,item=null,entry=null){
   summary.setAttribute("data-hitl-summary",pid);summary.style.whiteSpace="pre-wrap";summary.style.overflowWrap="anywhere";
   const command=action.category==="shell"&&typeof action.arguments?.command==="string"?action.arguments.command:null;
   const location=typeof action.arguments?.cwd==="string"?action.arguments.cwd:action.target;
+  const armHint=toolbox?toolboxArmHint(action.arguments?.request):"";
   summary.textContent=routine?`要排程：${routineText(routine)}`:
-    toolbox?`要使用 Toolbox 工具：${action.tool}`:command!==null?`要執行：${command}（shell，位置 ${location}）`:
+    toolbox?`要使用 Toolbox 工具：${action.tool}${armHint}`:command!==null?`要執行：${command}（shell，位置 ${location}）`:
     `要使用：${action.tool}（${action.category}，目標 ${action.target}）；完整參數見詳細。`;
   row.append(summary);
   if(toolbox){
@@ -5614,6 +5642,12 @@ function renderHitlCard(reference,label,thread,item=null,entry=null){
       const path=document.createElement("p");path.setAttribute("data-hitl-target",pid);
       path.style.whiteSpace="pre-wrap";path.style.overflowWrap="anywhere";
       path.textContent=`目標（路徑／ID，未換成名稱）：${action.arguments[key]}`;row.append(path);
+    }
+    const armId=toolboxArmResourceId(action.arguments?.request);
+    if(armId){
+      const path=document.createElement("p");path.setAttribute("data-hitl-target",pid);
+      path.style.whiteSpace="pre-wrap";path.style.overflowWrap="anywhere";
+      path.textContent=`目標（路徑／ID，未換成名稱）：${armId}`;row.append(path);
     }
     if(action.arguments?.jsonBody!==undefined){
       const body=document.createElement("pre");body.setAttribute("data-hitl-body",pid);
@@ -5782,6 +5816,7 @@ function hitlDisplay(readback){
   return action?{tool:action.tool,category:action.category,target:cut(action.target),
     command:action.category==="shell"&&typeof action.arguments?.command==="string"?cut(action.arguments.command):null,
     toolbox:command.review?.source==="toolbox",
+    arm:command.review?.source==="toolbox"?cut(toolboxArmHint(action.arguments?.request)):"",
     ...(routine?{routine:{local_time:cut(routine.local_time),time_zone:cut(routine.time_zone),content:cut(routine.content),
       ...(routine.every_minutes?{every_minutes:routine.every_minutes}:{})}}:{})}:null;
 }
@@ -5789,7 +5824,7 @@ function hitlActionText(display){
   if(typeof display?.tool!=="string")return "助理要使用一個工具";
   const routine=display.category==="routine"?routineDraft(display.routine):null;
   if(routine)return `助理要排程：${routineText(routine)}`;
-  if(display.toolbox)return `助理要使用 Toolbox 工具：${display.tool}`;
+  if(display.toolbox)return `助理要使用 Toolbox 工具：${display.tool}${display.arm||""}`;
   if(typeof display.command==="string")return `助理要執行：${display.command}`;
   return `助理要使用：${display.tool}（${display.target}）`;
 }

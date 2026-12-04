@@ -76,9 +76,10 @@ WIRE_MODULES = ("behavior_wire", "behavior_native_turn_wire", "behavior_native_a
                 "behavior_native_capability_wire", "behavior_sdk_state")
 # ``native_*`` modules only the API runs (Context Table / API routes): all but native_cut need azure-data-tables or
 # fastapi, which requirements-hosted.txt does not install; native_cut is the API's turn-end trigger.
-API_ONLY_MODULES = frozenset({"native_binding", "native_cut", "native_deploy_gate", "native_session_patrol",
+API_ONLY_MODULES = frozenset({"native_binding", "native_cut", "native_deploy_gate", "native_session_patrol", "native_teams_reach",
                               "native_relay_quota", "native_groups", "native_hitl", "native_hitl_allowed", "native_hitl_audit_wire",
-                              "native_hitl_material",
+                              "native_hitl_material", "native_alerts", "native_card_notice", "native_result_notice",
+                              "native_result_event",
                               "native_routines", "native_teams_relay", "native_version_veto"})
 PINNED_PACKAGES = re.compile(r"^(github-copilot-sdk|azure-ai-agentserver-[a-z]+)==\S+$")
 # What this image's runtime declares (``FA_NATIVE_TURNS``) and labels ``_Meta`` with, v3 from ADR-0009 3d-i; ``_Meta``'s
@@ -572,12 +573,35 @@ SKILL_BOUND_RAISED = frozenset(
                      '{}: new union variant {{"$ref": "#/$defs/NativeAssembly"}} H0 cannot read')]
     + ["native_assembly.NativeAssembly.skills: maxItems 4 -> 32"])
 
+# The connector wire bound 2 -> 4 (team_connector_wire.MAX_CONNECTOR_GRANTS, ADR-0019 adds arm): a capture holds 4 only
+# when a Team enables both teams and arm, and arm can only be added where FA_CONNECTOR_ARM_CLIENT_ID is set (dev), after
+# that deploy's Hosted versions are live.
+CONNECTOR_BOUND_RAISED = frozenset(change.format(where) for where in CAPTURES for change in (
+    "{}.connectors<ConnectorCapture>.grants: maxItems 2 -> 4",
+    '{}.connectors: new union variant {{"$ref": "#/$defs/ConnectorCapture"}} H0 cannot read'))
+
+
+# A model a release 31 image can meet only as the value of a field that is new since the baseline and left out by
+# default. Such an image refuses that field itself (its owner has ``additionalProperties: false``), so it never reads the
+# model and the model's shape needs no baseline. Each entry: model -> (its one owner in the baseline, the new field);
+# ``test_a_model_only_in_a_new_omitted_field_is_reached_nowhere_else`` holds every condition.
+V2_MODELS_ONLY_IN_NEW_OMITTED_FIELDS = {
+    # ADR-0018 alert turns: the API sets ``alert`` only on an alert turn's origin, which exists only with
+    # FA_ALERT_INGRESS=1; Hosted must run this image first (src README#alert-ingress). An older release 31+ image refuses
+    # the whole routine submission or continuation (extra field), so the turn is not admitted: the alert stays in_flight
+    # and is retried under its RID, never lost, never sent twice, never run as a plain routine.
+    "native_routine_wire.NativeAlertOccurrence": ("native_routine_wire.NativeRoutineOrigin", "alert"),
+}
+MODELS_ONLY_IN_NEW_OMITTED_FIELDS = frozenset(f"{name}: model not in the baseline"
+                                              for name in V2_MODELS_ONLY_IN_NEW_OMITTED_FIELDS)
+
 
 def v2_drift():
     """Every way the code imported now is not additive over the v2 baseline (2026-10-17 rule): H0's comparator, but no
     enum / Literal value, request variant or model may be added either; a new optional field left out by default may."""
     return [problem for problem in _unlisted(_drift(_v2_baseline()))
-            if problem not in CAPABILITY_BOUND_RAISED | SKILL_BOUND_RAISED]
+            if problem not in CAPABILITY_BOUND_RAISED | SKILL_BOUND_RAISED | CONNECTOR_BOUND_RAISED
+            | MODELS_ONLY_IN_NEW_OMITTED_FIELDS]
 
 
 def _drift(baseline):
@@ -770,7 +794,28 @@ def test_a_listed_value_inside_an_optional_model_is_not_a_new_union_variant(monk
 
 def test_every_bound_entry_still_names_a_drift_it_allows():
     # a stale or mistyped entry allows nothing and would stay unnoticed
-    assert CAPABILITY_BOUND_RAISED | SKILL_BOUND_RAISED <= set(_unlisted(_drift(_v2_baseline())))
+    assert CAPABILITY_BOUND_RAISED | SKILL_BOUND_RAISED | CONNECTOR_BOUND_RAISED <= set(_unlisted(_drift(_v2_baseline())))
+
+def _direct_models(annotation):
+    """The models a field's value is directly (not through another model's fields)."""
+    if inspect.isclass(annotation) and issubclass(annotation, BaseModel):
+        return {annotation}
+    return set().union(*map(_direct_models, typing.get_args(annotation)))
+
+
+def test_a_model_only_in_a_new_omitted_field_is_reached_nowhere_else():
+    baseline, current = _v2_baseline(), _collected()
+    drift = set(_drift(baseline))
+    for name, (owner, field) in V2_MODELS_ONLY_IN_NEW_OMITTED_FIELDS.items():
+        assert f"{name}: model not in the baseline" in drift, name  # a stale entry would allow nothing
+        assert owner in baseline["models"] and field not in baseline["models"][owner]["fields"], name
+        assert _fields(current[owner])[field] == "omitted", name
+        old_owner = baseline["defs"].get(owner.rpartition(".")[2]) or baseline["models"][owner]["schema"]
+        assert old_owner.get("additionalProperties") is False, f"{owner}: a release 31 image must refuse {field}"
+        users = {f"{key}.{fname}" for key, model in current.items() for fname, info in model.model_fields.items()
+                 if current[name] in _direct_models(info.annotation)}
+        assert users == {f"{owner}.{field}"}, users
+
 
 def test_a_new_v2_request_variant_or_model_fails(monkeypatch):
     # an operation a release 31 image does not know is refused (union_tag_invalid): reserve it before release 31

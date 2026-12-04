@@ -81,6 +81,20 @@ def configured_native_turns():
     return value is not None
 
 
+def continuation_owns_outcome(receipt, read):
+    """Whether a bounded continuation now owns ``receipt``'s outcome, so its ``unknown`` is not final yet. ``read``
+    answers one ``NativeContinuationRead``; nothing is read for a receipt Hosted offers no continuation for."""
+    if not receipt.continuation_available:
+        return False
+    try:
+        view = read(NativeContinuationRead(request_id=receipt.request_id))
+    except Problem as error:
+        if error.body["error"]["code"] == "NATIVE_CONTINUATION_MISSING":
+            return False
+        raise
+    return view.owns_outcome
+
+
 class _BeforeAdmission(Problem):
     """This command was sent to no session (a submit reached no native admission); the same RID and body may be sent
     again."""

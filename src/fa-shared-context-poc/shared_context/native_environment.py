@@ -438,7 +438,10 @@ async def _scan_receipt(runtime, store, key, source_sid, task_id, *, responses, 
     progress.request_id_prefix, progress.conversation_id_prefix = key[4:12], None
     item = await _receipt_read(store.get_item(key), require_complete, progress)
     progress.receipts += 1
-    original = runtime._check_rid(item, key[4:])
+    # The omission check must prove every receipt complete, so it never passes over one it cannot read.
+    original = (runtime._check_rid if require_complete else runtime._scanned_rid)(item, key[4:])
+    if original is None:
+        return None, responses
     if _settled_open(original, settled):
         # It stays open: keep it in the open-RID set, so a later follow reading only the set still sees it.
         from .native_open_rids import add as add_open
@@ -520,7 +523,9 @@ async def _scan_open(runtime, open_set, source_sid, task_id, *, responses, idle_
                 # checked before this scan, and a later mark changes the ETag the caller's next Agent CAS compares.
                 logging.getLogger(__name__).info("FA_NATIVE_OPEN_RID_UNWRITTEN request_id_prefix=%s", rid[:8])
                 continue
-            original = runtime._check_rid(item, rid)
+            original = runtime._scanned_rid(item, rid)
+            if original is None:
+                continue
             if _settled_open(original, settled):
                 continue
             receipt, responses = await _decided_receipt(runtime, original, source_sid, task_id, idle_only=idle_only,

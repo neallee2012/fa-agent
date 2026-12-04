@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from shared_context.connector_registry import ARM
 from web_test_console.adapter import ConsoleError, PullAdapter
 from web_test_console.team_connectors import TeamConnectors, install_team_connector_routes, is_connector_write
 from test_m3_auth import jwk_client, signing_key  # fixtures used by connectors
@@ -45,6 +46,10 @@ def teams_card(version, status, settings):
             "revoke_url": "https://entra.microsoft.com", "version": version, "status": status, "settings": settings}
 
 
+ARM_CARD = {"connector_id": "arm", "display_name": ARM.display_name, "disclosure": ARM.disclosure,
+            "revoke_url": ARM.revoke_url, "version": None, "status": "not-added", "settings": None}
+
+
 def command(request_id, version, *, enabled=True, read="never", write="always", secret=None):
     body = {"schema_version": "fa-team-connector-change-v1", "request_id": request_id, "connector_id": "teams",
             "expected_version": version, "enabled": enabled, "read_approval": read, "write_approval": write}
@@ -59,7 +64,7 @@ def test_owner_adds_teams_with_the_secret_once_and_a_lost_reply_resend_reuses_th
     caplog.set_level(logging.DEBUG)
     owner, sent = console_for(connectors)
     assert owner.connectors() == {"schema_version": "fa-console-team-connectors-v1", "can_manage": True,
-                                  "connectors": [teams_card(None, "not-added", None)]}
+                                  "connectors": [teams_card(None, "not-added", None), ARM_CARD]}
     add = command("a" * 32, None, secret=SECRET)
     connectors.foundry.fail["create_after"] = None
     with pytest.raises(ConsoleError) as unknown:
@@ -120,7 +125,7 @@ def test_a_private_network_refusal_reaches_the_page_with_its_own_code(connectors
 def test_a_read_only_login_sees_the_card_but_cannot_change_and_a_non_owner_sees_nothing(connectors):
     reader, sent = console_for(connectors, "read_only")
     assert reader.connectors() == {"schema_version": "fa-console-team-connectors-v1", "can_manage": False,
-                                   "connectors": [teams_card(None, "not-added", None)]}
+                                   "connectors": [teams_card(None, "not-added", None), ARM_CARD]}
     with pytest.raises(ConsoleError) as denied:
         reader.change(command("8" * 32, None, secret=SECRET))
     assert (denied.value.code, denied.value.status) == ("TEAM_CONNECTOR_OWNER_ONLY", 403)
@@ -182,6 +187,9 @@ def view(revision, disabled):
             "applies_to": "new-conversations-only"}
 
 
+ARM_ON = {"connector_id": "arm", "display_name": ARM.display_name, "on": True}
+
+
 def switch(request_id, expected, disabled):
     return {"schema_version": "fa-agent-connectors-command-v1", "request_id": request_id,
             "expected_revision": expected, "disabled_connector_ids": disabled}
@@ -193,13 +201,13 @@ def test_an_agent_switch_resends_only_its_original_body_after_a_lost_reply():
     assert agent.agent_connectors() == {"schema_version": "fa-console-agent-connectors-v1", "revision": 0,
                                         "applies_to": "new-conversations-only", "can_manage": True,
                                         "connectors": [{"connector_id": "teams", "display_name": "Microsoft Teams",
-                                                        "on": True}]}
+                                                        "on": True}, ARM_ON]}
     off = switch("b" * 32, 0, ["teams"])
     with pytest.raises(ConsoleError) as lost:
         agent.select_agent_connectors(off)
     assert lost.value.code == "BACKEND_OFFLINE"
     assert agent.select_agent_connectors(off)["connectors"] == [
-        {"connector_id": "teams", "display_name": "Microsoft Teams", "on": False}]
+        {"connector_id": "teams", "display_name": "Microsoft Teams", "on": False}, ARM_ON]
     with pytest.raises(ConsoleError) as stale:
         agent.select_agent_connectors(switch("c" * 32, 0, []))
     assert (stale.value.code, stale.value.status) == ("AGENT_CONNECTORS_CHANGED", 409)

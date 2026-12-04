@@ -41,6 +41,7 @@ def test_a_scheduled_turn_keeps_the_human_tools_so_the_next_human_turn_can_use_t
     import _socket
 
     for name, value in {"FA_NATIVE_ROUTINES_ENABLED": "1", "FA_NATIVE_ROUTINE_PROPOSALS": "1",
+                        "FA_NATIVE_HITL_ENABLED": "1",
                         "TZ": "Asia/Taipei", "COPILOT_SKIP_CLI_DOWNLOAD": "1"}.items():
         monkeypatch.setenv(name, value)
     for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):

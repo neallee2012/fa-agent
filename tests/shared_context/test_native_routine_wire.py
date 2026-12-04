@@ -205,3 +205,19 @@ def test_dst_skips_only_the_missing_or_repeated_interval_slots():
 def test_next_run_is_the_next_slot_after_now(value, now, expected):
     from shared_context.native_routine_wire import next_daily_run
     assert next_daily_run(schedule(*value), now) == expected
+
+
+def test_routines_and_proposals_default_on_and_only_zero_turns_them_off():
+    from shared_context.errors import Problem
+    from shared_context.native_routine_wire import native_routines_enabled, routine_proposals_enabled
+
+    assert native_routines_enabled({}) is True
+    assert routine_proposals_enabled({}) is True
+    assert native_routines_enabled({"FA_NATIVE_ROUTINES_ENABLED": "1"}) is True
+    assert native_routines_enabled({"FA_NATIVE_ROUTINES_ENABLED": "0"}) is False
+    assert routine_proposals_enabled({"FA_NATIVE_ROUTINE_PROPOSALS": "0"}) is False
+    assert routine_proposals_enabled({"FA_NATIVE_ROUTINES_ENABLED": "0"}) is False
+    assert routine_proposals_enabled({"FA_NATIVE_ROUTINES_ENABLED": "1"}) is True
+    with pytest.raises(Problem) as refused:
+        native_routines_enabled({"FA_NATIVE_ROUTINES_ENABLED": "true"})
+    assert refused.value.body["error"]["code"] == "NATIVE_ROUTINES_DISABLED"

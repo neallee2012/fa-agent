@@ -1,4 +1,5 @@
-"""The relay's real ASGI app (Foundry Responses host) against a fake FA API; no Azure, Teams or model."""
+"""The relay's real ASGI app (Foundry Activity host) against a fake FA API and a fake Bot Connector; no Azure, Teams or
+model. Run with the relay's pinned packages (src/fa-teams-relay/requirements.txt) plus pytest."""
 
 import importlib.util
 import json
@@ -7,6 +8,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from microsoft_agents.activity import ResourceResponse
 from starlette.testclient import TestClient
 
 SOURCE = Path(__file__).resolve().parents[2] / "src" / "fa-teams-relay" / "main.py"
@@ -17,6 +19,11 @@ spec.loader.exec_module(relay_main)
 API = "https://fa-api.example.test"
 AUDIENCE = "api://00000000-0000-4000-8000-0000000000aa"
 OWNER = "0e0e0e0e-0000-4000-8000-0000000000bb"
+CHAT = "a:teams-chat"
+# Group chat and channel conversation IDs (built in parts: the public export scans for literal Teams IDs).
+GROUP = "19:" + "0" * 32 + "@thread" + ".v2"
+CHANNEL = "19:" + "0" * 32 + "@thread" + ".tacv2"
+TENANT = "0e0e0e0e-0000-4000-8000-0000000000dd"
 
 
 class Credential:
@@ -53,46 +60,90 @@ class Clock:
         self.now += seconds
 
 
+class Connector:
+    """Where the adapter hands activities to the Bot Connector; activity types in ``fail`` raise instead, and "final"
+    fails only a message that closes a stream."""
+
+    def __init__(self):
+        self.sent, self.fail = [], set()
+
+    async def __call__(self, context, activities):
+        for activity in activities:
+            if activity.type in self.fail or "final" in self.fail and activity.type == "message" and streams(activity):
+                raise RuntimeError("synthetic Bot Connector failure")
+            self.sent.append(activity)
+        return [ResourceResponse(id="sent-%d" % len(self.sent)) for _ in activities]
+
+    def texts(self):
+        return [activity.text for activity in self.sent if activity.type == "message"]
+
+
+def running(text="這一輪還在跑，完成後結果在工作台。"):
+    return 200, {"state": "running", "text": text}
+
+
 # An API older than catch-up answers this; the relay shows it as it is and promises nothing more.
-STILL_RUNNING = "這一輪還在跑，完成後結果在工作台。"
-
-
-def running():
-    return 200, {"state": "running", "text": "這一輪還在跑，完成後結果在工作台。"}
+STILL_RUNNING = running()[1]["text"]
+UNCONFIRMED = "暫時無法確認助理有沒有收到；請先到工作台查看，再決定要不要重傳。"
+NOT_DISPATCHED = 200, {"state": "running", "text": STILL_RUNNING, "not_dispatched": True}
+# Polls at 0, 3, ..., 279 s: the last one leaves less than POLL_SECONDS before the 280 s bound.
+POLLS, SLEPT = 94, 279
 
 
 @pytest.fixture
 def chat(tmp_path, monkeypatch):
-    monkeypatch.setenv("AGENTSERVER_STATE_ROOT", str(tmp_path))
+    monkeypatch.setenv("OTEL_SDK_DISABLED", "true")
     clients = []
 
-    def start(*replies):
-        fake, clock = FakeApi(*replies), Clock()
+    def start(*replies, reference=False):
+        fake, clock, connector = FakeApi(*replies), Clock(), Connector()
         api = relay_main.FaApi(API, AUDIENCE, Credential(), transport=httpx.MockTransport(fake))
-        client = TestClient(relay_main.build_app(api, clock=clock, sleep=clock.sleep)).__enter__()
+        host = relay_main.build_app(api, reference=reference, clock=clock, sleep=clock.sleep)
+        host.adapter.send_activities = connector
+        client = TestClient(host).__enter__()
         clients.append(client)
 
-        def say(content="今天的待辦？", *, activity="act-1", user=OWNER, protocol="a:teams-chat"):
-            metadata = {"ActivityId": activity, **({} if protocol is None else {"ActivityProtocolConversationId": protocol})}
-            response = client.post("/responses", json={
-                "input": content, "stream": False, "conversation": "conv_teams_a", "metadata": metadata,
-            }, headers={} if user is None else {"x-agent-user-id": user})
-            assert response.status_code == 200, response.text
-            return response.json()["output"][0]["content"][0]["text"]
+        def say(text="今天的待辦？", *, activity="act-1", user=OWNER, conversation=CHAT, kind="personal",
+                attachments=None, tenant=TENANT):
+            connector.sent.clear()
+            body = {"type": "message", "id": activity, "text": text, "channelId": "msteams",
+                    "serviceUrl": "https://smba.example.test/teams/", "from": {"id": "29:user"},
+                    "recipient": {"id": "28:relay"}, "conversation": {
+                        "id": conversation, "conversationType": kind, **({"tenantId": tenant} if tenant else {})},
+                    **({} if attachments is None else {"attachments": attachments})}
+            response = client.post("/activity/messages", json=body,
+                                   headers={} if user is None else {"x-agent-user-id": user})
+            assert response.status_code == 202, response.text
+            assert connector.sent[0].type == "typing" or "typing" in connector.fail
+            replies = connector.texts()
+            assert len(replies) <= 1
+            return replies[0] if replies else None
 
-        return SimpleNamespace(say=say, fake=fake, clock=clock)
+        return SimpleNamespace(say=say, fake=fake, clock=clock, connector=connector)
 
     yield start
     for client in clients:
         client.__exit__(None, None, None)
 
 
-def test_owner_gets_the_reply_text_and_the_api_gets_the_teams_identity(chat):
+def test_owner_gets_the_reply_and_the_api_gets_the_teams_identity(chat):
     case = chat((200, {"state": "done", "text": "三件事。"}))
     assert case.say() == "三件事。"
     assert case.fake.posts == [("Bearer synthetic-relay-token", {
-        "activity_id": "act-1", "chat_id": "conv_teams_a", "user_oid": OWNER, "text": "今天的待辦？"})]
+        "activity_id": "act-1", "chat_id": CHAT, "user_oid": OWNER, "text": "今天的待辦？"})]
     assert case.clock.sleeps == []
+
+
+def test_one_timing_line_per_message(chat, capsys, caplog):
+    case = chat((200, {"state": "done", "text": "三件事。"}))
+    case.say()
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("FA_RELAY_TIMING ")]
+    assert len(lines) == 1
+    assert [r.getMessage() for r in caplog.records if r.name == "fa_teams_relay"] == lines  # what App Insights keeps
+    fields = dict(part.split("=", 1) for part in lines[0].split()[1:])
+    assert fields["activity"] == relay_main.hashlib.sha256(b"act-1").hexdigest()[:12]
+    times = [int(fields[name]) for name in ("received_ms", "first_feedback_ms", "api_final_ms", "sent_ms")]
+    assert times == sorted(times)
 
 
 def test_polls_the_same_body_every_three_seconds_until_a_final_state(chat):
@@ -101,6 +152,19 @@ def test_polls_the_same_body_every_three_seconds_until_a_final_state(chat):
     assert case.say() == "這一步需要你批准，請到工作台處理，批准後結果會在工作台。"
     assert case.clock.sleeps == [3, 3, 3]
     assert len({json.dumps(body) for _, body in case.fake.posts}) == 1 and len(case.fake.posts) == 4
+
+
+def test_a_turn_longer_than_the_old_110_second_bound_still_gets_its_reply(chat):
+    case = chat(*[running()] * 67, (200, {"state": "done", "text": "完成"}))
+    assert case.say() == "完成"
+    assert sum(case.clock.sleeps) == 201 and len(case.fake.posts) == 68
+
+
+def test_the_same_activity_sent_twice_posts_the_same_body(chat):
+    # The API's RID dedupe makes the second one read the first turn; the relay keeps no record of its own.
+    case = chat((200, {"state": "done", "text": "三件事。"}))
+    assert case.say() == case.say() == "三件事。"
+    assert case.fake.posts[0] == case.fake.posts[1]
 
 
 @pytest.mark.parametrize("state,text", [("busy", "Agent 正在忙，請稍後再傳。"), ("refused", "這個助理只回應它的主人。")])
@@ -116,35 +180,28 @@ def test_missing_caller_header_is_refused_without_calling_the_api(chat):
     assert case.fake.posts == []
 
 
-def test_stops_waiting_at_110_seconds_with_the_fixed_text(chat):
+def test_stops_waiting_at_280_seconds_with_the_apis_running_text(chat):
     case = chat(running())
     assert case.say() == STILL_RUNNING
-    assert case.clock.now - 1000.0 <= 110 and sum(case.clock.sleeps) == 108
-    assert len(case.fake.posts) == 37
+    assert case.clock.now - 1000.0 < 280 and sum(case.clock.sleeps) == SLEPT
+    assert len(case.fake.posts) == POLLS
 
 
 @pytest.mark.parametrize("failure", [(503, {"error": {"code": "TABLE_UNAVAILABLE"}}), None])
-def test_an_api_that_never_answered_2xx_says_receipt_is_unconfirmed_at_110_seconds(chat, failure):
+def test_an_api_that_never_answered_2xx_says_receipt_is_unconfirmed(chat, failure):
     case = chat(failure)
-    assert case.say() == "暫時無法確認助理有沒有收到；請先到工作台查看，再決定要不要重傳。"
-    assert sum(case.clock.sleeps) == 108 and len(case.fake.posts) == 37
+    assert case.say() == UNCONFIRMED
+    assert sum(case.clock.sleeps) == SLEPT and len(case.fake.posts) == POLLS
 
 
-def test_api_errors_after_a_running_reply_still_say_running_at_110_seconds(chat):
+def test_api_errors_after_a_running_reply_still_say_running(chat):
     case = chat(running(), (503, {"error": {"code": "TABLE_UNAVAILABLE"}}))
     assert case.say() == STILL_RUNNING
-    assert sum(case.clock.sleeps) == 108 and len(case.fake.posts) == 37
-
-
-NOT_DISPATCHED = 200, {"state": "running", "text": STILL_RUNNING, "not_dispatched": True}
-UNCONFIRMED = "暫時無法確認助理有沒有收到；請先到工作台查看，再決定要不要重傳。"
 
 
 def test_a_message_no_poll_confirmed_is_unconfirmed_never_running(chat):
     # #903: a poll that sent nothing confirms nothing, and no reply proves an earlier poll's send was not taken.
-    case = chat(NOT_DISPATCHED)
-    assert case.say() == UNCONFIRMED
-    assert sum(case.clock.sleeps) == 108 and len(case.fake.posts) == 37
+    assert chat(NOT_DISPATCHED).say() == UNCONFIRMED
 
 
 @pytest.mark.parametrize("failure", [(503, {"error": {"code": "TABLE_UNAVAILABLE"}}), None])
@@ -156,17 +213,25 @@ def test_a_message_taken_once_still_says_running_whatever_later_polls_answer(cha
 
 def test_a_refusal_before_any_turn_is_not_retried(chat):
     case = chat((403, {"error": {"code": "BEHAVIOR_ACCESS_DENIED"}}))
-    assert case.say() == "暫時無法確認助理有沒有收到；請先到工作台查看，再決定要不要重傳。"
+    assert case.say() == UNCONFIRMED
     assert len(case.fake.posts) == 1
 
 
-def test_attachment_only_or_mixed_input_gets_the_text_only_answer_and_no_api_call(chat):
+IMAGE = {"contentType": "image/png", "contentUrl": "https://example.test/cat.png"}
+HTML = {"contentType": "text/html", "content": "<p>看這張</p>"}
+
+
+@pytest.mark.parametrize("text,attachments", [("", [IMAGE]), ("看這張", [HTML, IMAGE]), ("   ", None)])
+def test_a_file_image_or_empty_message_gets_the_text_only_answer_and_no_api_call(chat, text, attachments):
     case = chat((200, {"state": "done", "text": "unused"}))
-    image = {"type": "input_image", "image_url": "https://example.test/cat.png"}
-    assert case.say([{"type": "message", "role": "user", "content": [image]}]) == "v1 只收文字。"
-    assert case.say([{"type": "message", "role": "user", "content": [
-        {"type": "input_text", "text": "看這張"}, image]}]) == "v1 只收文字。"
+    assert case.say(text, attachments=attachments) == "v1 只收文字。"
     assert case.fake.posts == []
+
+
+def test_the_html_copy_teams_adds_to_a_typed_message_is_still_text(chat):
+    case = chat((200, {"state": "done", "text": "好。"}))
+    assert case.say("看這張", attachments=[HTML]) == "好。"
+    assert case.fake.posts[0][1]["text"] == "看這張"
 
 
 APPROVAL = ("這一步需要你批准（shell）。允許請回覆「允許 123456」，拒絕請回覆「拒絕 123456」；也可以到工作台處理。")
@@ -179,7 +244,7 @@ def test_the_exact_approval_command_goes_to_decisions_and_never_to_turns(chat, t
     assert case.say(text) == "三件事。"
     assert case.fake.paths == ["/teams-relay/v1/decisions"]
     assert case.fake.posts == [("Bearer synthetic-relay-token", {
-        "activity_id": "act-1", "chat_id": "conv_teams_a", "user_oid": OWNER, "choice": choice, "code": "123456"})]
+        "activity_id": "act-1", "chat_id": CHAT, "user_oid": OWNER, "choice": choice, "code": "123456"})]
 
 
 @pytest.mark.parametrize("text", ["允許他吧", "允許 12345", "允許 1234567", "請允許 123456", "允許 123456 謝謝",
@@ -200,16 +265,10 @@ def test_a_decision_polls_the_same_body_every_three_seconds_until_the_turn_ends(
     assert len({json.dumps(body) for _, body in case.fake.posts}) == 1
 
 
-def test_a_decision_whose_turn_keeps_running_stops_at_110_seconds_with_the_fixed_text(chat):
-    case = chat(running())
-    assert case.say("允許 123456") == STILL_RUNNING
-    assert sum(case.clock.sleeps) == 108 and len(case.fake.posts) == 37
-
-
 def test_a_decision_the_api_never_answered_says_unconfirmed(chat):
     case = chat(None)
-    assert case.say("拒絕 123456") == "暫時無法確認助理有沒有收到；請先到工作台查看，再決定要不要重傳。"
-    assert sum(case.clock.sleeps) == 108
+    assert case.say("拒絕 123456") == UNCONFIRMED
+    assert sum(case.clock.sleeps) == SLEPT
 
 
 @pytest.mark.parametrize("text", [
@@ -220,16 +279,99 @@ def test_the_apis_fixed_decision_texts_are_returned_as_they_are(chat, text):
     assert case.say("允許 123456") == text and len(case.fake.posts) == 1
 
 
+NEW_CHAT = "已開新對話。先前的對話留在工作台。"
+
+
+@pytest.mark.parametrize("text", ["/foundry_new_preview", "  /foundry_new_preview\n"])
+def test_the_new_conversation_command_goes_to_resets_and_never_to_turns(chat, text):
+    case = chat((200, {"state": "done", "text": NEW_CHAT}))
+    assert case.say(text) == NEW_CHAT
+    assert case.fake.paths == ["/teams-relay/v1/resets"]
+    assert case.fake.posts == [("Bearer synthetic-relay-token", {
+        "activity_id": "act-1", "chat_id": CHAT, "user_oid": OWNER})]
+
+
+@pytest.mark.parametrize("text", ["/foundry_new_preview 請開新的", "/FOUNDRY_NEW_PREVIEW", "foundry_new_preview"])
+def test_other_text_never_asks_for_a_new_conversation(chat, text):
+    case = chat((200, {"state": "done", "text": "好。"}))
+    assert case.say(text) == "好。"
+    assert case.fake.paths == ["/teams-relay/v1/turns"]
+
+
+def test_an_api_without_the_resets_route_says_unconfirmed(chat):
+    case = chat((404, {"detail": "Not Found"}))
+    assert case.say("/foundry_new_preview") == UNCONFIRMED and len(case.fake.posts) == 1
+
+
 CAUGHT_UP = "先前的回覆（剛完成）：\n「今天的待辦？」\n三件事。\n\n——\n好。"
 RIDS = ["tr-" + "2" * 40, "tr-" + "1" * 40]
 
 
-def test_a_reply_carrying_earlier_replies_is_acknowledged_before_it_is_returned(chat):
+def test_a_reply_carrying_earlier_replies_is_acknowledged_after_it_is_sent(chat):
     case = chat(running(), (200, {"state": "done", "text": CAUGHT_UP, "confirm": RIDS}), (200, {"cleared": 2}))
     assert case.say("下一步？", activity="act-2") == CAUGHT_UP
     assert case.fake.paths == ["/teams-relay/v1/turns"] * 2 + ["/teams-relay/v1/acks"]
     assert case.fake.posts[-1] == ("Bearer synthetic-relay-token", {
-        "chat_id": "conv_teams_a", "user_oid": OWNER, "request_ids": RIDS})
+        "chat_id": CHAT, "user_oid": OWNER, "request_ids": RIDS})
+
+
+def test_a_reply_that_could_not_be_sent_is_never_acknowledged(chat, capsys):
+    case = chat((200, {"state": "done", "text": CAUGHT_UP, "confirm": RIDS}))
+    case.connector.fail = {"message"}
+    assert case.say() is None
+    assert case.fake.paths == ["/teams-relay/v1/turns"]
+    out = capsys.readouterr().out
+    assert "FA_RELAY_SEND_FAILED error=RuntimeError" in out and " sent_ms=- " in out
+
+
+def test_a_failed_typing_indicator_never_holds_back_the_reply(chat, capsys):
+    case = chat((200, {"state": "done", "text": "三件事。"}))
+    case.connector.fail = {"typing"}
+    assert case.say() == "三件事。"
+    assert " first_feedback_ms=- " in capsys.readouterr().out
+
+
+def streams(activity):
+    return [(item.stream_type, item.stream_sequence, item.stream_id) for item in activity.entities or ()
+            if item.type == "streaminfo"]
+
+
+def test_a_one_to_one_chat_shows_a_status_line_the_reply_replaces(chat):
+    case = chat(running(), (200, {"state": "done", "text": "三件事。"}))
+    assert case.say() == "三件事。"
+    opened, reply = case.connector.sent[0], case.connector.sent[-1]
+    assert (opened.text, streams(opened)) == (relay_main.WORKING, [("informative", 1, "")])
+    assert streams(reply) == [("final", None, "sent-1")]
+
+
+@pytest.mark.parametrize("conversation,kind", [(GROUP, "groupChat"), (CHANNEL, "channel")])
+def test_other_chats_get_the_typing_indicator_and_a_plain_reply(chat, conversation, kind):
+    case = chat((200, {"state": "done", "text": "三件事。"}))
+    assert case.say(conversation=conversation, kind=kind) == "三件事。"
+    assert not any(streams(activity) for activity in case.connector.sent)
+
+
+def test_a_reply_whose_stream_was_closed_goes_out_on_its_own_and_is_acknowledged(chat, capsys):
+    # The SDK's StreamingResponse would swallow a stream Teams closed and send nothing; the relay sends the reply plain.
+    case = chat(running(), (200, {"state": "done", "text": CAUGHT_UP, "confirm": RIDS}), (200, {"cleared": 2}))
+    case.connector.fail = {"final"}
+    assert case.say() == CAUGHT_UP and streams(case.connector.sent[-1]) == []
+    assert case.fake.paths == ["/teams-relay/v1/turns"] * 2 + ["/teams-relay/v1/acks"]
+    assert "FA_RELAY_STREAM_CLOSED error=RuntimeError" in capsys.readouterr().out
+
+
+def test_a_streamed_reply_that_could_not_be_sent_at_all_is_never_acknowledged(chat, capsys):
+    case = chat(running(), (200, {"state": "done", "text": CAUGHT_UP, "confirm": RIDS}))
+    case.connector.fail = {"message"}
+    assert case.say() is None
+    assert streams(case.connector.sent[0]) == [("informative", 1, "")]
+    assert case.fake.paths == ["/teams-relay/v1/turns"] * 2 and "FA_RELAY_SEND_FAILED" in capsys.readouterr().out
+
+
+def test_without_a_status_line_the_reply_is_plain(chat):
+    case = chat((200, {"state": "done", "text": "三件事。"}))
+    case.connector.fail = {"typing"}
+    assert case.say() == "三件事。" and streams(case.connector.sent[-1]) == []
 
 
 @pytest.mark.parametrize("failure", [None, (503, {"error": {"code": "TABLE_UNAVAILABLE"}}),
@@ -254,7 +396,7 @@ def test_no_acknowledgement_without_confirm_or_after_the_wait_ends(chat):
     assert set(timeout.fake.paths) == {"/teams-relay/v1/turns"}
 
 
-def test_every_turn_and_decision_says_the_relay_acknowledges(chat):
+def test_every_request_from_a_one_to_one_chat_says_the_relay_acknowledges(chat):
     case = chat(running(), (200, {"state": "done", "text": CAUGHT_UP, "confirm": RIDS}), (200, {"cleared": 2}))
     case.say()
     decision = chat((200, {"state": "failed", "text": "這個項目已過期。"}))
@@ -265,21 +407,75 @@ def test_every_turn_and_decision_says_the_relay_acknowledges(chat):
 def test_at_the_wait_bound_the_relay_shows_the_apis_own_running_text(chat):
     # Only an API that records late replies for this relay promises the next message; the relay adds no promise.
     promise = "這一輪還在跑；完成後，回覆會附在你下一則訊息的回覆前面，也可以先到工作台看。"
-    assert chat((200, {"state": "running", "text": promise})).say() == promise
-    assert chat(running()).say("允許 123456") == "這一輪還在跑，完成後結果在工作台。"
+    assert chat(running(promise)).say() == promise
+    assert chat(running()).say("允許 123456") == STILL_RUNNING
 
 
-# Group chat and channel conversation IDs (built in parts: the public export scans for literal Teams IDs).
-GROUP = "19:" + "0" * 32 + "@thread" + ".v2"
-CHANNEL = "19:" + "0" * 32 + "@thread" + ".tacv2"
-
-
-@pytest.mark.parametrize("protocol", [GROUP, CHANNEL, None, "", "A:teams-chat"],
-                         ids=["group", "channel", "missing", "empty", "upper"])
-def test_only_a_one_to_one_chat_says_the_relay_acknowledges(chat, protocol):
+@pytest.mark.parametrize("conversation,kind", [(GROUP, "groupChat"), (CHANNEL, "channel"), (CHAT, None),
+                                               (CHAT, "Personal")],
+                         ids=["group-or-copilot-window", "channel", "missing", "other-case"])
+def test_only_a_personal_chat_says_the_relay_acknowledges(chat, conversation, kind):
     # Without the header the API records and adds nothing, so a group or channel never carries the owner's other replies.
     case = chat(running(), (200, {"state": "done", "text": "好。"}))
-    assert case.say(protocol=protocol) == "好。"
+    assert case.say(conversation=conversation, kind=kind) == "好。"
     decision = chat((200, {"state": "failed", "text": "這個項目已過期。"}))
-    decision.say("允許 123456", protocol=protocol)
+    decision.say("允許 123456", conversation=conversation, kind=kind)
     assert case.fake.acks == [[], []] and decision.fake.acks == [[]]
+
+
+# ADR-0020 §1: what a proactive send needs, in the SDK reference's JSON names, and nothing else.
+REFERENCE = {"serviceUrl": "https://smba.example.test/teams/", "bot": {"id": "28:relay"},
+             "conversation": {"id": CHAT, "tenantId": TENANT, "conversationType": "personal"}}
+
+
+def test_with_the_flag_a_one_to_one_turn_and_decision_carry_the_chat_address(chat):
+    case = chat((200, {"state": "done", "text": CAUGHT_UP, "confirm": RIDS}), (200, {"cleared": 2}), reference=True)
+    case.say()
+    decision = chat((200, {"state": "done", "text": "好。"}), reference=True)
+    decision.say("允許 123456")
+    assert case.fake.posts[0][1] == {"activity_id": "act-1", "chat_id": CHAT, "user_oid": OWNER, "text": "今天的待辦？",
+                                     "reference": REFERENCE}
+    assert decision.fake.posts[0][1] == {"activity_id": "act-1", "chat_id": CHAT, "user_oid": OWNER,
+                                         "choice": "allow_once", "code": "123456", "reference": REFERENCE}
+    # The other routes' bodies are unchanged: an API of any version takes them.
+    assert case.fake.paths[-1] == "/teams-relay/v1/acks" and "reference" not in case.fake.posts[-1][1]
+
+
+def test_with_the_flag_a_reset_body_stays_as_it_was(chat):
+    case = chat((200, {"state": "done", "text": NEW_CHAT}), reference=True)
+    case.say("/foundry_new_preview")
+    assert case.fake.posts[0][1] == {"activity_id": "act-1", "chat_id": CHAT, "user_oid": OWNER}
+
+
+def test_without_the_flag_no_body_carries_an_address(chat):
+    case = chat((200, {"state": "done", "text": "好。"}))
+    case.say()
+    case.say("允許 123456", activity="act-2")
+    assert [body for _, body in case.fake.posts if "reference" in body] == []
+
+
+@pytest.mark.parametrize("conversation,kind", [(GROUP, "groupChat"), (CHANNEL, "channel"), (CHAT, None)])
+def test_with_the_flag_only_a_one_to_one_chat_sends_its_address(chat, conversation, kind):
+    case = chat((200, {"state": "done", "text": "好。"}), reference=True)
+    case.say(conversation=conversation, kind=kind)
+    case.say("允許 123456", activity="act-2", conversation=conversation, kind=kind)
+    assert [body for _, body in case.fake.posts if "reference" in body] == []
+
+
+@pytest.mark.parametrize("tenant", [None, "t" * 65], ids=["missing", "too-long"])
+def test_an_address_the_api_would_refuse_is_left_out_and_the_message_still_goes(chat, capsys, tenant):
+    case = chat((200, {"state": "done", "text": "三件事。"}), reference=True)
+    assert case.say(tenant=tenant) == "三件事。"
+    assert "reference" not in case.fake.posts[0][1]
+    assert "FA_RELAY_NO_REFERENCE" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("value,expected", [(None, False), ("", False), ("0", False), ("1", True)])
+def test_the_flag_is_off_unless_set_to_1(value, expected):
+    assert relay_main.send_reference({} if value is None else {relay_main.SEND_REFERENCE_ENV: value}) is expected
+
+
+@pytest.mark.parametrize("value", ["true", "yes", "2"])
+def test_any_other_flag_value_stops_startup(value):
+    with pytest.raises(ValueError, match=relay_main.SEND_REFERENCE_ENV):
+        relay_main.send_reference({relay_main.SEND_REFERENCE_ENV: value})

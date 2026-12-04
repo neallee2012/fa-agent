@@ -14,7 +14,8 @@ from shared_context.errors import Problem
 from shared_context.native_hitl_attention import approval_code
 from shared_context.native_hitl_wire import NativeHitlDecision
 from shared_context.native_teams_relay import (
-    ACKS_PATH, AGENTS_ENV, DECISIONS_PATH, ENABLED_ENV, PATH, install_teams_relay_routes,
+    ACKS_PATH, AGENTS_ENV, DECISIONS_PATH, ENABLED_ENV, LATEST_STALE_SECONDS, PATH, RESETS_PATH,
+    install_teams_relay_routes, teams_relay_agents,
 )
 from test_m3_auth import token
 from test_native_responses_api import responses_api
@@ -35,16 +36,18 @@ class FakeHitl:
         self.cards, self.submitted, self.collide = {}, [], False
 
     def card(self, pid, request_id, *, conversation_id="conv-server-1", category="shell", status="pending",
-             expired=False):
+             expired=False, wait="interactive"):
         call = SimpleNamespace(agent_id=self.agent_id, conversation_id=conversation_id, request_id=request_id)
-        self.cards[pid] = SimpleNamespace(
-            pid=pid, call=call, category=category, status=status, expired=expired, turn_closed=False, decision=None)
+        self.cards[pid] = SimpleNamespace(pid=pid, call=call, category=category, status=status, expired=expired,
+                                          turn_closed=False, decision=None, wait=wait)
 
     def pending(self, principal, query):
         self.seen.append(("approval", principal.oid, principal.kind, query.turn.request_id))
-        return SimpleNamespace(attention=tuple(
-            SimpleNamespace(approval=SimpleNamespace(pending_id=card.pid)) for card in self.cards.values()
-            if card.status == "pending" and not card.expired and card.call.request_id == query.turn.request_id))
+        turn = [card for card in self.cards.values() if card.call.request_id == query.turn.request_id]
+        return SimpleNamespace(
+            references=tuple(SimpleNamespace(pending_id=card.pid) for card in turn), next_after=None,
+            attention=tuple(SimpleNamespace(approval=SimpleNamespace(pending_id=card.pid)) for card in turn
+                            if card.status == "pending" and not card.expired))
 
     def questions(self, principal, query):
         self.seen.append(("question", principal.oid, principal.kind, query.turn.request_id))
@@ -58,8 +61,8 @@ class FakeHitl:
         card = self.cards[pid]
         return SimpleNamespace(
             approval=SimpleNamespace(pending_id=pid, pending_digest="d" * 64, call=card.call),
-            pending=SimpleNamespace(command=SimpleNamespace(action=SimpleNamespace(
-                category=card.category, tool="shell"))),
+            pending=SimpleNamespace(command=SimpleNamespace(wait=card.wait, action=SimpleNamespace(
+                category=card.category, tool="shell", arguments={}))),
             status=card.status, expired=card.expired, turn_closed=card.turn_closed,
             decision=None if card.decision is None else SimpleNamespace(choice=card.decision))
 
@@ -76,13 +79,18 @@ class FakeHitl:
 
 @pytest.fixture
 def relay(responses_api, signing_key, monkeypatch):
-    env = responses_api
+    return relay_case(responses_api, signing_key, monkeypatch)
+
+
+def relay_case(env, signing_key, monkeypatch, environ=None):
+    """The relay routes on ``env``'s app; ``environ`` replaces the default (``RELAY`` speaks for the Agent)."""
     records, waits, seen = InMemoryRepository(), [], []
     hitl = FakeHitl(env.case.remote.target.agent_id, waits, seen)
     env.case.client.app.state.native_hitl = hitl
     monkeypatch.setattr("shared_context.native_teams_relay.find_approval_ids", lambda service, principal, code: [
         pid for pid in service.cards if service.collide or approval_code(pid) == code])
-    environ = {ENABLED_ENV: "1", AGENTS_ENV: json.dumps({RELAY: env.case.remote.target.agent_id})}
+    if environ is None:
+        environ = {ENABLED_ENV: "1", AGENTS_ENV: json.dumps({RELAY: env.case.remote.target.agent_id})}
     now = [1_800_000_000]
     install_teams_relay_routes(env.case.client.app, env.case.composition, environ=environ, records=records,
                                clock=lambda: now[0])
@@ -95,8 +103,10 @@ def relay(responses_api, signing_key, monkeypatch):
         headers = {"Authorization": "Bearer " + signed, **({"X-FA-Relay-Ack": "1"} if fixture.acks else {})}
         return env.case.client.post(path, json=body, headers=headers)
 
-    def post(activity="act-1", text="今天的待辦？", *, chat="conv_teams_a", user=owner, oid=RELAY, delegated=False):
-        body = {"activity_id": activity, "chat_id": chat, "text": text, **({} if user is None else {"user_oid": user})}
+    def post(activity="act-1", text="今天的待辦？", *, chat="conv_teams_a", user=owner, oid=RELAY, delegated=False,
+             **extra):
+        body = {"activity_id": activity, "chat_id": chat, "text": text, **extra,
+                **({} if user is None else {"user_oid": user})}
         return sign(body, PATH, oid, delegated)
 
     def decide(code="301355", choice="allow_once", *, activity="act-2", chat="conv_teams_a", user=owner, oid=RELAY,
@@ -109,8 +119,12 @@ def relay(responses_api, signing_key, monkeypatch):
         body = {"chat_id": chat, "request_ids": list(request_ids), **({} if user is None else {"user_oid": user})}
         return sign(body, ACKS_PATH, oid, False)
 
-    fixture = SimpleNamespace(env=env, records=records, post=post, decide=decide, ack=ack, owner=owner, waits=waits,
-                              seen=seen, hitl=hitl, now=now, acks=False)
+    def reset(activity="act-r", *, chat="conv_teams_a", user=owner, oid=RELAY, delegated=False):
+        body = {"activity_id": activity, "chat_id": chat, **({} if user is None else {"user_oid": user})}
+        return sign(body, RESETS_PATH, oid, delegated)
+
+    fixture = SimpleNamespace(env=env, records=records, post=post, decide=decide, ack=ack, reset=reset, owner=owner,
+                              waits=waits, seen=seen, hitl=hitl, now=now, acks=False)
     return fixture
 
 
@@ -128,6 +142,11 @@ def complete(env, rid, text):
         "dispatch": None, "result": NativeResultReference(
             turn_number=1, turn_key="turn:1", result_digest="a" * 64, text_sha256=hashlib.sha256(raw).hexdigest(),
             text_bytes=len(raw), text_parts=1, checkpoint_sha256="b" * 64)})
+
+
+def chats(records):
+    """The ``TeamsChat`` rows (``tc-``), without the chat's newest-message row (``tq-``)."""
+    return [value for (_, key), value in records.data.items() if key.startswith("tc-")]
 
 
 def rid(activity, chat="conv_teams_a"):
@@ -342,28 +361,280 @@ def test_teams_chat_is_created_once_and_the_next_message_continues_that_conversa
     second = relay.env.case.remote.records[rid("act-2")]
     assert first.conversation_id == "conv-server-1"
     assert second.command.conversation_id == "conv-server-1" and len(relay.env.conversations) == 1
-    assert [value.payload["conversation_id"] for value in relay.records.data.values()] == ["conv-server-1"]
+    assert [value.payload["conversation_id"] for value in chats(relay.records)] == ["conv-server-1"]
     other_chat = relay.post("act-3", "新對話", chat="conv_teams_b")
     assert other_chat.status_code == 200
     assert relay.env.case.remote.records[rid("act-3", "conv_teams_b")].command.conversation_id is None
-    assert len(relay.records.data) == 2 and len(relay.env.conversations) == 2
+    assert len(chats(relay.records)) == 2 and len(relay.env.conversations) == 2
 
 
 def test_a_lost_teams_chat_write_is_repaired_from_the_original_receipt(relay, monkeypatch):
     create = relay.records.create
 
-    def lost(*args):
-        raise Problem(503, "TABLE_UNAVAILABLE", "synthetic lost write")
+    def lost(partition, key, payload):
+        if key.startswith("tc-"):
+            raise Problem(503, "TABLE_UNAVAILABLE", "synthetic lost write")
+        return create(partition, key, payload)
 
     monkeypatch.setattr(relay.records, "create", lost)
     assert relay.post().status_code == 503
     monkeypatch.setattr(relay.records, "create", create)
     assert relay.post().json()["state"] == "running"
-    assert [value.payload["conversation_id"] for value in relay.records.data.values()] == ["conv-server-1"]
+    assert [value.payload["conversation_id"] for value in chats(relay.records)] == ["conv-server-1"]
     assert len(submits(relay.env)) == 1
 
 
-def test_a_refused_queue_answers_busy_and_is_not_resent(relay):
+NEW_CHAT = {"state": "done", "text": "已開新對話，下一則訊息會從新的對話開始；先前的對話留在工作台。"}
+
+
+def test_after_a_reset_the_next_message_opens_a_new_conversation_and_the_old_one_gets_no_turn(relay):
+    assert relay.post("act-1").status_code == 200
+    complete(relay.env, rid("act-1"), "好。")
+    assert relay.post("act-1").json()["state"] == "done"
+    calls = len(relay.env.calls)
+    reset = relay.reset()
+    assert reset.status_code == 200 and reset.json() == NEW_CHAT and len(relay.env.calls) == calls
+    assert relay.post("act-2", "我剛剛問了什麼？").status_code == 200
+    assert relay.env.case.remote.records[rid("act-2")].command.conversation_id is None
+    assert relay.post("act-3", "再一個").status_code == 200
+    third = relay.env.case.remote.records[rid("act-3")]
+    assert third.command.conversation_id == relay.env.case.remote.records[rid("act-2")].conversation_id
+    assert third.command.conversation_id != "conv-server-1" and len(relay.env.conversations) == 2
+    assert [call for call in submits(relay.env)
+            if json.loads(call.content).get("conversation_id") == "conv-server-1"] == []
+
+
+def test_the_same_reset_sent_again_keeps_the_new_conversation(relay):
+    assert relay.post("act-1").status_code == 200
+    assert relay.reset().json() == NEW_CHAT
+    assert relay.post("act-2").status_code == 200
+    new = relay.env.case.remote.records[rid("act-2")].conversation_id
+    assert relay.reset().json() == NEW_CHAT
+    assert relay.post("act-3").status_code == 200
+    assert relay.env.case.remote.records[rid("act-3")].command.conversation_id == new
+    assert relay.reset("act-r2").json() == NEW_CHAT
+    assert relay.post("act-4").status_code == 200
+    assert relay.env.case.remote.records[rid("act-4")].command.conversation_id is None
+    assert len(relay.env.conversations) == 3
+
+
+def test_a_first_message_still_polled_after_a_reset_never_binds_the_new_conversation(relay):
+    assert relay.post("act-1").json()["state"] == "running"
+    assert relay.reset().json() == NEW_CHAT
+    assert relay.post("act-1").json()["state"] == "running"
+    assert relay.post("act-2").status_code == 200
+    assert relay.env.case.remote.records[rid("act-2")].command.conversation_id is None
+
+
+def test_a_reset_in_another_chat_or_by_another_relay_leaves_this_chat_alone(relay):
+    assert relay.post("act-1").status_code == 200
+    assert relay.reset(chat="conv_teams_b").json() == NEW_CHAT
+    assert relay.post("act-2").status_code == 200
+    assert relay.env.case.remote.records[rid("act-2")].command.conversation_id == "conv-server-1"
+
+
+@pytest.mark.parametrize("user", [STRANGER, None])
+def test_only_the_owner_can_reset_and_nothing_is_written_otherwise(relay, user):
+    assert relay.reset(user=user).json() == {"state": "refused", "text": "這個助理只回應它的主人。"}
+    assert relay.records.data == {} and relay.env.calls == []
+
+
+@pytest.mark.parametrize("caller", [{"oid": STRANGER}, {"delegated": True}])
+def test_resets_need_the_allowlisted_relay_identity(relay, caller):
+    assert relay.reset(**caller).status_code == 403
+    assert relay.records.data == {}
+
+
+def test_a_second_message_waits_for_the_first_and_both_complete_in_order(relay):
+    env = relay.env
+    env.state["response_failure"] = 409
+    assert relay.post("act-0", "先做這個").json()["state"] == "running"
+    env.state.update(response_failure=None, holder=rid("act-0"))
+    held = relay.post("act-1", "再做這個")
+    assert held.json() == {"state": "running", "text": "這一輪還在跑，完成後結果在工作台。", "not_dispatched": True}
+    assert relay.post("act-1", "再做這個").json()["state"] == "running"
+    assert rid("act-1") not in env.case.remote.records
+    complete(env, rid("act-0"), "第一則完成")
+    # Hosted keeps naming the ended holder until the next admission replaces it.
+    env.state.update(holder=None, inflight=rid("act-0"))
+    assert relay.post("act-0", "先做這個").json() == {"state": "done", "text": "第一則完成"}
+    assert relay.post("act-1", "再做這個").json()["state"] == "running"
+    complete(env, rid("act-1"), "第二則完成")
+    assert relay.post("act-1", "再做這個").json() == {"state": "done", "text": "第二則完成"}
+    # The held message's polls send the accepted first message again (same RID), never the second before it ends.
+    sent = [json.loads(call.content)["command"]["request_id"] for call in submits(env)]
+    assert sent[-1] == rid("act-1") and set(sent[:-1]) == {rid("act-0")}
+    assert env.case.remote.records[rid("act-1")].command.conversation_id == "conv-server-1"
+
+
+def test_a_second_message_still_waits_while_the_first_is_not_confirmed_as_sent(relay):
+    env = relay.env
+    env.state.update(response_failure=409)
+    assert relay.post("act-0", "先做這個").json()["state"] == "running"
+    env.state.update(response_failure=None, holder=rid("act-0"), response_dispatch_after=None)
+    assert relay.post("act-1", "再做這個").json() == {
+        "state": "running", "text": "這一輪還在跑，完成後結果在工作台。", "not_dispatched": True}
+    assert rid("act-1") not in env.case.remote.records
+
+
+def test_a_second_message_behind_a_turn_waiting_for_the_owner_answers_at_once_and_is_not_sent(relay):
+    relay.env.state["response_failure"] = 409
+    assert relay.post("act-0", "先做這個").json()["state"] == "running"
+    relay.env.state.update(response_failure=None, holder=rid("act-0"))
+    relay.waits.append("question")
+    reply = relay.post("act-1").json()
+    assert reply["state"] == "busy" and reply["text"].startswith("前一則還在等你處理")
+    assert rid("act-1") not in relay.env.case.remote.records
+    # The owner answers in the workbench and sends again: the unsent message holds no one.
+    complete(relay.env, rid("act-0"), "好。")
+    relay.env.state.update(holder=None, inflight=rid("act-0"))
+    relay.waits.clear()
+    assert relay.post("act-2", "再傳一次").json() != HELD
+    assert rid("act-2") in relay.env.case.remote.records
+
+
+HELD = {"state": "running", "text": "這一輪還在跑，完成後結果在工作台。", "not_dispatched": True}
+
+
+def not_admitted_once(monkeypatch, *activities):
+    """Each named message's first submit is not admitted yet, like a Hosted admission still on its way (~3 s live)."""
+    from shared_context.behavior_native_turn_api import NativeTurnGateway, _BeforeAdmission
+
+    submit, pending = NativeTurnGateway.submit, {rid(activity) for activity in activities}
+
+    def slow(self, owner, command, **kwargs):
+        if command.request_id in pending:
+            pending.discard(command.request_id)
+            raise _BeforeAdmission(Problem(503, "NATIVE_EXECUTION_UNAVAILABLE", "synthetic: admission in flight",
+                                           not_dispatched=True), command.request_id, server_following=True)
+        return submit(self, owner, command, **kwargs)
+
+    monkeypatch.setattr(NativeTurnGateway, "submit", slow)
+
+
+def between_receipt_and_slot(env, activity, inflight):
+    """Hosted wrote the receipt but its slot still names ``inflight`` (``_submit_locked`` between create and slot)."""
+    admitted = env.case.remote.records[rid(activity)]
+    env.case.remote.records[rid(activity)] = admitted.model_copy(update={"dispatch": admitted.dispatch.model_copy(
+        update={"state": "not_taken", "inflight_request_id": inflight})})
+    return lambda: env.case.remote.records.update({rid(activity): admitted})
+
+
+def test_a_second_message_before_the_first_is_admitted_waits_and_both_complete_in_order(relay, monkeypatch):
+    # Dev 2026-12-02 run 4942: the second message came while Hosted still named the ended turn before both.
+    env = relay.env
+    assert relay.post("act-w", "先打個招呼").json()["state"] == "running"
+    complete(env, rid("act-w"), "好。")
+    assert relay.post("act-w", "先打個招呼").json()["state"] == "done"
+    env.state["inflight"] = rid("act-w")
+    not_admitted_once(monkeypatch, "act-1")
+    assert relay.post("act-1", "先做這個").json() == HELD
+    assert relay.post("act-2", "再做這個").json() == HELD
+    assert rid("act-1") not in env.case.remote.records and rid("act-2") not in env.case.remote.records
+    assert relay.post("act-1", "先做這個").json()["state"] == "running"
+    between_receipt_and_slot(env, "act-1", rid("act-w"))
+    assert relay.post("act-2", "再做這個").json() == HELD
+    assert rid("act-2") not in env.case.remote.records
+    env.state["holder"] = rid("act-1")  # Hosted's slot now names it
+    assert relay.post("act-2", "再做這個").json() == HELD
+    complete(env, rid("act-1"), "第一則完成")
+    env.state.update(holder=None, inflight=rid("act-1"))
+    assert relay.post("act-1", "先做這個").json() == {"state": "done", "text": "第一則完成"}
+    assert relay.post("act-2", "再做這個").json()["state"] == "running"
+    complete(env, rid("act-2"), "第二則完成")
+    assert relay.post("act-2", "再做這個").json() == {"state": "done", "text": "第二則完成"}
+    sent = [json.loads(call.content)["command"]["request_id"] for call in submits(env)]
+    assert sent.index(rid("act-2")) > max(index for index, value in enumerate(sent) if value == rid("act-1"))
+    assert len(env.conversations) == 1
+
+
+def test_two_first_messages_of_a_new_chat_share_one_conversation(relay, monkeypatch):
+    env = relay.env
+    not_admitted_once(monkeypatch, "act-1")
+    assert relay.post("act-1", "先做這個").json() == HELD
+    assert relay.post("act-2", "再做這個").json() == HELD
+    create = relay.records.create
+
+    def lost(partition, key, payload):  # the first message is admitted but its TeamsChat write is lost
+        if key.startswith("tc-"):
+            raise Problem(503, "TABLE_UNAVAILABLE", "synthetic lost write")
+        return create(partition, key, payload)
+
+    monkeypatch.setattr(relay.records, "create", lost)
+    assert relay.post("act-1", "先做這個").status_code == 503
+    monkeypatch.setattr(relay.records, "create", create)
+    restore = between_receipt_and_slot(env, "act-1", None)  # no conversation meta yet: never a 4xx
+    assert relay.post("act-2", "再做這個").json() == HELD
+    restore()
+    env.state["holder"] = rid("act-1")
+    assert relay.post("act-2", "再做這個").json() == HELD
+    complete(env, rid("act-1"), "第一則完成")
+    env.state.update(holder=None, inflight=rid("act-1"))
+    assert relay.post("act-2", "再做這個").json()["state"] == "running"
+    assert env.case.remote.records[rid("act-2")].command.conversation_id == "conv-server-1"
+    assert len(env.conversations) == 1
+
+
+def test_of_two_messages_naming_themselves_at_once_only_one_is_sent(relay, monkeypatch):
+    create = relay.records.create
+
+    def raced(partition, key, payload):
+        if key.startswith("tq-") and payload["rid"] == rid("act-2"):
+            # The other message named itself between this one's read and its write.
+            create(partition, key, {**payload, "rid": rid("act-1")})
+        return create(partition, key, payload)
+
+    monkeypatch.setattr(relay.records, "create", raced)
+    assert relay.post("act-2", "再做這個").json() == HELD
+    assert submits(relay.env) == []
+
+
+def test_a_message_still_polling_keeps_its_place_however_long_it_waits(relay, monkeypatch):
+    from shared_context.behavior_native_turn_api import NativeTurnGateway, _BeforeAdmission
+
+    submit = NativeTurnGateway.submit
+
+    def unavailable(self, owner, command, **kwargs):
+        if command.request_id == rid("act-1"):
+            raise _BeforeAdmission(Problem(503, "NATIVE_EXECUTION_UNAVAILABLE", "synthetic: still starting",
+                                           not_dispatched=True), command.request_id, server_following=True)
+        return submit(self, owner, command, **kwargs)
+
+    monkeypatch.setattr(NativeTurnGateway, "submit", unavailable)
+    for _ in range(3):
+        assert relay.post("act-1", "先做這個").json() == HELD
+        relay.now[0] += LATEST_STALE_SECONDS - 50  # act-1's relay polls again before its name goes stale
+    assert relay.post("act-2", "再做這個").json() == HELD
+    assert rid("act-2") not in relay.env.case.remote.records
+
+
+def test_a_message_named_first_that_stopped_polling_or_was_refused_holds_no_one(relay, monkeypatch):
+    not_admitted_once(monkeypatch, "act-1")
+    assert relay.post("act-1", "先做這個").json() == HELD
+    assert relay.post("act-2", "再做這個").json() == HELD
+    relay.now[0] += LATEST_STALE_SECONDS  # act-1's relay never polled again
+    assert relay.post("act-2", "再做這個").json() != HELD
+    assert rid("act-2") in relay.env.case.remote.records and rid("act-1") not in relay.env.case.remote.records
+    # A message refused before admission is never sent again: the next one goes at once.
+    from shared_context.behavior_native_turn_api import NativeTurnGateway
+
+    submit = NativeTurnGateway.submit
+
+    def refuse(self, owner, command, **kwargs):
+        if command.request_id == rid("act-3", "conv_teams_b"):
+            raise Problem(403, "NATIVE_STATE_SCOPE", "synthetic refusal")
+        return submit(self, owner, command, **kwargs)
+
+    monkeypatch.setattr(NativeTurnGateway, "submit", refuse)
+    assert relay.post("act-3", "先做這個", chat="conv_teams_b").status_code == 403
+    assert relay.post("act-4", "下一步？", chat="conv_teams_b").json() != HELD
+    assert rid("act-4", "conv_teams_b") in relay.env.case.remote.records
+
+
+def test_a_refused_queue_answers_busy_and_is_not_resent(relay, monkeypatch):
+    # A turn ahead that is not this chat's newest (the workbench, a routine) can take the slot between the check and
+    # the submit; Hosted's refusal is final for that message.
+    monkeypatch.setattr("shared_context.native_teams_relay.TeamsRelay._held", lambda *args: None)
     relay.env.state["response_failure"] = 409
     assert relay.post("act-0", "先做這個").json()["state"] == "running"
     relay.env.state.update(response_failure=None, holder=rid("act-0"))
@@ -371,7 +642,7 @@ def test_a_refused_queue_answers_busy_and_is_not_resent(relay):
     assert busy.json() == {"state": "busy", "text": "Agent 正在忙，請稍後再傳。"}
     assert relay.post("act-1").json()["state"] == "busy"
     assert relay.env.case.remote.records[rid("act-1")].command.conversation_id == "conv-server-1"
-    assert len(submits(relay.env)) == 2 and len(relay.records.data) == 1
+    assert len(submits(relay.env)) == 2 and len(chats(relay.records)) == 1
 
 
 def test_a_message_while_the_selected_version_has_no_session_waits_and_is_sent_with_the_same_rid(relay, monkeypatch):
@@ -673,12 +944,16 @@ def test_flag_off_installs_no_route(responses_api):
     assert responses_api.case.client.post(PATH, json={}).status_code == 404
 
 
-@pytest.mark.parametrize("value", ['{"not-a-guid": "agent"}', "[]", "{}",
-                                   '{"%s": "a", "%s": "a"}' % (RELAY, STRANGER)])
+@pytest.mark.parametrize("value", ['{"not-a-guid": "agent"}', "[]", "{}", '{"%s": "bad id"}' % RELAY])
 def test_malformed_relay_settings_fail_startup(responses_api, value):
     with pytest.raises(ValueError):
         install_teams_relay_routes(responses_api.case.client.app, responses_api.case.composition,
                                    environ={ENABLED_ENV: "1", AGENTS_ENV: value}, records=InMemoryRepository())
+
+
+def test_an_old_and_a_new_relay_may_speak_for_the_same_agent():
+    value = json.dumps({RELAY: "agent-a", STRANGER: "agent-a"})
+    assert teams_relay_agents({ENABLED_ENV: "1", AGENTS_ENV: value}) == {RELAY: "agent-a", STRANGER: "agent-a"}
 
 
 
@@ -726,4 +1001,4 @@ def test_a_submit_refused_while_an_earlier_sdk_runtime_exits_is_polled_again():
         raise _BeforeAdmission(Problem(503, "NATIVE_EXECUTION_UNAVAILABLE", "OFFLINE", not_dispatched=True),
                                "teams-rid", server_following=True)
 
-    assert TeamsRelay._submit(SimpleNamespace(submit=refused), None, "teams-rid", None, "OFFLINE text") is None
+    assert TeamsRelay._submit(SimpleNamespace(submit=refused), None, "teams-rid", None, "OFFLINE text") == (None, False)

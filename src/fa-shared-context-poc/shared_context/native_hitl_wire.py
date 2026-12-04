@@ -60,13 +60,19 @@ NATIVE_HITL_FAILURE_GUIDANCE = {
     "NATIVE_HITL_ROUTINE_HUMAN_ONLY": (
         "排程只能由真人在對話裡請求後提出；這次是排程觸發或其他助理的回合，沒有出卡，也沒有建立排程。"
         "不要在這個回合再呼叫 propose_routine；需要時請在回覆裡說明，等使用者自己提出。"),
+    # ADR-0019 section 8 (Neal 2026-12-02): keys, connection strings and passwords never enter the conversation.
+    "NATIVE_HITL_SECRET_REFUSED": (
+        "這個呼叫會取出金鑰、連線字串或密碼這類秘密（例如 listKeys、regenerateKey，或 template 用到 list 開頭的函式），"
+        "FA 規定秘密不能進對話，所以沒有出卡，也沒有執行。讀資源請改用 get_resource 或 execute_query；"
+        "真的需要秘密時，請使用者自己到 Azure 入口網站取得，不要換別的方式再取。"),
 }
 
 
 def native_hitl_failure_feedback(code: str | None) -> str:
     if not isinstance(code, str) or code not in NATIVE_HITL_FAILURE_GUIDANCE:
         code = "NATIVE_HITL_AUTHORITY_UNAVAILABLE"
-    if code in {"NATIVE_HITL_NOT_STARTED", "NATIVE_HITL_RULES_CHANGED", "NATIVE_HITL_ROUTINE_HUMAN_ONLY"}:
+    if code in {"NATIVE_HITL_NOT_STARTED", "NATIVE_HITL_RULES_CHANGED", "NATIVE_HITL_ROUTINE_HUMAN_ONLY",
+                "NATIVE_HITL_SECRET_REFUSED"}:
         # Nothing ran, so a new call is not a resend of an unknown effect.
         return f"[{code}] {NATIVE_HITL_FAILURE_GUIDANCE[code]}"
     if code == "NATIVE_HITL_AUTHORITY_UNAVAILABLE":
@@ -126,6 +132,33 @@ def hitl_settings(environ=None):
             raise ValueError(name + " must be a positive integer")
         return int(value)
     return True, seconds(TTL_ENV, "600"), seconds(INTERACTIVE_TTL_ENV, "86400")
+
+
+# ADR-0020: the Hosted turn waiting on a background approval card reports it after 60 s; the API's own route is in
+# native_card_notice. One switch for both sides, default off.
+CARD_NOTICE_ENV = "FA_NATIVE_HITL_CARD_NOTICE"
+CARD_NOTICE_PATH = "/card-notices"
+
+
+def card_notice_enabled(environ=None):
+    return _switch(CARD_NOTICE_ENV, environ)
+
+
+# ADR-0020 section 3: a background turn's result also reaches the owner's Teams chat (native_result_notice,
+# native_result_event).
+RESULT_NOTICE_ENV = "FA_NATIVE_HITL_RESULT_NOTICE"
+RESULT_NOTICE_PATH = "/result-notices"
+
+
+def result_notice_enabled(environ=None):
+    return _switch(RESULT_NOTICE_ENV, environ)
+
+
+def _switch(name, environ):
+    value = (os.environ if environ is None else environ).get(name, "")
+    if value not in {"", "0", "1"}:
+        raise ValueError(name + " must be absent, 0 or 1")
+    return value == "1"
 
 
 def hitl_key(kind, tenant, team, *parts):

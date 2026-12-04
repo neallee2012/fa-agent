@@ -363,6 +363,8 @@ def test_bind_refusals_and_token_failures_log_their_reason(caplog, monkeypatch):
     cases = [
         (Toolbox([]), context(), "CAPABILITY_UNAVAILABLE", "reason=captured_tool_missing;listed=0;label_matches=0"),
         (Toolbox(approval="always"), context(), "CAPABILITY_UNAVAILABLE", "reason=approval_required"),
+        # A tool that reports no require_approval asks first (Neal 12-02), so a write tool missing it never runs unasked.
+        (Toolbox(approval=None), context(), "CAPABILITY_UNAVAILABLE", "reason=approval_required"),
     ]
     for toolbox, ctx, code, reason in cases:
         caplog.clear()

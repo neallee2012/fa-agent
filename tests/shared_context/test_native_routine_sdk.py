@@ -26,6 +26,7 @@ def test_real_sdk_keeps_scheduled_origin_and_reads_work_and_style_without_changi
     import _socket
 
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     monkeypatch.setenv("COPILOT_SKIP_CLI_DOWNLOAD", "1")
     for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):
         path = tmp_path / name.lower()

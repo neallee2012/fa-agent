@@ -204,6 +204,7 @@ def recovery_tool(options):
 
 
 def test_a_recovery_turn_gets_the_continuation_reader_and_the_operation_guard(local_env, monkeypatch, tmp_path):
+    monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "0")
     seen = []
 
     async def sdk(**options):
@@ -274,6 +275,7 @@ class Delegation:
 
 
 def test_a_recovery_with_delegation_binds_task_and_its_completion_check(local_env, monkeypatch, tmp_path):
+    monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "0")
     seen, delegation = [], Delegation()
 
     async def sdk(**options):
@@ -388,6 +390,7 @@ def test_reminders_use_the_agent_credential_and_only_the_agents_own_work(respons
     FakeRoutines.reminders_reply = reminders(IDENTITY.agent_id if owner == "own" else "other-agent")
     monkeypatch.setattr(native_routine_client, "NativeRoutineClient", FakeRoutines)
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
 
     async def sdk(**options):
         prompts.append(options["system_message"])
@@ -423,6 +426,7 @@ def test_a_scheduled_turn_may_read_the_work_it_names_as_related(harness, monkeyp
     from test_native_routine_turns import routine_request
 
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     related = watch_related(monkeypatch)
     install_executor(harness, monkeypatch, tmp_path, routine_client=routine_client())
     assert harness.invoke(submit("human-first")).status_code == 202
@@ -439,6 +443,7 @@ def test_a_recovery_turn_may_read_the_root_and_the_turn_it_continues(local_env, 
     from test_native_routine_context import routine_client
 
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     related = watch_related(monkeypatch)
     source, _ = recover(local_env, monkeypatch, tmp_path, offline_sdk, routine_client=routine_client())
     assert related == [{source.request_id}]
@@ -446,6 +451,7 @@ def test_a_recovery_turn_may_read_the_root_and_the_turn_it_continues(local_env, 
 
 def test_routines_without_any_client_report_the_reminders_as_not_configured(responses, monkeypatch, tmp_path):
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     install_executor(responses, monkeypatch, tmp_path)
     receipt = run_turn(responses, submit())
     part = next(part for part in receipt.observed_assembly.parts if part.name == "reminders")
@@ -460,6 +466,7 @@ def guarded_names(monkeypatch):
 
 @pytest.mark.parametrize("review", [False, True])
 def test_the_turn_tools_are_guarded_only_when_a_human_review_runs(responses, monkeypatch, tmp_path, review):
+    monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "0")
     import httpx
     from shared_context.native_hitl_runtime import NativeHitlClient
 
@@ -476,6 +483,7 @@ def test_the_tools_of_a_scheduled_turn_are_guarded_without_a_human_review(harnes
     from test_native_routine_turns import routine_request
 
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     names = guarded_names(monkeypatch)
     install_executor(harness, monkeypatch, tmp_path, routine_client=routine_client())
     assert harness.invoke(submit("human-first")).status_code == 202
@@ -497,6 +505,7 @@ def test_unreadable_reminders_leave_an_unknown_part_and_a_prompt_note(responses,
     FakeRoutines.reminders_reply = Problem(503, "OFFLINE_UNAVAILABLE", "OFFLINE reminders unavailable")
     monkeypatch.setattr(native_routine_client, "NativeRoutineClient", FakeRoutines)
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
 
     async def sdk(**options):
         prompts.append(options["system_message"])
@@ -528,6 +537,7 @@ def test_a_recovery_may_read_the_root_and_the_turn_it_continues_even_when_they_d
     from test_native_routine_context import routine_client
 
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     related = watch_related(monkeypatch)
     entry = native_sdk.NativeSdkExecutor.__call__
 

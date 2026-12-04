@@ -101,4 +101,34 @@ TEAMS = ConnectorRef(
     private_network=False,
 )
 
-CONNECTORS = MappingProxyType({ref.id: ref for ref in (TEAMS,)})
+# ADR-0019: Microsoft's hosted ARM MCP server (public preview), acting with the consenting account's delegated Azure
+# permissions; that account's role assignments are the scope. Tool names match the server's tools/list (ArmMcpService
+# 1.347.0.0, read 2026-12-02); start_pricesheet_download and get_pricesheet_status stay closed. The URL ends in "/"
+# because Foundry stores a root URL that way and connector_servers compares it exactly (dev read-back 2026-12-03).
+ARM = ConnectorRef(
+    id="arm",
+    display_name="Azure Resource Manager",
+    server_url="https://mcp.management.azure.com/",
+    authentication=CustomOAuth2(
+        app_setting="FA_CONNECTOR_ARM_CLIENT_ID",
+        scopes=("api://22bfbae3-f4e7-485f-be43-8cee15065084/MCP.Access", "offline_access")),
+    read=ConnectorEntry(
+        server_label="arm_read",
+        allowed_tools=(
+            "generate_query", "validate_query", "execute_query", "get_resource", "list_resource_and_action_types",
+            "get_resource_type_schema", "get_resource_action_schema", "whatif_deployment", "get_deployment_status",
+            "get_async_operation_status", "query_costs", "query_aks_costs", "get_retail_prices"),
+        default_approval="never"),
+    write=ConnectorEntry(
+        server_label="arm_write",
+        allowed_tools=("create_or_update_resource_group", "create_or_update_resource", "execute_resource_action",
+                       "create_deployment", "cancel_deployment"),
+        default_approval="always"),
+    revoke_url="https://entra.microsoft.com",
+    disclosure=("Azure Resource Manager 用同意連線的那個 Microsoft 帳號的 Azure 權限讀取和變更資源。"
+                "Agent 能讀到、改到的範圍等於那個帳號的權限，請用只有需要範圍權限的帳號同意。"),
+    # Public endpoint; toolbox reach to it in private mode is unverified (ADR-0019 section 2).
+    private_network=False,
+)
+
+CONNECTORS = MappingProxyType({ref.id: ref for ref in (TEAMS, ARM)})

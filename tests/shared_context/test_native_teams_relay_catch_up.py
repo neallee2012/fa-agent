@@ -10,7 +10,7 @@ import pytest
 from shared_context.behavior_native_turn_wire import NATIVE_REQUEST, NativeReceipt
 from shared_context.behavior_team_registry import resolve_agent_scope
 from shared_context.errors import Problem
-from shared_context.native_teams_relay import CATCH_UP_CUT, CHAT_PARTITION, REPLY_UTF16_BYTES, Chat
+from shared_context.native_teams_relay import CATCH_UP_CUT, CHAT_PARTITION, LEASE_SECONDS, REPLY_UTF16_BYTES, Chat
 from test_native_teams_relay import RELAY, STRANGER, complete, relay, rid
 from test_native_responses_api import responses_api
 from test_native_turn_api import native_api
@@ -46,7 +46,7 @@ def chat(relay, monkeypatch):
         env.case.remote.records[rid(activity, chat)] = NativeReceipt.model_validate(
             {**original.model_dump(), "status": "unknown", "dispatch": None})
 
-    def later(seconds=200):
+    def later(seconds=LEASE_SECONDS + 100):
         relay.now[0] += seconds
 
     agent_id = env.case.remote.target.agent_id
@@ -95,7 +95,7 @@ def test_a_relay_that_never_acknowledges_gets_todays_replies_and_nothing_is_reco
     chat.finish("act-1", "三件事。")
     assert ask(chat, "act-2", "下一步？", "先寫測試。") == {"state": "done", "text": "先寫測試。"}
     assert ask(chat, "act-3", "還有嗎？", "沒有了。") == {"state": "done", "text": "沒有了。"}
-    assert [key[:3] for _, key in chat.records.data] == ["tc-"]
+    assert sorted(key[:3] for _, key in chat.records.data) == ["tc-", "tq-"]  # no tp- row
     # The same relay after its upgrade: nothing old is replayed, its own late replies are carried from now on.
     chat.acks = True
     assert chat.post("act-4", "再一件？").json() == {"state": "running", "text": RUNNING}
@@ -174,7 +174,7 @@ def test_a_new_conversation_still_gets_the_reply_and_no_other_caller_clears_it(c
     scope = resolve_agent_scope(composition.runtime.store, composition.config, chat.env.case.remote.target.agent_id)
     partitions = {partition for partition, _ in chat.records.data}
     assert partitions == {CHAT_PARTITION.format(tenant=scope.tenant_id, team=scope.team_id)}
-    assert sorted(row[:3] for _, row in chat.records.data) == ["tc-", "tc-", "tp-"]
+    assert sorted(row[:3] for _, row in chat.records.data) == ["tc-", "tc-", "tp-", "tq-", "tq-"]
 
 
 def test_catch_up_never_changes_the_teams_chat_row_an_older_api_reads(chat):
@@ -193,7 +193,7 @@ def test_catch_up_never_changes_the_teams_chat_row_an_older_api_reads(chat):
     composition = chat.env.case.composition
     agent_id = chat.env.case.remote.target.agent_id
     scope = resolve_agent_scope(composition.runtime.store, composition.config, agent_id)
-    assert Chat(chat.records, scope, agent_id, row).conversation_id() == after.payload["conversation_id"]
+    assert Chat(chat.records, scope, agent_id, RELAY, "conv_teams_a").conversation_id() == after.payload["conversation_id"]
 
 
 def test_a_concurrent_write_during_clearing_keeps_both_changes(chat, monkeypatch):

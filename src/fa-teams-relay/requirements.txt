@@ -1,14 +1,16 @@
 # Full closure, pinned, installed with --no-deps + pip check (see Dockerfile).
-# The azure-ai-agentserver-* 2.2.0 closure is the one the 10-10 Teams echo probe built and ran on dev;
-# httpx/httpcore (2024-12 / 2025-04 releases) are the relay's only additions and need nothing outside it.
+# The E1 probe's closure (scripts/teams-activity-probe/requirements.txt, built and run on dev 2026-12-02) plus
+# httpx/httpcore, the relay's only additions, which need nothing outside it.
 aiohappyeyeballs==2.7.1
 aiohttp==3.14.3
 aiosignal==1.4.0
+annotated-types==0.8.0
 anyio==4.15.1
 asgiref==3.12.1
 attrs==26.1.0
-azure-ai-agentserver-core==2.2.0
-azure-ai-agentserver-responses==2.2.0
+azure-ai-agentserver-activity==1.0.0
+azure-ai-agentserver-core==2.3.0
+azure-ai-agentserver-invocations==1.3.0
 azure-core-tracing-opentelemetry==1.0.0b13
 azure-core==1.41.0
 azure-identity==1.26.0
@@ -28,6 +30,9 @@ Hypercorn==0.18.0
 hyperframe==6.1.0
 idna==3.20
 isodate==0.7.2
+microsoft-agents-activity==1.9.0
+microsoft-agents-authentication-msal==1.9.0
+microsoft-agents-hosting-core==1.9.0
 microsoft-opentelemetry==1.3.9
 msal-extensions==1.3.1
 msal==1.39.0
@@ -64,10 +69,14 @@ propcache==0.5.4
 protobuf==7.36.2
 psutil==7.2.2
 pycparser==3.0
+pydantic==2.14.4
+pydantic_core==2.50.5
 PyJWT==2.15.1
+python-dotenv==1.2.4
 requests-oauthlib==2.0.0
 requests==2.34.2
 starlette==1.7.0
+typing-inspection==0.4.5
 typing_extensions==4.16.0
 urllib3==2.8.0
 wrapt==1.17.3

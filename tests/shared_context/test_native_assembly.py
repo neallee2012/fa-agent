@@ -841,6 +841,7 @@ def test_reminders_overlap_capability_binding_and_keep_their_failure_handling(re
     from shared_context.native_routine_client import NativeRoutineClient
 
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     request, _, _ = skill_request(submit())
     reading, events, prompts = asyncio.Event(), [], []
 
@@ -901,6 +902,7 @@ def test_an_early_reminders_read_stops_with_a_failed_bind_and_its_own_failure_st
     from shared_context.native_routine_client import NativeRoutineClient
 
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     request, _, _ = skill_request(submit())
     reading, events, prompts = asyncio.Event(), [], []
 

@@ -1,5 +1,6 @@
 """Local journal and real signed N2 API, with only the Hosted transport replaced."""
 
+import os
 import asyncio
 import hashlib
 import json
@@ -75,7 +76,11 @@ def test_existing_command_without_lane_row_is_never_upgraded(tmp_path):
 
 
 @pytest.fixture
-def native_console(request, tmp_path, signing_key):
+def native_console(request, tmp_path, signing_key, monkeypatch):
+    # General workbench tests are not stubbed for reminder refresh. Keep the default-on flag
+    # from creating POST /reminders during progress(); routine_console sets "1" first.
+    if os.environ.get("FA_NATIVE_ROUTINES_ENABLED") != "1":
+        monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "0")
     loop = asyncio.new_event_loop()
     api = request.getfixturevalue("native_api")
     c = api.c
@@ -226,7 +231,7 @@ def test_a_finished_sender_remains_editable_while_queued_delivery_is_observed(na
     task = next(row for row in settled.json()["tasks"] if row["task_id"] == original.request_id)
     assert task["native_receipt"]["queued_relay"]["status"] == outcome
     assert task["native_receipt"]["status"] == "completed" and task["reply"]["data"]["text"] == c.api.remote.text
-    assert all(method == "GET" for method, _path, _body in c.calls[before:])
+    assert all(method == "GET" or (method == "POST" and _path.endswith("/reminders")) for method, _path, _body in c.calls[before:])
 
 
 def test_a_delegated_reply_past_its_review_deadline_is_marked_unconfirmed_and_still_awaited(native_console):
@@ -255,7 +260,7 @@ def test_a_delegated_reply_past_its_review_deadline_is_marked_unconfirmed_and_st
     assert overdue.json()["composer"]["awaiting_agent_reply"] is True, "the reply is still read when it comes"
     assert overdue.json()["composer"]["peer_reply_overdue"] is True
     assert any(path.endswith("/requests/peer-reply-never") for _method, path, _body in c.calls[before:])
-    assert all(method == "GET" for method, _path, _body in c.calls[before:])
+    assert all(method == "GET" or (method == "POST" and _path.endswith("/reminders")) for method, _path, _body in c.calls[before:])
 
 
 def test_native_draft_read_and_download_retain_the_original_m3_bytes_without_a_write(native_console):

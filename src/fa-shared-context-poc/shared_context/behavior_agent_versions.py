@@ -484,6 +484,10 @@ _ENVIRONMENT_FLAGS = frozenset({
     "FA_NATIVE_COMPACTION_PERCENT",
     # ADR-0011 long-term memory backend (behavior_private_memory.BACKEND_ENV) and its extraction chat deployment.
     "FA_MEMORY_BACKEND", "FA_MEMORY_EXTRACTION_MODEL",
+    # ADR-0020 background card report (README#card-notice); unset or "0" sends none.
+    "FA_NATIVE_HITL_CARD_NOTICE",
+    # ADR-0020 background turn's result report (README#result-notice); unset or "0" sends none.
+    "FA_NATIVE_HITL_RESULT_NOTICE",
 })
 
 

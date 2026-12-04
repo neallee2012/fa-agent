@@ -2386,6 +2386,24 @@ test("a Teams send card shows its target path as an ID and the whole message bef
   assert.equal(ui.calls.some(call=>call.method==="POST"),false);
 });
 
+test("an ARM write card shows the resource id and the VM name and RG in the summary",async()=>{
+  const data=hitlAgent("agent-one"),view=hitlRead(data),pid=view.readback.approval.pending_id;
+  const request={actionName:"restart",scope:{type:"ResourceGroup",subscriptionId:"00000000-0000-4000-8000-000000000001",
+    resourceGroupName:"rg-fa-demo-dev"},providerNamespace:"Microsoft.Compute",apiVersion:"2024-07-01",
+    resourceSegments:[{resourceType:"virtualMachines",resourceName:"vm-fa-demo2"}]};
+  const arm="/subscriptions/00000000-0000-4000-8000-000000000001/resourceGroups/rg-fa-demo-dev/providers/Microsoft.Compute/virtualMachines/vm-fa-demo2";
+  Object.assign(view.readback.pending.command.action,{category:"mcp",tool:"execute_resource_action",
+    target:"connector-arm/execute_resource_action",arguments:{request}});
+  view.readback.pending.command.review={rules_revision:0,source:"toolbox",outcome:"ask",reason:"toolbox_always",
+    matched_rule_ids:[]};
+  const ui=await open(data,{now:Date.parse(when),hitl:async()=>({ok:true,json:async()=>copy(view)})});
+  await ui.tick();await ui.tick();
+  assert.equal(hitlNodes(ui,"data-hitl-summary",pid)[0].textContent,
+    "要使用 Toolbox 工具：execute_resource_action（vm-fa-demo2，rg-fa-demo-dev）");
+  assert.equal(hitlNodes(ui,"data-hitl-target",pid)[0].textContent,`目標（路徑／ID，未換成名稱）：${arm}`);
+  assert.deepEqual(JSON.parse(hitlNodes(ui,"data-hitl-arguments",pid)[0].textContent),{request});
+});
+
 test("an older review never quotes a newer Team rule as its original reason",async()=>{
   const data=hitlChat(),view=hitlRead(data),pid=view.readback.approval.pending_id;
   view.rules.revision=2;view.rules.etag="rules-2";
@@ -12718,6 +12736,8 @@ test("routine from chat: an interval card shows its interval, the next three run
   const reason=hitlNodes(ui,"data-hitl-reason",pid)[0].textContent;
   assert.match(reason,/一天最多執行 24 次，每次都會用模型額度；前一次還沒結束或晚了半個間隔，這一次就跳過、不補跑。/);
   assert.match(reason,/執行中這段對話要等它跑完才能送新訊息/);
+  assert.match(reason,/批准後每 60 分鐘到點在這個對話自動執行/);
+  assert.doesNotMatch(reason,/每天/,"an interval routine is not a daily one");
   hitlNodes(ui,"data-hitl-choice","allow_once")[0].events.click();await ui.tick();await ui.tick();
   assert.equal(posts.length,1);
   assert.deepEqual(hitlNodes(ui,"data-hitl-record",pid)[0].children.map(node=>node.textContent),

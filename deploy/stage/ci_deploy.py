@@ -152,6 +152,7 @@ def check():
     api_faults()
     api_capability_limit()
     api_skill_limit()
+    api_alert_retry_cap()
     realtime()
     feed_config()
     api_secrets()
@@ -589,6 +590,22 @@ def api_capability_limit():
         raise SystemExit("api_environment: FA_CAPABILITY_SELECTION_MAX must be an integer from 1 to "
                          f"{CAPABILITY_BOUND}")
     return value is not None and int(value) > CAPABILITY_DEFAULT
+
+
+def api_alert_retry_cap():
+    """FA_ALERT_RETRY_BACKOFF_MAX_SECONDS, checked as the API checks it at startup (native_alerts.retry_cap_seconds; the
+    API reads it only with FA_ALERT_INGRESS=1). With the alert ingress on, the cap must reach the Hosted idle timeout,
+    or a stuck alert RID keeps the old session from idling and no release can replace it (ADR-0018, #1399)."""
+    environment = STAGE["api_environment"]
+    value = environment.get("FA_ALERT_RETRY_BACKOFF_MAX_SECONDS")
+    if value is not None and (not isinstance(value, str) or re.fullmatch(r"[1-9][0-9]{0,5}", value) is None
+                              or not 60 <= int(value) <= 86400):
+        raise SystemExit("api_environment: FA_ALERT_RETRY_BACKOFF_MAX_SECONDS must be whole seconds from 60 to 86400")
+    cap = 900 if value is None else int(value)
+    idle = STAGE["hosted_idle_timeout_seconds"]
+    if environment.get("FA_ALERT_INGRESS") == "1" and cap < idle:
+        raise SystemExit(f"api_environment: FA_ALERT_INGRESS=1 needs FA_ALERT_RETRY_BACKOFF_MAX_SECONDS >= the Hosted idle "
+                         f"timeout ({idle}); it is {cap}, so a stuck alert could keep the old version from being replaced")
 
 
 def api_skill_limit():

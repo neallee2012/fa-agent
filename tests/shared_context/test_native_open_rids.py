@@ -428,3 +428,63 @@ def test_an_unconfirmed_set_read_is_retried_like_an_unconfirmed_write(local_env,
     with TestClient(create_host(SimpleNamespace(identity=IDENTITY), native_runtime=runtime)) as client:
         prepare(Harness(runtime, sdk, client))
         client.portal.call(scenario)
+
+
+def _poison(identity, monkeypatch, rid, *, sid=None, fault="digest"):
+    """An accepted receipt as the platform State store returned dev's alert turn on 2026-12-04: one digested value
+    rewritten, so it no longer matches its digests (ADR-0018 實作). ``fault="token"``: a different inconsistency."""
+    runtime = _runtime(identity, monkeypatch)
+
+    async def write():
+        async with FoundryStateStore(TURNS_STORE) as store:
+            sample = _decode((await store.get_item("rid:history-000")).value, _Rid)
+            stored = _json(_clone(sample, rid, status="accepted", result=None,
+                                  hosted_session_id=sid or identity.session_id))
+            if fault == "digest":
+                stored["receipt"]["command"]["content"] += " "
+            else:
+                stored["run_token"] = "token-of-a-started-turn"
+            await store.create_item("rid:" + rid, stored)
+        await native_open_rids.add(runtime, (rid,))
+
+    with TestClient(create_host(SimpleNamespace(identity=identity), native_runtime=runtime)) as client:
+        client.portal.call(write)
+
+
+def _follow_v3_after(history, monkeypatch, fault, *, full_scan=False):
+    _, etag, _ = _follow(V2, IDENTITY.session_id, history.etag, monkeypatch, request_id="follow-v2",
+                         settled=(GHOST,))
+    _poison(V2, monkeypatch, "poisoned-alert", fault=fault)
+    if full_scan:
+        runtime = _runtime(V2, monkeypatch)
+        with TestClient(create_host(SimpleNamespace(identity=V2), native_runtime=runtime)) as client:
+            client.portal.call(native_open_rids.check_hold, runtime, V2.session_id, "another-hold")
+    ready, _, _ = _follow(V3, V2.session_id, etag, monkeypatch, request_id="follow-v3", settled=(GHOST,))
+    return ready
+
+
+@pytest.mark.parametrize("full_scan", [False, True])
+def test_a_dead_receipt_never_blocks_a_follow_and_stays_in_the_set(history, monkeypatch, caplog, full_scan):
+    with caplog.at_level("WARNING"):
+        ready = _follow_v3_after(history, monkeypatch, "digest", full_scan=full_scan)
+    assert ready["state"] == "ready", ready
+    assert "FA_NATIVE_RID_UNDECODABLE request_id_prefix=poisoned" in caplog.text
+    assert "poisoned-alert" in _open_set(V3, monkeypatch).rids
+
+
+def test_any_other_receipt_inconsistency_still_stops_the_follow(history, monkeypatch, caplog):
+    """Only the digest mismatch of an accepted receipt is dead; a token on an accepted one may be a live turn."""
+    with caplog.at_level("WARNING"):
+        refused = _follow_v3_after(history, monkeypatch, "token")
+    assert refused.get("error", {}).get("code") == "NATIVE_STATE_INVALID", refused
+    assert "FA_NATIVE_RID_UNDECODABLE" not in caplog.text
+
+
+def test_the_unfinished_sessions_listing_passes_a_dead_receipt(history, monkeypatch):
+    from shared_context.native_environment_abandon import unfinished_sessions
+
+    _poison(IDENTITY, monkeypatch, "poisoned-alert", sid="offline-poisoned-session")
+    runtime = _runtime(IDENTITY, monkeypatch)
+    with TestClient(create_host(SimpleNamespace(identity=IDENTITY), native_runtime=runtime)) as client:
+        listed = client.portal.call(unfinished_sessions, runtime)
+    assert listed.session_ids == (GHOST,) and listed.complete

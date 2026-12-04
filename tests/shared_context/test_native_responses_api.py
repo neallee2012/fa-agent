@@ -148,7 +148,7 @@ def responses_api(native_api, monkeypatch, signing_key):
                     hosted_session_id=original.hosted_session_id, execution_hosted_session_id=original.hosted_session_id,
                     conversation_id=original.conversation_id, capture=original.capture,
                     capture_digest=original.capture_digest, last_turn=0, last_request_id=None,
-                    inflight_request_id=state["holder"] or original.request_id,
+                    inflight_request_id=state["holder"] or state.get("inflight"),
                 ))
         if isinstance(command, NativeResponseNotStarted):
             raise AssertionError("Unproven HTTP refusal must not close the original accepted receipt")
@@ -795,6 +795,7 @@ def test_template_options_do_not_read_responses_eligibility_after_scope_revocati
 def routine_flags(monkeypatch):
     """Set before the app is built, which installs the routine routes only when the flags are on."""
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     monkeypatch.setenv("FA_NATIVE_ROUTINE_CLOCK", "api")
 
 

@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 from pathlib import Path
+import re
 from time import monotonic, perf_counter, time
 from typing import Annotated, Awaitable, Callable, Literal
 from uuid import uuid4
@@ -27,7 +28,7 @@ from azure.ai.agentserver.core.tasks import (
 # core 2.2.0 still raises this outside the handler without exporting it from tasks.
 from azure.ai.agentserver.core.tasks._client import TransportClassifiedError
 from azure.core.exceptions import AzureError
-from pydantic import Field, model_validator
+from pydantic import Field, ValidationError, model_validator
 
 from .backup_models import MAX_BACKUP_BYTES
 from .behavior_timing import elapsed_timing, phase_timing, timing_id, work_timing
@@ -111,6 +112,7 @@ _RECORD_READS = frozenset({
     "read", "conversation", "history", "result", "hitl-reviews", "received", "memory_candidate", "append_read",
     "progress", "turn_status", "images", "image", "continuation", "prewarm"})
 log = logging.getLogger(__name__)
+_FIELD_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 # A read this admission has not done yet (``None`` is a real result: no conversation).
 _UNREAD = object()
 
@@ -174,11 +176,41 @@ def _fit_assembly(assembly, *required):
     return None
 
 
-def _decode(value, model):
+def _decode(value, model, *, logged=True):
     try:
         return model.model_validate_json(json.dumps(value, ensure_ascii=False, allow_nan=False))
-    except (ValueError, TypeError):
+    except (ValueError, TypeError) as error:
+        if logged:
+            # Locations and types only: a FA field name or an index, other keys (free-form data) masked; no values.
+            errors = [(".".join(str(part) if isinstance(part, int) or _FIELD_NAME.fullmatch(part) else "*"
+                                for part in item["loc"]), item["type"])
+                      for item in (error.errors(include_url=False, include_context=False, include_input=False)
+                                   if isinstance(error, ValidationError) else ())]
+            log.warning("FA_NATIVE_STATE_INVALID model=%s exception_type=%s errors=%s",
+                        model.__name__, type(error).__name__, errors)
         raise Problem(409, "NATIVE_STATE_INVALID", "the saved native state has an invalid shape") from None
+
+
+# NativeReceipt.original_material, as pydantic reports it on the receipt itself.
+_MATERIAL_MISMATCH = (("receipt",), "value_error",
+                      "Value error, The receipt must retain the exact original request and capture")
+
+
+def _dead_receipt(value):
+    """True for a stored ``accepted`` receipt whose one fault is that its material no longer matches its own digests
+    (the State store rewrote a value at the create, ADR-0018 實作). Anything else, including a shape this image does not
+    know (a newer image's live receipt, ``extra="forbid"``), is not dead."""
+    receipt = value.get("receipt") if isinstance(value, dict) else None
+    if not isinstance(receipt, dict) or receipt.get("status") != "accepted":
+        return False
+    try:
+        _Rid.model_validate_json(json.dumps(value, ensure_ascii=False, allow_nan=False))
+    except ValidationError as error:
+        return [(item["loc"], item["type"], item["msg"]) for item in error.errors(
+            include_url=False, include_context=False, include_input=False)] == [_MATERIAL_MISMATCH]
+    except (ValueError, TypeError):
+        return False
+    return False
 
 
 def _input_rid(ctx):
@@ -1192,14 +1224,32 @@ class NativeTurnRuntime:
                 return
             await clients.stores.pop(name).aclose()
 
-    def _check_rid(self, item, rid):
+    def _check_rid(self, item, rid, *, logged=True):
         if item is None:
             raise Problem(404, "NATIVE_RID_MISSING", "the RID is not visible; this does not prove nonacceptance")
-        value = _decode(item.value, _Rid)
+        value = _decode(item.value, _Rid, logged=logged)
         if (item.key != f"rid:{rid}" or value.receipt.request_id != rid
                 or value.receipt.agent_id != self.identity.agent_id or not item.etag):
             raise Problem(403, "NATIVE_STATE_SCOPE", "the receipt belongs to another Agent or request")
         return _Versioned(value, item.etag)
+
+    def _scanned_rid(self, item, rid):
+        """``_check_rid`` for a scan or read of stored receipts: None for a dead receipt (``_dead_receipt``).
+
+        A dead receipt never ran and never will: every start path decodes it from the store first and stops at the
+        same 409 (``_handle_turn``, and on the Responses lane ``_original`` and the slot's re-read), so passing it lets
+        no work overlap. It stays in the open-RID set and every read still refuses it. An admission still marked for it
+        (``admitting``) is not cleared here: ``_settle_admission`` reads it again."""
+        try:
+            return self._check_rid(item, rid, logged=False)
+        except Problem as error:
+            if error.body["error"]["code"] != "NATIVE_STATE_INVALID":
+                raise
+            if not _dead_receipt(item.value):
+                _decode(item.value, _Rid)
+                raise
+            log.warning("FA_NATIVE_RID_UNDECODABLE request_id_prefix=%s", rid[:8])
+            return None
 
     async def _rid(self, rid):
         async with self._store(TURNS_STORE) as store:
@@ -1210,7 +1260,11 @@ class NativeTurnRuntime:
         the stall rule (``started``) first (ADR-0009 §7a); any other receipt costs no extra read."""
         from .native_left_receipts import observe_left
 
-        original = await self._rid(rid)
+        async with self._store(TURNS_STORE) as store:
+            original = self._scanned_rid(await store.get_item(f"rid:{rid}"), rid)
+        if original is None:
+            # ADR-0018 實作: a 409 like any undecodable state, marked so the API can tell it from one that may run.
+            raise Problem(409, "NATIVE_STATE_INVALID", "this receipt can never be read or run", receipt_undecodable=True)
         if cid is not None:
             self._address(original.value.receipt, cid)
         if await observe_left(self, original):
@@ -1481,9 +1535,10 @@ class NativeTurnRuntime:
         return await self._submit(request)
 
     async def receive_routine(self, request: NativeRoutineSubmit):
+        from .native_hitl_wire import hitl_settings
         from .native_routine_wire import native_routines_enabled
 
-        if not native_routines_enabled():
+        if not native_routines_enabled() or not hitl_settings()[0]:
             raise Problem(403, "NATIVE_ROUTINES_DISABLED", "native routine admission is not enabled")
         request = NativeRoutineSubmit.model_validate_json(request.model_dump_json())
         if request.routine.agent_id != self.identity.agent_id:
@@ -1515,6 +1570,11 @@ class NativeTurnRuntime:
         failure); returns the marked (record, ETag) and the conversation's (meta, ETag) it checked."""
         if request.state_profile == NATIVE_RESPONSES_PROFILE and not self.responses_enabled:
             raise Problem(403, "NATIVE_TURNS_DISABLED", "the Responses handler is not enabled")
+        from .native_routine_wire import store_stable
+        # Only a new RID: a receipt already saved replays and reads as before (ADR-0018 實作).
+        if isinstance(request, NativeRoutineSubmit) and not store_stable(request.routine.trigger_data):
+            raise Problem(422, "NATIVE_ROUTINE_INVALID",
+                          "routine trigger data must not hold nulls, whole-number floats or integers beyond 2**53-1")
         await self._require_original_session(request=request, known=agent)
         if self.preflight is not None:
             self.preflight(request.capture)

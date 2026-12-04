@@ -73,16 +73,23 @@ TeamsRelay                     # 部署設定，每個 FA Agent 一筆，不存 
                    # Team 和主人 oid 從 Agent 的 Team 登記讀，不另填
 
 RelayTurn                      # relay → FA API；同一則訊息每次內容都一樣，可以重打
-  activity_id      body metadata.ActivityId
-  chat_id          body conversation（平台的 conversation id）
-  user_oid         header x-agent-user-id
+  activity_id      Activity 版：activity.id；Responses 版：body metadata.ActivityId
+  chat_id          Activity 版：activity.conversation.id；Responses 版：body conversation（平台的 conversation id）
+  user_oid         header x-agent-user-id（Activity 版從 SDK 的 get_request_context().user_id 讀）
   text             這則訊息的文字
 
 RID（不存）  tr-<sha256(relay_oid | chat_id | activity_id)[:40]>   # 43 字元，符合 sc/models.py 的 ID_PATTERN
 
-TeamsChat                      # 一個平台 conversation 一列，只建一次，不改不刪
-  key              tc-<sha256(relay_oid | chat_id)[:40]>
+TeamsChat                      # 一個平台 conversation 每一代一列，只建一次，不改不刪
+  key              tc-<sha256(relay_oid | chat_id)[:40]>；reset 過的對話是 tc-<sha256(relay_oid | chat_id | 最新的 reset RID)[:40]>
   conversation_id  FA 的 CID
+
+TeamsChatReset                 # 和 TeamsChat 同一個 Team partition，另一列；只用 ETag CAS 改，不刪（TA1，決定 4）
+  key              tn-<sha256(relay_oid | chat_id)[:40]>
+  resets           這段對話的 /foundry_new_preview 訊息 RID，最多 8 筆，最新的在最後
+
+RelayReset                     # relay → FA API，POST /teams-relay/v1/resets（TA1）
+  activity_id、chat_id、user_oid
 
 TeamsPending                   # 和 TeamsChat 同一個 Team partition，另一列；建立後只用 ETag CAS 改，不刪
   key              tp-<sha256(relay_oid | agent_id | 主人 oid)[:40]>
@@ -104,9 +111,11 @@ RelayAck                       # relay → FA API，POST /teams-relay/v1/acks
 
 - RID 由對話和 `ActivityId` 算出，同一則訊息不管重打幾次都是同一個 RID（不同對話的同一個 `ActivityId` 是不同回合），不需要新的去重表。唯一的去重仍是既有的 Hosted `rid:<RID>` 建立或讀回（`sc/native_turns.py`，同 RID 不同內容回 409 `NATIVE_RID_CONFLICT`）。
 - `TeamsChat` 存在只因為 FA 的 CID 是第一個回合時由平台建立（`sc/behavior_native_responses_api.py` 的 `submit_native_turn`，`conversation_id` 為空時呼叫 `create_conversation`），而平台的 conversation id 不是 FA 的 ID 格式，需要一筆對照。
-- 和上一版相比刪掉了 `TeamsDelivery`、Teams 簽章驗證和主動送訊：回覆放在同一個 HTTP 回應裡，由平台送到 Teams，FA 不碰 Teams 的送訊 API，所以沒有「同一則回覆送兩次」的問題。
+- 和上一版相比刪掉了 `TeamsDelivery`、Teams 簽章驗證和主動送訊：回覆放在同一個 HTTP 回應裡，由平台送到 Teams，FA 不碰 Teams 的送訊 API，所以沒有「同一則回覆送兩次」的問題。例外（[ADR-0020](adr/0020-pending-card-notify.md)，程式預設關、dev 未驗）：API 身分呼叫 relay 的 `invocations` 時，relay 在主人的個人聊天主動送一則訊息，內容只能是固定格式的背景批准卡通知，或 API 組好的背景回合結果。結果那一種要等 ADR-0020 第六、七片才會有人送。
 
 `chat_id` 選平台的 `conversation` 而不是 `ActivityProtocolConversationId`：使用者打 `/foundry_new_preview` 時平台會換新 conversation（已實測），用它當 key，FA 也跟著開新對話，畫面上說「Conversation reset」而 FA 還接著舊對話的錯位就不會發生（推論）。這是預設，Neal 可改（決定第 4 項）。
+
+**Activity 版（TA1，2026-12-02）。** 原生 Activity 的 relay 沒有平台的 `conversation`，也沒有 `x-agent-conversation-id` header（E1，[計畫 Appendix A](teams-activity-relay-plan.md#appendix-a-prototype-evidence)），`chat_id` 只能取 `activity.conversation.id`。`/foundry_new_preview` 會以文字進 relay，Teams 的對話 id 不變（E1）。Neal 12-02 決定維持決定 4：relay 認出這個指令文字（去頭尾空白後全文相同），打 `POST /teams-relay/v1/resets`；API 在 `TeamsChatReset` 記下這則訊息的 RID，之後這段對話的 `TeamsChat` key 換成含最新 reset RID 的新 key，所以下一則訊息開新的 FA 對話，舊對話留在工作台。`TeamsChat` 每一列仍只建一次、形狀不變；reset 時還在跑的舊回合之後的輪詢不補寫 `TeamsChat`，免得把新的一代綁回舊對話（代價見 [Shared Context README](../src/fa-shared-context-poc/README.md#teams-relay)「開新對話」）。Activity 版是另一個 relay agent，relay oid 不同，所以 dev 上既有的 Teams 對話換到它時各自從新的 FA 對話開始一次，舊 relay 的對話照舊。
 
 ### 每則訊息的流程
 
@@ -118,50 +127,53 @@ sequenceDiagram
     participant A as FA API
     participant V as FA Agent VM（ADR-0006，每 Agent 一台）
     U->>P: 傳訊息
-    P->>R: Responses 請求（x-agent-user-id、metadata.ActivityId、conversation）
-    loop 約每 3 秒，直到 done、needs_approval、busy、refused 或 110 秒
+    P->>R: message activity（x-agent-user-id、activity.id、conversation.id）
+    R-->>U: 正在輸入（馬上一次，之後 SDK 每 3 秒續送）；個人聊天改開串流，顯示「助理正在處理這則訊息。」
+    loop 約每 3 秒，直到 done、needs_approval、busy、refused 或 280 秒
         R->>A: POST relay 路由（relay 身分的 token＋RelayTurn）
         A->>A: 核 relay 身分；user_oid 等於主人；算 RID；讀 TeamsChat
         A->>V: 第一次：既有 submit_native_turn；之後只讀原回條
         A-->>R: RelayReply
     end
-    R-->>P: Responses 輸出（RelayReply.text）
-    P-->>U: 取代「Please wait…」
+    R->>P: send_activity（RelayReply.text；個人聊天以 streamType final 關掉串流），經 Bot Connector 送進同一段對話
+    P-->>U: 回覆
 ```
+
+上圖是 Activity 版（TA1）。舊的 Responses 版（`fa-teams-relay-a`，TA1 驗收後由 Neal 決定是否取消發布）收的是平台的 Responses 請求，等 110 秒，回覆放在同一個 HTTP 回應裡，畫面顯示「Please wait…」。Activity 版的 inbound 請求約 25 秒就被呼叫端關掉，handler 照樣跑完，回覆另經 Bot Connector 送出（E1），所以長回合的回覆會自己出現；每則訊息只送一則最終回覆（E1 沒看到 Teams 重送同一個 `activity.id`，relay 不另做程序內去重）。
 
 規則：
 
-1. **relay 只轉送。** 它讀 header 和 metadata、組 `RelayTurn`，用 relay agent 自己的 instance identity 取 FA API 的 token。這和 FA Agent 今天經 API 薄轉送讀寫 Team 資料用的是同一種 agent token（ADR-0006 第 3 節）。relay 不存任何東西、不叫模型、不碰 Teams API。
+1. **relay 只轉送。** 它讀 header 和 metadata、組 `RelayTurn`，用 relay agent 自己的 instance identity 取 FA API 的 token。這和 FA Agent 今天經 API 薄轉送讀寫 Team 資料用的是同一種 agent token（ADR-0006 第 3 節）。relay 不存任何東西、不叫模型；它只用 SDK 的 `send_activity` 回覆收到的這則訊息，不另外呼叫 Teams API。唯一的例外是上面 ADR-0020 的主動送訊（`continue_conversation`，只收 API 身分的 `invocations`，程式預設關、dev 未驗）。
 2. **API 先核 relay 身分。** token 的 oid 不在 `TeamsRelay` 設定裡就回 403，不送回合。
 3. **再核主人。** 平台沒帶 `x-agent-user-id` 時 relay 自己回同一句固定文字，不呼叫 API。`user_oid` 缺少或不等於這個 Agent 的 Team 主人 oid：回 `refused`，文字固定「這個助理只回應它的主人。」，不送回合、不記錄。沒有匿名或「預設主人」的退路。
 4. **RID 去重。** API 用 `tr-` RID 呼叫既有的 `submit_native_turn`；RID 已存在就只讀原回條，絕不開第二個回合；同一則訊息的兩個請求同時第一次送出時，後到的那個會因為已帶上剛寫的 CID 被 Hosted 回 409，API 改讀原回條回它的狀態。relay 的輪詢、平台可能的重送、relay VM 重啟後重打，都落在同一個 RID。
-5. **對話對照。** 有 `TeamsChat` 就帶它的 CID；沒有就以新對話送出，回合被接下後建立 `TeamsChat`（只建一次）。如果在兩者之間當掉，同一則訊息重打時從原回條讀出 CID 補寫；若使用者先傳了另一則新訊息，那則會開另一個 FA 對話。這不掉資料也不重送，舊對話留在工作台（推論，可接受）。
+5. **對話對照。** 有 `TeamsChat` 就帶它的 CID；沒有就以新對話送出，回合被接下後建立 `TeamsChat`（只建一次）。如果在兩者之間當掉，同一則訊息重打時從原回條讀出 CID 補寫；若使用者先傳了另一則新訊息，那則等前一則被收下後沿用它的 CID 並補寫 `TeamsChat`（規則 7），不會分成兩段；只有補寫本身也失敗、或前一則的記號已過期時，才可能另開一個 FA 對話，不掉資料也不重送，舊對話留在工作台。
 6. **互動回合。** Teams 來的回合算真人互動回合，批准照 #751 一直等使用者。
-7. **忙碌。** 同一個 Agent 的回合照既有排他佇列排隊，排著就是 `running`；佇列拒收時回 `busy`，文字固定「Agent 正在忙，請稍後再傳。」，不自動重送。
+7. **忙碌。** 同一個 Agent 的回合照既有排他佇列排隊，排著就是 `running`。Responses 對話一次只跑一則，前一則還沒結束時，Hosted 會拒收人送的新回合；所以 API 送出前先讀這段對話的 slot：被這個 session 還沒結束的回合占著時，這則先不送、回 `running`（`not_dispatched`），relay 照常輪詢，前一則一結束就送出，兩則都會回覆、順序不變（Neal 2026-12-02「要，改成排隊」，TA1 Lane 8）。前一則是主人的、還沒送進平台時，API 先替它補送（同一個 RID），免得沒人推它而一直卡著；別的 session 留下的持有者照 Hosted 規則直接接單排隊。等到 relay 的等待上限還沒輪到時，因為沒有任何一次確認收下，Teams 顯示「暫時無法確認助理有沒有收到；請先到工作台查看，再決定要不要重傳。」。前一則在等主人處理（批准卡、提問、Connect）時不會自己結束，馬上回 `busy`：「前一則還在等你處理（請到工作台，或回「允許 代碼」）；這則沒有送出，處理完後請再傳一次。」。Hosted 收下一則要幾秒（dev 2026-12-02 量到約 3 秒），而且先寫回條、後換 slot，這段時間對話還記著更早那一則，所以 API 也記下這段聊天「最新一則要送出的訊息」（`tq-` 列，ETag CAS，每次重設後各自一列）：前一則還沒有回條，或有回條但 slot 還沒換成它時，這則一樣先不送；前一則還沒有回條時，它的 relay 輪詢最多每 10 秒更新一次時間，記號超過 150 秒沒更新就不再擋（relay 停了；一次輪詢本身超過 150 秒的極端情況仍可能插隊而被拒收）。前一則送出時被 4xx 拒絕，或這則回了上面那句「前一則還在等你處理」，記號都會清掉，下一則不用白等。全新聊天的第一則已被收下、但還沒寫進 TeamsChat 時，第二則沿用並補寫它的對話，不會分成兩段。三則以上幾乎同時送時，第一則之後的幾則誰先輪詢誰先送，不保證照送出順序。個人聊天的最終回覆會取代該則的狀態行，留在狀態行原本的位置；兩則在 relay 冷啟動時同時到達（dev 2026-12-03 量到相隔 6 ms），第二則的狀態行可能先貼出，畫面上兩則回覆的上下順序就和送出順序相反，但送達順序和回條的回合順序仍正確（Neal 2026-12-03「算通過，記下限制」，TA1 Lane 8）。前一則排在版本切換前留下的回合後面時，slot 一時不會換成它，這則最多多等 150 秒才送出，之後照 Hosted 規則排在它後面。仍會回 `busy`「Agent 正在忙，請稍後再傳。」的：前面那一則不是從這段 Teams 聊天送的（工作台、排程），而且剛好在讀完和送出之間占走 slot，或上述記號已過期的極端情況；不自動重送。
 8. **回覆。** `done` 時 `text` 是回合最後的回覆文字。v1 只收送文字；Teams 傳來的檔案或圖片，relay 回「v1 只收文字」。
 
 ### 長回合、批准、停止
 
-- **等待上限（預設，Neal 可改）。** relay 最多等 110 秒（已實測 120 秒仍送得到）。超過時顯示 API 最後一次回的 `running` 文字並結束這次請求：會記錄先前回覆的 API 回「這一輪還在跑；完成後，回覆會附在你下一則訊息的回覆前面，也可以先到工作台看。」，較舊的 API 回「這一輪還在跑，完成後結果在工作台。」（relay 自己不另外承諾）。回 `not_dispatched` 的輪詢不算收到。如果這段時間 API 從沒回過 2xx（一直 5xx 或連不上；`not_dispatched` 不算收到），或回了 4xx，改回「暫時無法確認助理有沒有收到；請先到工作台查看，再決定要不要重傳。」，不自動重送。回合本身照常跑完。N2 沒有主動送訊，所以結果不會自己出現在 Teams；它會附在下一則訊息的回覆裡（見下一項）。T2 會用 echo 探針量平台真正的上限，再決定要不要拉長。
+- **等待上限（預設，Neal 可改）。** Activity 版 relay 最多等 280 秒：E1 量到 relay session 在呼叫端關掉請求後約 317 秒停，回覆最晚要在收到訊息後約 342 秒內送出，Neal 2026-12-02 接受約 280 秒。等待期間 Teams 顯示「正在輸入」；個人聊天改顯示一行「助理正在處理這則訊息。」，是串流的 informative 更新（SDK 看到串流就停掉輸入中提示），最終回覆以 `streamType: final` 關掉同一個串流、取代它；Teams 拒收這個 final 時，同一段文字改用一般訊息再送一次（官方上限 10 分鐘，遠大於 280 秒；[Stream agent messages](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/streaming-ux)）。串流由 relay 自己送 `streamInfo` activity，不用 SDK 的 `StreamingResponse`：後者在使用者按停止（403 `ContentStreamNotAllowed`）時吞掉錯誤、不送最終回覆，relay 會誤以為送到而 ack。群組、頻道、Copilot 視窗與直接呼叫（`expectReplies`）不開串流。relay session 在回合中途沒了時，沒有人能關掉那個串流：狀態行會留到 10 分鐘上限，之後 Teams 自己改成「此回應已停止」；回覆照下一項附在下一則訊息裡（dev 2026-12-02 TA1 Lane 6）。以下是舊的 Responses 版：relay 最多等 110 秒（已實測 120 秒仍送得到）。超過時顯示 API 最後一次回的 `running` 文字並結束這次請求：會記錄先前回覆的 API 回「這一輪還在跑；完成後，回覆會附在你下一則訊息的回覆前面，也可以先到工作台看。」，較舊的 API 回「這一輪還在跑，完成後結果在工作台。」（relay 自己不另外承諾）。回 `not_dispatched` 的輪詢不算收到。如果這段時間 API 從沒回過 2xx（一直 5xx 或連不上；`not_dispatched` 不算收到），或回了 4xx，改回「暫時無法確認助理有沒有收到；請先到工作台查看，再決定要不要重傳。」，不自動重送。回合本身照常跑完。N2 沒有主動送訊，所以結果不會自己出現在 Teams；它會附在下一則訊息的回覆裡（見下一項）。背景卡例外：在 Teams 允許背景卡，或通知過 Teams 的背景卡在工作台被允許時，結果改走 [ADR-0020](adr/0020-pending-card-notify.md) 第 3 節送到個人聊天，不寫 `TeamsPending`。不寫 `TeamsPending` 隨第五片、結果送出隨第六、七片上線，上線後都預設關。T2 會用 echo 探針量平台真正的上限，再決定要不要拉長。
 - **補上先前的回覆（2026-10-14，總協調依 Neal「使用者幾乎感覺不到；不掉、不重送、不拒絕」決定，CODE／offline，未部署）。** 不用新的 Teams API 或憑證，relay 仍不存東西：
-  - **只對會 ack 的 relay，只在一對一對話。** relay 只在一對一對話（`metadata.ActivityProtocolConversationId` 以 `a:` 開頭，Microsoft 範例中 Teams 個人對話的格式；群組與頻道是 `19:…@thread…`，其他值或沒有都算不是）的 `/turns` 和 `/decisions` 帶 header `X-FA-Relay-Ack: 1`（用 header 不用 body 欄位：API 的 body 嚴格，舊 API 會拒絕新欄位，但會忽略不認得的 header）。沒有這個 header 時 API 不記錄、不附加，回覆和補上功能之前完全一樣。
+  - **只對會 ack 的 relay，只在一對一對話。** relay 只在一對一對話（Activity 版：`conversation.conversation_type` 為 `personal`；Copilot 視窗的一對一在線上是 `groupChat`，所以沒有補上。Responses 版：`metadata.ActivityProtocolConversationId` 以 `a:` 開頭，Microsoft 範例中 Teams 個人對話的格式；群組與頻道是 `19:…@thread…`，其他值或沒有都算不是）的 `/turns` 和 `/decisions` 帶 header `X-FA-Relay-Ack: 1`（用 header 不用 body 欄位：API 的 body 嚴格，舊 API 會拒絕新欄位，但會忽略不認得的 header）。沒有這個 header 時 API 不記錄、不附加，回覆和補上功能之前完全一樣。
   - **記錄。** API 回某個回合 `running`（或等批准、或拒絕後回合仍在跑）時，把它的 RID 記在 `TeamsPending`（依記錄順序，最多 8 筆；滿了丟最舊的一筆，它仍在工作台；上限調低後讀到較長的舊列也一樣只留最新的幾筆，不拒絕；記錄或上次附上已超過 24 小時的也丟掉，它不再算「剛完成」，例如 relay 退回舊版一段時間後再升級時留下的紀錄。退版不到 24 小時又升級時，舊紀錄仍可能以「剛完成」附上一次，這是刻意接受的取捨：寧可多附一次，不掉）。這是和 `TeamsChat` 分開的一列，`TeamsChat` 的內容永遠不變。記錄只用 ETag CAS，不碰回合本身，RID 與原回條照邊界 7 不變。記錄寫不進去時只記 log，這則照常回覆；`running` 時改回「這一輪還在跑，完成後結果在工作台。」，不承諾下一則。
-  - **附上。** 主人經同一個 relay 傳的下一則訊息（含「允許／拒絕 代碼」，也含 `/foundry_new_preview` 之後的新對話）回最終狀態時，API 依記錄順序讀這些回合：完成的附上原回覆；`unknown` 附「（這一則沒有完成，請到工作台查看。）」；排隊被拒（`busy_refused`）附「（當時助理在忙，這一則沒有執行；需要的話請再傳一次。）」；還在跑的留著。格式是「先前的回覆（剛完成）：」、每則以「「原訊息前 30 字」」開頭、`——`，最後是這則自己的回覆。這則訊息也逾時（只回 `running`）時什麼都不附，全部留到再下一則。多出來的讀取有上限：`running` 輪詢不多讀；最終回覆（每則訊息一次，回應遺失重打才再一次）最多讀 8 筆紀錄（120 秒內已交給別則的跳過），每筆一次回條讀取，加上已結束的回覆內容或等待中的卡片。
+  - **附上。** 主人經同一個 relay 傳的下一則訊息（含「允許／拒絕 代碼」，也含 `/foundry_new_preview` 之後的新對話）回最終狀態時，API 依記錄順序讀這些回合：完成的附上原回覆；`unknown` 附「（這一則沒有完成，請到工作台查看。）」；排隊被拒（`busy_refused`）附「（當時助理在忙，這一則沒有執行；需要的話請再傳一次。）」；還在跑的留著。格式是「先前的回覆（剛完成）：」、每則以「「原訊息前 30 字」」開頭、`——`，最後是這則自己的回覆。這則訊息也逾時（只回 `running`）時什麼都不附，全部留到再下一則。多出來的讀取有上限：`running` 輪詢不多讀；最終回覆（每則訊息一次，回應遺失重打才再一次）最多讀 8 筆紀錄（300 秒內已交給別則的跳過），每筆一次回條讀取，加上已結束的回覆內容或等待中的卡片。
   - **等批准的先前訊息。** 已記錄的回合後來停在批准卡（或提問、Connect 卡）時，每個最終回覆都在「先前的訊息還在等你處理：」下附上它的批准文字（含「允許／拒絕 代碼」）。這段不列入 `confirm`，所以處理之前每次都會出現，處理完、回合結束後再照常附上它的回覆。
   - **順序。** 一般回覆是先前的回覆在前、這則在後。批准指令的結果和要求批准的回覆放最前面，`——` 之後才是先前的回覆，代碼不會被擠到下面；代碼查不到、重複、已處理、過期這類固定回答原樣回，不附任何東西。
   - **長度。** 合計以 UTF-16 計不超過 24,000 bytes（保守預設：Teams 官方公布最低的上限是 incoming webhook 的 28 KB，bot 訊息的上限各處說法不一）。單則太長就截斷並附「……（太長，完整內容在工作台）」；放不下的留到下一則，並加一句「還有更早的回覆，會附在你下一則訊息的回覆裡，也可以到工作台查看。」。
-  - **通常只附一次。** 附上的 RID 先以 CAS 標成交給這則訊息，回覆帶 `confirm`；relay 收到最終回覆、交給平台之前打 `POST /teams-relay/v1/acks`，API 才刪掉這些紀錄。交給某則訊息的 RID 120 秒內不會再交給別則（relay 最多等 110 秒），所以兩則訊息同時結束也不會各附一次；同一則訊息因回應遺失重打，拿到同樣內容。
-  - **交付未知就保留（刻意的取捨）。** N2 拿不到 Teams 的送達回條，最接近的證明是「relay 已收到這個最終回覆」。ack 沒送到（逾時、5xx、relay 在最後一刻放棄）時紀錄不刪，120 秒後下一則訊息會再附一次：寧可罕見地重複，也不遺失。relay 交給平台之後平台沒送到 Teams 的風險，和今天每一則一般回覆相同。
+  - **通常只附一次。** 附上的 RID 先以 CAS 標成交給這則訊息，回覆帶 `confirm`；relay 收到最終回覆後打 `POST /teams-relay/v1/acks`（Responses 版在交給平台之前，Activity 版在 `send_activity` 成功之後；送不出就不 ack，紀錄留著），API 才刪掉這些紀錄。交給某則訊息的 RID 300 秒內不會再交給別則（relay 最多等 280 秒），所以兩則訊息同時結束也不會各附一次；同一則訊息因回應遺失重打，拿到同樣內容。
+  - **交付未知就保留（刻意的取捨）。** N2 拿不到 Teams 的送達回條，最接近的證明是「relay 已收到這個最終回覆」。ack 沒送到（逾時、5xx、relay 在最後一刻放棄）時紀錄不刪，300 秒後下一則訊息會再附一次：寧可罕見地重複，也不遺失。relay 交給平台之後平台沒送到 Teams 的風險，和今天每一則一般回覆相同。
   - **界線。** 紀錄在這個 Agent 的 Team partition，key 是 relay 身分＋Agent＋主人 oid；只有核對過是主人之後才記錄、附上或清除，別的 relay 或非主人既看不到也清不掉。v1 只有主人和助理的一對一對話（群組與頻道不在 v1），所以跨對話附上只會出現在主人自己的對話裡；程式上 relay 也只在一對一對話帶 ack header，群組或頻道的訊息不記錄也不附上。之後若支援群組，要先改回以對話為範圍。真實個人對話的 `a:` 前綴還沒在 dev 讀回；若不符，只是補上功能不作用、回覆照舊。
   - **新舊版本混用。** 任一邊先部署都可以：新 relay 配舊 API 時舊 API 忽略 header，照舊回覆，逾時文字也是舊 API 自己的；新 API 配舊 relay 時沒有 header，什麼都不記錄。退回舊 API 時 `TeamsChat` 沒變，舊 API 照常讀；`TeamsPending` 只是被忽略。
   - 程式與測試見 [Shared Context README](../src/fa-shared-context-poc/README.md#teams-relay)「補上先前的回覆」。
 - **批准（Neal 2026-10-11 核准「方案 B」：在 Teams 用固定文字指令批准，指令不進模型）。** API 看到這個 RID 在等批准時回 `needs_approval`，批准卡的文字對每張開著的卡附一個 6 位代碼（sha256(pending_id) 取十進位後六碼）：「這一步需要你批准（工具名）。允許請回覆「允許 123456」，拒絕請回覆「拒絕 123456」；也可以到工作台處理。」
   - relay 轉成回合前，先用 `^(允許|拒絕)\s+([0-9]{6})$` 全文比對去頭尾空白後的訊息；符合就改打 `POST /teams-relay/v1/decisions`（body：`chat_id`、`activity_id`、`user_oid`、`choice`＝`allow_once`／`deny`、`code`），不符合（含「允許他吧」）照常當一般訊息。
-  - API 用和回合路由相同的 relay 身分白名單與主人核對，從 TeamsChat 找出 CID，在該 Agent 的批准卡中以代碼比對（含已決定的卡，所以重送讀得到結果）；卡要屬於這個 CID，或（會 ack 的 relay）屬於 `TeamsPending` 記著的回合，所以附在別的對話裡的代碼在顯示它的地方也能用，`/foundry_new_preview` 後第一則就打代碼也一樣。這段對話沒有 CID、也沒有記著的回合時回「找不到這段對話的待批准項目，請到工作台處理。」；沒有符合「這個代碼沒有對應的待批准項目（可能已處理或過期）。」；多於一張「代碼重複，請到工作台處理。」；剛好一張就以主人身分送既有的 `NativeHitlDecision`。這條路由只收批准，沒有規則變更、提問回答或 Connect 決定。
+  - API 用和回合路由相同的 relay 身分白名單與主人核對，從 TeamsChat 找出 CID，在該 Agent 的批准卡中以代碼比對（含已決定的卡，所以重送讀得到結果）；卡要屬於這個 CID，或（會 ack 的 relay）屬於 `TeamsPending` 記著的回合，所以附在別的對話裡的代碼在顯示它的地方也能用，`/foundry_new_preview` 後第一則就打代碼也一樣。背景卡（`wait` 為 `background`）改用另一條規則：只認 [ADR-0020](adr/0020-pending-card-notify.md) 的通知已由這個 relay 送出、而且附了代碼的卡（`CardNotice` 為 `sent`、`shown`），不看 CID 也不看 `TeamsPending`；不符合就回「這一步需要你批准，請到工作台處理。」。這條規則隨 ADR-0020 第五片上線，預設關，關的時候照本段舊規則。這段對話沒有 CID、也沒有記著的回合時回「找不到這段對話的待批准項目，請到工作台處理。」；沒有符合「這個代碼沒有對應的待批准項目（可能已處理或過期）。」；多於一張「代碼重複，請到工作台處理。」；剛好一張就以主人身分送既有的 `NativeHitlDecision`。這條路由只收批准，沒有規則變更、提問回答或 Connect 決定。
   - 冪等：同一個選擇再送，讀回已存的決定並回同一個成功結果（工作台的「依規則允許」也算允許）；相反選擇回「這個項目已處理過。」；已過期或回合中斷回「這個項目已過期。」；規則已放行而開始執行（`effect_unknown`）回「這個項目已處理過。」。
   - 每則 Teams 訊息有自己的決定 ID（含 chat_id、activity_id 與當下規則版本），relay 輪詢沿用同一個 ID；輪詢期間主人改了規則時換成新規則版本的 ID，仍只寫同一個選擇；同一個 ID 遇到回應未知只讀原紀錄，不重送。決定寫入時被別的寫入搶先（412 `BEHAVIOR_CONFLICT`，含規則剛換版後的第二次）而卡片仍在等，回「這次沒有送成，請再傳一次同樣的指令。」；Neal 再打一次是新的明確決定，用新的 ID。
-  - 成功後回原回合的狀態（`running`／`done`／`failed`，沿用既有文字）；拒絕時回合還在跑就回「已拒絕，這一步沒有執行。」。relay 約每 3 秒重送同一個 body，直到最終狀態或既有的 110 秒上限，沿用既有的「還在跑」／「暫時無法確認」文字，沒有第二套等待規則。
-  - 排程（routine）批准卡的允許會先寫排程定義，仍只能到工作台處理。提問「助理有問題要問你，請到工作台回答，結果會在工作台。」與 Connect 卡「需要連線，請到工作台處理，結果會在工作台。」維持只能在工作台。回合照 #751 一直等主人。
+  - 成功後回原回合的狀態（`running`／`done`／`failed`，沿用既有文字）；拒絕時回合還在跑就回「已拒絕，這一步沒有執行。」。relay 約每 3 秒重送同一個 body，直到最終狀態或既有的等待上限（Activity 版 280 秒；舊 Responses 版 110 秒），沿用既有的「還在跑」／「暫時無法確認」文字，沒有第二套等待規則。
+  - 排程提案（routine）卡的允許會先寫排程定義，仍只能到工作台處理。排程、告警、轉交回合出的工具批准卡（背景卡）不是排程提案卡：原本不在下面信任邊的範圍內（但程式沒有依 `wait` 擋，見 ADR-0020 第 3 節）；第五片之後限通知已在這個 relay 完整顯示過的卡（上面的找卡規則），預設關、dev 未驗。提問「助理有問題要問你，請到工作台回答，結果會在工作台。」與 Connect 卡「需要連線，請到工作台處理，結果會在工作台。」維持只能在工作台。回合照 #751 一直等主人。
   - Adaptive Card 已探測，被平台擋下：2026-10-11 在 dev，只回 activity 的 hosted agent 一直沒進 Running（"Agent ... is not in Running state yet"），所以 v1 不在 Teams 出卡。
 - **停止。** v1 不支援。Teams 的 Stop 鍵會不會觸發 relay 的 `cancellation_signal` 還沒測（已實測時沒按）。T2 用 echo 探針 `sleep 60` 按一次 Stop（不花模型錢）；如果會觸發，之後一個小切片把它接到既有的 `/work-policy/v1/responses-turns/cancel`，帶同一個 RID。
 
@@ -175,7 +187,7 @@ ADR-0006 第 1 節是「入口確認一次下指令的是團隊主人本人」�
 - relay 的程式是 FA 自己的，image 固定 digest，和 FA Agent 一樣由部署線發布。
 - FA API 只收設定裡那個 relay 身分的呼叫，而且一個 relay 只能代表它對應的那一個 Agent。
 - 直接呼叫 relay endpoint 的人，`x-agent-user-id` 就是他自己的 oid，不是主人就被規則 3 擋下。
-- 批准決定也走這條邊（Neal 2026-10-11 核准）：Teams 面沒有 `Behavior.Approve` 委派 token，relay 身分加上 API 核對過等於主人的平台 oid，代替那張 token。範圍僅限互動回合批准卡的 allow_once／deny，只經 `POST /teams-relay/v1/decisions`，且 `FA_TEAMS_RELAY_ENABLED=1`、relay 身分在白名單；排程批准卡、規則變更、提問回答與 Connect 決定仍只能在工作台。
+- 批准決定也走這條邊（Neal 2026-10-11 核准）：Teams 面沒有 `Behavior.Approve` 委派 token，relay 身分加上 API 核對過等於主人的平台 oid，代替那張 token。範圍：互動回合批准卡的 allow_once／deny；Neal 2026-12-03 決定再加背景回合的工具批准卡，限 [ADR-0020](adr/0020-pending-card-notify.md) 的通知已在這個 relay 完整顯示過的卡（ADR-0020 第五片，程式預設關、dev 未驗）。兩種卡都仍只有 allow_once／deny，仍只經 `POST /teams-relay/v1/decisions`，且 `FA_TEAMS_RELAY_ENABLED=1`、relay 身分在白名單；排程提案卡、規則變更、提問回答與 Connect 決定仍只能在工作台。驗證方式不變，擴大的只是適用的卡。
 
 已知風險：官方 contract 要求把 `x-agent-user-id` 當成不透明的值（官方文件，ADR-0007 第 225 行已記），「它等於 Entra oid」只是 10-10 的實測。平台若改格式，比對會失敗，結果是 Teams 一律回「只回應主人」，而不是放錯人進來。備案是第一次使用時在工作台把這個值和主人配對一次，等平台真的改格式時再加。Neal 10-10 已接受這條邊（原文「同意，照預設接受」）。
 
@@ -258,7 +270,7 @@ Grok Bot 沒有官方的 Teams 聊天入口，Teams 只以 connector 出現；�
 
 relay 信任邊已由 Neal 10-10 決定，不在此列（見「原則」）。
 
-1. **等待上限與逾時文字。** 預設 110 秒，超過回「這一輪還在跑；完成後，回覆會附在你下一則訊息的回覆前面，也可以先到工作台看。」，完成的結果附在下一則訊息的回覆裡（2026-10-14 程式，未部署）。T2 量到平台上限後可拉長。
+1. **等待上限與逾時文字。** 預設 280 秒（Activity 版，Neal 2026-12-02 接受；舊 Responses 版 110 秒），超過回「這一輪還在跑；完成後，回覆會附在你下一則訊息的回覆前面，也可以先到工作台看。」，完成的結果附在下一則訊息的回覆裡（2026-10-14 程式，未部署）。T2 量到平台上限後可拉長。
 2. **Teams 裡的批准。** 已決定（Neal 2026-10-11）：回文字加 6 位代碼，回覆「允許 代碼」／「拒絕 代碼」批准（見「長回合、批准、停止」）。之後若平台支援卡片，再改成卡片。
 3. **發布範圍。** 預設 v1 用「Just you」，只有主人本人能用，主人要有 project 的 Foundry 權限。有第二位主人時改「People in your organization」：要 M365 admin 核准一次，誰能叫由 FA API 的主人核對決定。
 4. **對話邊界。** 預設以平台 conversation 當 FA 對話，`/foundry_new_preview` 就是開新對話。另一個做法是以 `ActivityProtocolConversationId` 當 key，同一個 Teams chat 永遠是同一個 FA 對話。

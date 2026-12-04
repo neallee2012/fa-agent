@@ -347,6 +347,8 @@ class ServerComposition:
         self.agent_id = agent_id
         # behavior_agent_versions.HostedVersions in production; None keeps each target's configured version offline.
         self.hosted_versions = None
+        # The API managed identity build_server opened; ADR-0020 wakes a Teams notify relay with it.
+        self.credential = None
         # ADR-0009 phase 5: None keeps it off; build_server sets it and build_peer copies it, so every composition has it.
         self.upgrade_snapshot_container_url = None
         # A Team-registry peer's resolve_agent_scope-verified actor; never set for configured agents.
@@ -584,6 +586,7 @@ def build_server(
             from .behavior_agent_versions import HostedVersions
             hosted_versions = HostedVersions(lambda endpoint: ProjectAgentFoundry(endpoint, credential))
         composition.hosted_versions = hosted_versions
+        composition.credential = credential
         composition.upgrade_snapshot_container_url = upgrade_snapshot_container_url
         if config.assistant is not None:
             _attach_assistant(composition, runtime, table, source, credential, native_transports, assistant_transport)
@@ -781,6 +784,10 @@ def _install_team_routes(app, composition):
     if composition.agent_id is None:
         from .native_teams_relay import install_teams_relay_routes
         install_teams_relay_routes(app, composition)
+        from .native_card_notice import install_card_notice_routes
+        install_card_notice_routes(app, composition)
+        from .native_result_event import install_result_notice_routes
+        install_result_notice_routes(app, composition)
     from .native_group_api import install_native_group_routes
     install_native_group_routes(app, composition)
     from .behavior_desktop_view_api import install_desktop_view_routes

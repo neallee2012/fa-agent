@@ -24,8 +24,8 @@ The original turn's platform call context (call id) is forwarded when the hosted
 sample does. The expected connections are custom keys or project/agent identity; per-user OAuth/Entra passthrough
 is not exercised here.
 FA keeps only what the toolbox does not do: the captured grant decides which tools exist, a tool whose
-``require_approval`` is ``always`` waits for the Team owner's per-call approval in native HITL (or is refused when
-HITL is off), and one SDK tool call runs at most once per process (only a tool call the server refused with a
+``require_approval`` is ``always`` or unset waits for the Team owner's per-call approval in native HITL (or is refused
+when HITL is off), and one SDK tool call runs at most once per process (only a tool call the server refused with a
 session 404 is sent again, once, on a new session). A failed call tells the model whether a new call is safe: a tool
 whose listed MCP ``annotations`` declare ``readOnlyHint`` may be called again, a call the toolbox refused before
 running anything did not run, and an unknown outcome of any other tool (timeout, 5xx, dropped connection, unreadable
@@ -79,7 +79,7 @@ from .errors import Problem
 from .m2_copilot import ToolFailure, ToolOutput, ToolSpec
 from .native_capabilities import NativeCapabilityBinding, NativeCapabilityProvider
 from .native_capability_tools import REFUSED, UNKNOWN
-from .native_hitl_wire import MAX_CONSENT_URLS, ConnectorConsent
+from .native_hitl_wire import MAX_CONSENT_URLS, ConnectorConsent, native_hitl_failure_feedback
 from .team_connector_wire import connector_entry_id, connector_of
 
 # The official sample sends this preview feature header on every toolbox request.
@@ -264,6 +264,65 @@ def _tool_note(grant, raw):
     entries = () if connector is None else connector.entries
     return next((entry.tool_notes.get(raw) for entry in entries
                  if entry.server_label == grant.toolbox.server_label), None)
+
+
+SECRET_REFUSED = "NATIVE_HITL_SECRET_REFUSED"
+_LIST_FUNCTION = re.compile(r"\blist\w*\s*\(", re.IGNORECASE)
+
+
+def _strings(value):
+    """Every key and string in a JSON value; a string that is itself JSON (a template sent as text) is read too."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield key
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+    elif isinstance(value, str):
+        yield value
+        try:
+            parsed = json.loads(value)
+        except ValueError:
+            return
+        if parsed != value:
+            yield from _strings(parsed)
+
+
+def _arm_fetches_secret(raw, arguments) -> bool:
+    """ADR-0019 section 8: an ARM MCP call that takes out a key, connection string or password. A blocklist by
+    design: it also refuses harmless list actions, and secrets already in a resource's properties still come back."""
+    request = arguments.get("request")
+    if raw == "execute_resource_action":
+        # Every spelling of the key: a server that reads keys case-insensitively may take a later "ActionName".
+        actions = [value for key, value in request.items() if key.casefold() == "actionname"] if isinstance(
+            request, dict) else []
+        return not actions or any(
+            not isinstance(action, str)
+            or action.strip().strip("/").rsplit("/", 1)[-1].casefold().startswith(("list", "regenerate"))
+            for action in actions)
+    if raw == "create_or_update_resource":
+        # A PUT of Microsoft.Resources/deployments carries the same template as create_deployment.
+        segments = request.get("resourceSegments") if isinstance(request, dict) else None
+        if not (str(request.get("providerNamespace", "")).casefold() == "microsoft.resources"
+                and isinstance(segments, list)
+                and any(isinstance(s, dict) and str(s.get("resourceType", "")).casefold() == "deployments"
+                        for s in segments)):
+            return False
+    elif raw not in ("create_deployment", "whatif_deployment"):
+        return False
+    try:
+        # A nested deployment's templateLink points at a template FA cannot read, so it is refused too.
+        return any(_LIST_FUNCTION.search(text) or text.casefold() == "templatelink" for text in _strings(request))
+    except RecursionError:
+        return True
+
+
+def _secret_check(grant, raw):
+    """The bound tool's secret-fetch check, or None: only the arm connector's tools have one."""
+    if connector_of(grant.entry_id) != "arm":
+        return None
+    return lambda arguments: _arm_fetches_secret(raw, arguments)
 
 
 def _source_name(grant):
@@ -639,7 +698,8 @@ def _connection_code(needed) -> str:
 
 def _approval(configured, unread, hitl) -> tuple[str, str | None]:
     """A listed tool's require_approval for this turn, and why it is not offered (None when it is)."""
-    approval = "never" if configured is None else configured
+    # Unset asks first (Neal 2026-12-02): a write tool whose setting was left out never runs unasked.
+    approval = "always" if configured is None else configured
     if unread and approval in ("always", "never"):
         # Fail closed: another version may be promoted mid-turn behind the consumer endpoint, so every
         # call asks the owner first; without native HITL the tool is not offered this turn.
@@ -690,11 +750,17 @@ async def _connected(context, grant, needed, tool_call_id=None, call_digest=None
     return True
 
 
-async def _call_tool(context, client, grant, listed, raw, timeout, read_only, packet):
+async def _call_tool(context, client, grant, listed, raw, timeout, read_only, packet, fetches_secret=None):
     """One model call of a listed toolbox tool: sent at most once per call id, resent only after a Connect click."""
     arguments = packet["arguments"]
     if not isinstance(arguments, dict):
         raise ToolFailure("Tool arguments must be a JSON object.", public_code=REFUSED)
+    if fetches_secret is not None and fetches_secret(arguments):
+        # Also here, not only before the card: a `never` tool or a turn without HITL reaches this handler directly.
+        _log.warning("NATIVE_TOOLBOX_CALL_FAILED agent_id=%s request_id=%s tool_call_id=%s code=%s read_only=%s",
+                     context.receipt.agent_id, context.receipt.request_id, packet["tool_call_id"],
+                     SECRET_REFUSED, str(read_only).lower())
+        raise ToolFailure(native_hitl_failure_feedback(SECRET_REFUSED), public_code=SECRET_REFUSED)
     receipt, call_id = context.receipt, packet["tool_call_id"]
     key = (context.scope.sdk_session_id, receipt.request_id, call_id)
     digest = hashlib.sha256(json.dumps([grant.entry_id, raw, arguments], sort_keys=True,
@@ -766,15 +832,18 @@ def _tool_spec(context, grant, unread, client, name, raw, tool) -> ToolSpec:
                       "the toolbox default version could not be read, so its tools need per-call approval"
                       if refused == "default_version_unread" else "a captured toolbox tool requires approval",
                       capability=grant.entry_id, reason=refused)
+    fetches_secret = _secret_check(grant, raw)
     if context.hitl is not None:
         context.hitl.set_toolbox_approval(name, approval)
+        if fetches_secret is not None:
+            context.hitl.refuse_toolbox_call(name, fetches_secret)
     entry = grant.toolbox
     timeout = _CALL_SECONDS if entry.timeout_ms is None else entry.timeout_ms / 1000
     # Only decides the failure text, never what is allowed.
     read_only = _read_only(grant, tool)
 
     async def handle(packet, listed=tool["name"]):
-        return await _call_tool(context, client, grant, listed, raw, timeout, read_only, packet)
+        return await _call_tool(context, client, grant, listed, raw, timeout, read_only, packet, fetches_secret)
 
     description = tool.get("description") if isinstance(tool.get("description"), str) else name
     note = _tool_note(grant, raw)

@@ -980,7 +980,7 @@ metadata-only GET、原active／HITL／question及Files未知阻擋不變，沒�
   owner原歷史仍可讀取消的routine，但Agent reader／SDK不得把它重新注入為未完成工作。
 - PA-09的排程來源與state是資料；人類長文guide按需讀、只綁當次RID。PA-10 reader只讀明確相關原工作、效果及原attention，
   不移用once；metadata、已接單、Job成功或畫面呈現都不等於交付。
-- API／Hosted／工作台`FA_NATIVE_ROUTINES_ENABLED`及producer旗標皆預設關；沒有新增IAM或部署觸發。
+- `FA_NATIVE_ROUTINES_ENABLED` 自 2026-12-04 起預設開啟（要關請顯式設 `0`）；排程回合沒有 HITL 時 Hosted 拒絕接單。沒有新增IAM或部署觸發。
   更多格式、任意cron UI及對外通知不在本片；M類追問／接續品質仍待live。
 
 ### Verified against（native routines）
@@ -1006,7 +1006,7 @@ metadata-only GET、原active／HITL／question及Files未知阻擋不變，沒�
 - 寫入只發生在主人的 `/native-hitl/v1/decisions` 請求：HITL 類別 `routine` 一律出卡、沒有 Auto Review 或 Team 規則、沒有「以後允許這類」；
   API 先以主人身分寫該卡草稿的每日 definition（ID 由卡片決定，重送讀回同一份），成功後才記決定。模型輸出或對話回覆都不算批准（AGENTS 第 6 條）。
 - 批准排程不是批准每次的操作：每次執行的工具呼叫照一般 HITL。停用在工作台「助理清單右側的 ⚙ → 排程」（2026-10-08 前是「設定 → 排程」），寫停用的新版本並核目前版本；不做編輯、刪除或重新啟用。
-- 旗標 `FA_NATIVE_ROUTINE_PROPOSALS=1` 預設關；API 另需 `FA_NATIVE_ROUTINES_ENABLED=1`、`FA_NATIVE_ROUTINE_CLOCK=api`，Hosted 另需 `FA_NATIVE_ROUTINES_ENABLED=1`、`FA_NATIVE_HITL_ENABLED=1`。
+- 旗標 `FA_NATIVE_ROUTINE_PROPOSALS` 自 2026-12-04 起預設開啟（要關請顯式設 `0`）；API 另需排程時鐘 `FA_NATIVE_ROUTINE_CLOCK=api`（仍預設關），Hosted 接排程回合另需 `FA_NATIVE_HITL_ENABLED=1`。
   細節與證據見 [README](../src/fa-shared-context-poc/README.md#native-routine-proposals)、[工作台 README](../src/fa-shared-context-poc/web_test_console/README.md#routine-from-chat)。
 - 10-08 修正：真人與排程回合給同一份工具清單（固定 runtime 1.0.83 對前面用過、後來移除的工具會告訴模型「不可用」，加回時不會說已恢復）；
   非真人回合呼叫 `propose_routine` 在出卡前就拒絕。見 [README](../src/fa-shared-context-poc/README.md#native-routine-same-tools)。

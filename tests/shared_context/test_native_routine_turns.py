@@ -27,8 +27,8 @@ def routine_request(cid="original-cid"):
         capture=capture(), routine=source)
 
 
-def test_default_off_routine_has_no_native_admission_or_sdk_call(harness, monkeypatch):
-    monkeypatch.delenv("FA_NATIVE_ROUTINES_ENABLED", raising=False)
+def test_routines_set_to_zero_have_no_native_admission_or_sdk_call(harness, monkeypatch):
+    monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "0")
     request = routine_request()
     response = harness.invoke(request)
     assert response.status_code == 403
@@ -39,8 +39,19 @@ def test_default_off_routine_has_no_native_admission_or_sdk_call(harness, monkey
     assert caught.value.body["error"]["code"] == "NATIVE_RID_MISSING"
 
 
+def test_routines_default_on_still_refuse_admission_when_hitl_is_off(harness, monkeypatch):
+    monkeypatch.delenv("FA_NATIVE_ROUTINES_ENABLED", raising=False)
+    monkeypatch.delenv("FA_NATIVE_HITL_ENABLED", raising=False)
+    request = routine_request()
+    response = harness.invoke(request)
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "NATIVE_ROUTINES_DISABLED"
+    assert harness.sdk.calls == []
+
+
 def test_scheduled_input_resumes_the_original_conversation_without_becoming_human(harness, monkeypatch):
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     assert harness.invoke(submit("human-first")).status_code == 202
     first = harness.wait("human-first", "completed")
     request = routine_request(first.conversation_id)
@@ -64,6 +75,7 @@ def test_routine_text_is_not_recalled_or_saved_as_the_humans_private_memory(harn
     from test_native_private_memory import private
 
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     assert harness.invoke(submit("human-first")).status_code == 202
     first = harness.wait("human-first", "completed")
     request = routine_request(first.conversation_id)
@@ -92,6 +104,7 @@ def fresh_run(cid, day):
 
 def test_each_run_opens_its_own_conversation_and_starts_without_the_previous_runs_history(harness, monkeypatch):
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     runs = (fresh_run("run-cid-1", 0), fresh_run("run-cid-2", 1))
     for request in runs:
         assert harness.invoke(request).status_code == 202

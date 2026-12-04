@@ -81,7 +81,7 @@ FA 沒有 plugin 機制。Copilot SDK 的 plugin 目錄在 FA 是關的（`plugi
 
 ## Connector
 
-connector 是用 Entra OAuth 代 Team 主人登入外部服務的 MCP。每個 Team 有自己的 toolbox `fa-connector-{team}-{connector}`，讀和寫分成兩個 entry，各自設批准（`shared_context/team_connector_wire.py:1-7`）。目前 registry 只有 Microsoft Teams（經 Work IQ MCP，`shared_context/connector_registry.py:73-100`）。GitHub connector 還在設計（[設計](connector-design.md)），程式裡沒有。
+connector 是用 Entra OAuth 代 Team 主人登入外部服務的 MCP。每個 Team 有自己的 toolbox `fa-connector-{team}-{connector}`，讀和寫分成兩個 entry，各自設批准（`shared_context/team_connector_wire.py:1-7`）。registry 有 Microsoft Teams（經 Work IQ MCP）與 Azure Resource Manager（ARM MCP，[ADR-0019](adr/0019-owner-approved-remediation.md)），見 `shared_context/connector_registry.py`。GitHub connector 還在設計（[設計](connector-design.md)），程式裡沒有。
 
 ### 開啟 Teams connector
 

@@ -166,13 +166,16 @@ def test_a_call_still_not_connected_after_its_one_resume_is_not_asked_or_sent_ag
     assert methods(toolbox).count("tools/call") == 2
 
 
-def test_a_listed_tool_without_an_approval_setting_binds_as_never_with_or_without_hitl():
+def test_a_listed_tool_without_an_approval_setting_asks_the_owner_and_is_refused_without_hitl():
+    # Neal 2026-12-02: unset is always, so a write tool whose setting was left out never runs unasked.
     tools = [{"name": "WebIQ___web", "inputSchema": SCHEMA}, {"name": "WebIQ.browse", "inputSchema": SCHEMA, "_meta": {}}]
     hitl = Hitl(None)
     assert set(bind_on(native_toolbox.toolbox_provider(transport=Toolbox(tools).transport), owner_turn(hitl))) == {
         "WebIQ-web", "WebIQ-browse"}
-    assert hitl.approvals == {"WebIQ-web": "never", "WebIQ-browse": "never"}
-    assert set(bind(Toolbox(tools), context())) == {"WebIQ-web", "WebIQ-browse"}
+    assert hitl.approvals == {"WebIQ-web": "always", "WebIQ-browse": "always"}
+    with pytest.raises(Problem) as refused:
+        bind(Toolbox(tools), context())
+    assert refused.value.body["error"]["code"] == "CAPABILITY_UNAVAILABLE"
 
 
 def test_a_call_failure_with_an_unexpected_code_is_an_unknown_outcome(caplog):

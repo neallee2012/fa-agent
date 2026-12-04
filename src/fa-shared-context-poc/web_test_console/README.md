@@ -359,7 +359,7 @@ Neal：在「Agent Team 設定 → 批准規則」看不到規則細節，控制
 <a id="connectors-settings"></a>
 ## Connectors 設定頁與助理的 connector 開關（C4，2026-10-10，CODE/offline，未部署）
 
-Team 主人在左下 ⚙ →「Agent Team 設定」→ **Connectors** 加入、調整批准、停用與重新啟用 Microsoft Teams；
+Team 主人在左下 ⚙ →「Agent Team 設定」→ **Connectors** 加入、調整批准、停用與重新啟用 registry 裡的 connector（Microsoft Teams、Azure Resource Manager；後者的卡片寫明能讀能改的範圍等於同意帳號的 Azure 權限，撤銷說明指向 Entra 系統管理中心或拿掉該帳號的角色）；
 每位助理的 ⚙ → MCP 頂端多一個 connector 開關，只影響那位助理之後的新對話。所有權限和寫入仍由 API 決定
 （C1 `/team-connectors/v1`、C2 `/work-policy/v1/agent-connectors`）；這頁只轉送主人的讀取和一次一個變更。
 Team MCP 分頁不變，不混入 OAuth connector 的表單。
@@ -522,7 +522,7 @@ API、bridge、權限與請求內容都沒變。設定頁還是同一頁（`#set
 - **固定間隔排程（12-01）**：卡片參數多了可選的 `every_minutes`（見 [Shared Context README](../README.md#native-routine-interval)）。工作台一定要和 API 同版，否則間隔卡會被看成每天一次。
   - **卡片摘要**：「要排程：全天每 60 分鐘，從 09:00 起算（Asia/Taipei；接下來 10:00、11:00、12:00）在這個對話執行：「…」」。
     「接下來」三次由頁面用 `local_time`、`every_minutes` 與時區算（純顯示，不算夏令時間的跳格；瀏覽器不認得時區時省略這段）。
-  - **卡片理由**：在原本的理由後面多一句「一天最多執行 N 次，每次都會用模型額度；前一次還沒結束或晚了半個間隔，這一次就跳過、不補跑。」「執行中這段對話要等它跑完」那句照留。
+  - **卡片理由**：「批准後每天到點」改成「批准後每 N 分鐘到點」（12-02 dev 實測時發現間隔卡仍寫每天），後面多一句「一天最多執行 N 次，每次都會用模型額度；前一次還沒結束或晚了半個間隔，這一次就跳過、不補跑。」「執行中這段對話要等它跑完」那句照留。
   - **不會顯示成每天**：`every_minutes` 不是允許的值（例如 10、`"60"`、60.5、true）時，`routineDraft` 不當成排程，卡片只顯示一般的「要使用：propose_routine…；完整參數見詳細」。
   - **決定紀錄**：bridge 的 `display.routine` 只有在 `every_minutes` 是整數時才多存這個欄位；頁面的 `hitlDisplay` 一樣，重新整理後紀錄仍寫間隔。
   - **排程分頁**：標題「全天每 60 分鐘，從 09:00 起算（Asia/Taipei）· 啟用中」；停用與刪除的確認框用同一段摘要文字。分頁說明改成「助理提出每天的時間或固定間隔和要做的事」。
@@ -2180,6 +2180,8 @@ revision 或 pending。API 沒開（`FA_TEAM_MCP_ENABLED`）時只說明「這�
   為 false 時只顯示清單，不顯示表單與修改／停用按鈕。入口本來就在設定頁，不在聊天主畫面。
 - **新增／修改**：名稱、https 網址、驗證用的 connection、允許的工具，以及「呼叫前要不要先問你」：
   `每次呼叫都要我批准`（`require_approval=always`，預設）或 `不用批准，直接執行`（`never`）。這個設定就是批准卡的唯一來源。
+  在 Foundry 端沒有設定的工具一律當 `always`（Neal 2026-12-02）。選 `never` 是主人自己的決定，平台不擋：這個 server 的
+  所有工具，包括會改東西的，助理都會直接呼叫、不出卡（[ADR-0019](../../../docs/adr/0019-owner-approved-remediation.md)）。
 - **connection**：可選既有的，或在 `can_create_connection` 時選「建立新的 connection（輸入金鑰）」，填標頭（預設
   `x-apikey`）與金鑰。金鑰欄位是 password，按確認後立即清空；金鑰只放在送出的那一次 body，由 API 建到 Foundry。
   確認視窗、提示與結果都不顯示金鑰。多 Team 環境只列出 Team 自己的帶金鑰 connection。
@@ -2203,7 +2205,9 @@ revision 或 pending。API 沒開（`FA_TEAM_MCP_ENABLED`）時只說明「這�
   （2026-10-07 起不再跳確認視窗，參數已在卡片上；見[卡片一按就送](#hitl-one-click)。）
   「批准規則」分頁註明這些規則不管 Toolbox 裡的 MCP。
   C5（Teams 寫入）：參數有 `parentUrl`／`entityUrl`／`actionUrl`／`functionUrl` 時，先各列一行「目標（路徑／ID，
-  未換成名稱）」；有 `jsonBody` 時列「完整內容」（縮排後的 JSON，不截斷）。結果不明（`effect_unknown`）的卡寫明
+  未換成名稱）」；ARM 寫入另從 `request.scope` 與 `request.resourceSegments` 組成資源 ID，摘要寫「要使用 Toolbox
+  工具：名稱（資源名稱，資源群組）」，並多一行同樣格式的目標（Neal 2026-12-04）。有 `jsonBody` 時列「完整內容」
+  （縮排後的 JSON，不截斷）。結果不明（`effect_unknown`）的卡寫明
   結果不確定、系統沒有重送，沒有重試按鈕。見 [Shared Context README](../README.md#connector-teams-writes)。
 
 ### Verified against（Team MCP 工作台）

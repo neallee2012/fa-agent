@@ -4,6 +4,86 @@
 
 **閱讀分工：** 新工作階段先讀 [CURRENT-STATE](status/CURRENT-STATE.md)。本檔保留詳細事件、結果與歷史；以下「目前／下一步」屬各段日期的觀察，不自動代表最新工作狀態或操作批准。維護方式見 [CONVENTIONS](CONVENTIONS.md#8-current-state)。
 
+<a id="adr0019-decisions-1204"></a>
+## 2026-12-04：ADR-0019 三項決定
+
+- **來源**：Neal 2026-12-04 09:30～09:31 +08。
+- **跨 RG 磁碟**：接受這個風險（選項 c）。不另做 Azure Policy，也不把 demo 搬到獨立訂用帳戶。
+- **排程**：每個 FA 助理預設都能建立排程。`FA_NATIVE_ROUTINES_ENABLED` 與 `FA_NATIVE_ROUTINE_PROPOSALS` 改為預設開；dev 的 `fa-context-a` 打開；`FA_NATIVE_HITL_TTL_SECONDS=600` 也寫到 A（程式本來就預設 600）。排程回合的寫入仍然每次出卡。stage 設定這次不改。
+- **卡片摘要列**：要顯示 ARM 資源 ID（`request.scope` 與 `request.resourceSegments`，含 VM 名稱與資源群組）。
+
+<a id="adr0018-alert-409-1204"></a>
+## 2026-12-04：ADR-0018 dev 第一次真告警讀不回（已修，未部署）
+
+- **現象**：台灣時間 06:54，`fa-context-b` 綁定 `f99eed5d…` 收到 Container App metric 告警：webhook 202、`routine_receive` 202，之後每次讀 RID `263575fd…` 都是 409 `NATIVE_STATE_INVALID`，綁定一直忙碌。
+- **根因與修正**：見 [ADR-0018 實作](adr/0018-alert-ingress-push.md)。平台 State store 不保留 Azure `alertContext` 裡的數字寫法與 null，Hosted 讀 receipt 時 digest 對不上。平台 store 外部讀不到，所以是推論；本機用改寫數字與 null 的 store 重現出同樣結果。
+- **待部署後驗**：API 與 Hosted 一起部署（`ci_deploy`）後再觸發一次告警。Hosted 讀卡住的 RID 時回帶 `receipt_undecodable` 的 409，API 在下一個 tick 把它記成「未開回合：refused」並釋放綁定；它的 `rid:` 仍留在 Hosted 與 open-RID 集合，換版掃描與「收到的對話」清單略過它（記 `FA_NATIVE_RID_UNDECODABLE`）。部署後也要看新 Hosted 版本換版成功。
+
+<a id="adr0019-v1-v6-1203"></a>
+## 2026-12-03：ADR-0019 dev 待驗 V1～V6
+
+- **來源**：12-02～12-03 dev 實測（12-03 在 demo 之後跑，dev run 4944）。證據在工作階段的 evidence，本 PR 不把原件放進 repo。結果寫回 [ADR-0019 待驗](adr/0019-owner-approved-remediation.md#v1-v6-results-1203)。
+- **結果**：
+  - V1 通過：Foundry toolbox 接得上 ARM MCP，讀 13、寫 5，名稱相符；端點要帶結尾 `/`（#1391）。
+  - V2 通過：同意者可以和登入 FA 的帳號不同，Activity Log 記同意者 `fa-arm-demo@…`。
+  - V3 部分通過：出卡、拒絕不執行、允許後讀回、allowed 有紀錄都過了。缺的是寫入入口取秘密在出卡前被拒（模型三次都自己沒呼叫，只有離線測試）、`_meta` 原文沒直接讀到，以及卡片第一眼看不到資源名稱。
+  - V4 部分通過：範圍外 POST 被擋，`MC_` 沒權限也能擴縮；網卡引用別 RG 的子網路被擋。缺／例外：磁碟掛載沒被擋（已接受的風險）；範圍外 PUT 與公用 IP 沒單獨驗到。
+  - V5 部分通過：小 MCP 全過；ARM MCP 的 `runCommand` 對 AKS 失敗（`MissingAADClusterToken`，命令沒執行），VM 的 `runCommand` 沒測。
+  - V6 通過（在 `fa-context-b` 跑，A 的排程在 dev 關著）：排程回合的寫入卡 600 秒後過期，不執行、不重試，記為 `NATIVE_HITL_EXPIRED`。
+- **跨 RG 磁碟**：Neal 12-03 原話「我只有一個訂閱，可以先暫時接受這個風險」。測試磁碟 12-03 已卸下，`rg-fa-demo-ext-dev` 已刪。
+- **Activity Log**：被 ARM 拒絕的寫入（`AuthorizationFailed`、`LinkedAuthorizationFailed`）這次約 20 分鐘內都沒出現。這只是這次的觀察，不當規則。被擋的嘗試目前只能從 FA 的 allowed 紀錄與工具回應查到。
+- **真模型回合**：A 15、B 3，合計 18。
+- **收尾**：demo VM 與 AKS 關掉；B 的 arm 關回去；私有 bridge 8768 已關，8765 沒動。
+- **Neal 12-04 已決定**：接受跨 RG 磁碟風險；每個助理預設都能建立排程（dev 的 A 一併打開，stage 等 release PR）；卡片摘要列顯示 ARM 資源 ID。見 [ADR-0019「Neal 要決定的事」](adr/0019-owner-approved-remediation.md#neal-decisions-1203)。
+
+<a id="ta1-stage-b-1203"></a>
+## 2026-12-03：TA1 合併、stage B 排程第 64 版後首跑
+
+- **TA1**（#1389，Teams relay 改用原生 Activity 協定；Neal 看過截圖後說可以，台灣時間 12-03 15:13 squash merge，`d001a097`）：同一段聊天的第二則改成排隊，不再回「Agent 正在忙」（設計見 [teams-chat-design 第 7 條](teams-chat-design.md)）。
+  - Lane 8（Teams 實測 12-03 14:58）：兩則都完成，送達與回條順序正確；relay 冷啟動時兩則同時到達，畫面上回覆上下顛倒。Neal：「算通過，記下限制」。
+  - 效能（12-03 15:01～15:11，舊新 app 交錯各 10 題）：模型答完後 relay 多花的時間，中位數舊 377 ms、新 446 ms，新 app 最慢 520 ms；新 app 收到訊息到第一個提示最慢 847 ms。三條規則都過。
+  - Lane 7（非主人傳訊）與 Lane 9（偽造寄件者）要第二個 Entra 身分，dev 沒有，記為 blocked。證據在本機驗證筆記（未進 repo）。
+  - **部署**：dev 的 API 是 run 4943（`afc38761`，和 main 只差一行文件）；合併後依 Neal「Skip it」不重新部署。
+- **stage B x-daily-digest 12-03 08:30**（總協調讀回）：第 64 版後沒再撞限流（7 次模型呼叫、0 次重送）。但步驟 2 的 `run_command` 不在放行規則內，批准卡等 600 秒逾時被拒，沒產出摘要。
+  - 12-03 15 點左右，依 Neal「你幫我存」，在 stage `team-stage` 加了一條較寬的 x-digest 自動允許規則（規則版本 68→69，rule `fd87e80f`）。
+  - 12-04 08:30 那次驗證，08:45 讀回。
+
+<a id="stage-v64-1202"></a>
+## 2026-12-02：stage 第 64 版（串流限流重送、工具結果 96 KiB 內不存檔）
+
+- **第 64 版**（#1377，`2026.12.02-64`，Neal 合併，台灣時間 12-02 10:17，merge `958dd5d1`）：修 stage B 早上的 x-daily-digest（見[第 63 版的 B 分析](#stage-v63-1202)）。
+  - **#1376**：工具結果存檔門檻從 SDK 預設的 20,480 bytes 提高到 96 KiB（`create_session`、`resume_session` 都帶 `large_output`）。一頁 20 則的 X 結果（約 35,000 字）直接放進對話，不再存檔後每次 8,000 字分段讀回；超過 96 KiB 照舊存檔。門檻對所有工具都生效；`run_command` 本來就截在 8＋8 KiB。中文字多的結果，同樣字數可能超過 96 KiB。
+  - **#1374**：串流的第一個事件是 `code=rate_limit_exceeded` 時也當成限流，等一下再重送同一個請求。已經開始輸出後才失敗的不重送，只記 `FA_MODEL_DIRECT_HTTP_FAILURE … in_stream=true`。
+  - 只有文件：#1375（Teams relay 不得授予身分冒用權限）。
+- **部署**：deploy-staging run 46793950922 成功（10:17～10:33），guard 讀到 `serving f2a2c2d322a8; core changed: True; Hosted-only changed: 0`，與 release PR 本機推算相同；相容閘門 decision: pass（0 refusals）；sync 兩個 job Succeeded；API、feed `…958dd5d-r151-1` ready。public-sync run 46795905850 成功（10:33～10:35），`[A] fingerprint matches`、`gate 2: PASS`，公開 tag `v2026.12.02-64`，公開樹 `627b896f`。
+- **第一道另外處理**：清單比對抓到 dev 示範 VM `vm-fa-demo-dev`（12-02 09:17 為 SRE 演練建立）與它系統磁碟名稱的片段 `osdisk`，兩者列入 `inventory_allow`（`038bbcfd`）。
+- **dev 驗證**（真 dev Hosted＋真模型，`31e1bc06`；工具名稱、大小與是否存檔是助理自述，dev 沒有 AppTraces，未用 log 核對）：
+  - fa-context-a 互動回合（09:54～09:58，gpt-6.1-sol）：Wikipedia「Hello」快照約 50～60 KB 直接回到對話，`read_tool_output` 0 次；「Large language model」約 531 KB 照舊存檔，讀 2 次。
+  - fa-context-b 間隔排程（gpt-6.1-sol）：10:34 提案、按「允許這次」，10:45 由時鐘觸發，工作台顯示「用了 2 個工具・16 秒」（導航、快照各 1 次），`read_tool_output` 0 次；10:48:20 停用。
+  - #1374 已部署 dev（run 4938），dev 上沒有遇到限流，重送這條路沒有實際跑到。
+- **沒有驗證**：stage 沒有實測；各 Agent 實際換版沒讀回。下一次 stage B x-daily-digest（12-03 08:30）要看 `FA_MODEL_DIRECT_RETRY … source=`、`FA_MODEL_DIRECT_HTTP_FAILURE`（輸出開始後才失敗的不重送）、每次呼叫的 tokens 與 `read_tool_output` 次數。
+
+<a id="stage-v63-1202"></a>
+## 2026-12-02：stage 第 63 版（間隔排程、排程依規則放行、小模型排程會做事）與 B 排程失敗分析
+
+- **第 63 版**（#1373，`2026.12.02-63`，Neal 合併，台灣時間 12-02 08:23，merge `f2a2c2d3`）：排程依 Team 規則自動放行（#1353）；排程可設全天每 N 分鐘（#1367）；排程說明改寫，小模型不再拒做（#1370、#1372）。只有文件：#1369。
+- **部署**：deploy-staging run 46778478587 成功（08:23～08:38），guard 讀到 `serving 4ae280efca39; core changed: True; Hosted-only changed: 0`；相容閘門 decision: pass（0 refusals）；API、feed `…f2a2c2d-r150-1` ready。public-sync run 46780579102 成功（08:38～08:41），`gate 2: PASS`，公開 tag `v2026.12.02-63`，公開樹 `2c17d6dc`。
+- **#1367 dev 實測**（SRE 工作階段回報，fa-context-b，gpt-5.4-mini，dev API `…31e1bc0-r4939-1`）：10:08 批准「全天每 15 分鐘，從 00:00 起算」；10:15、10:30 由時鐘觸發都 `completed`（6 個工具 26 秒、3 個工具 54 秒），用的都是 `require_approval: never` 的唯讀工具，沒出卡；request_id 由 `native_routine_request_id(...)` 依 UTC 的 `scheduled_for` 算出並讀回；10:32 停用。批准卡小字仍寫「批准後每天到點」，對間隔排程不精確（#1383 改成「每 N 分鐘到點」）。
+- **stage A 每日排程**（12-02 08:07，第 62 版）：接回批准它的對話，08:08 那分鐘 gpt-6.1-sol InputTokens 98,121，是 12-01 同一排程（34,584）的約 2.8 倍；沒有 429。
+- **stage B x-daily-digest（08:30）失敗分析**（log 讀 SDK 的 `current_tokens`，也就是每次呼叫送出的對話大小，不是計費 token）：
+  - 原始回合 08:30 開始時第 63 版還在部署（Hosted sync 08:34 才完成），推論跑在第 62 版；重跑可能已是第 63 版，沒讀回。
+  - 原始回合 `0e3eabd6948e` 與 3 次重跑（`65b415…`、`49f1fb…`、`a185e500191c`）全部死在串流裡的 `rate_limit_exceeded`；SDK 重試 5 次（約 4.4 秒）後變 `NATIVE_TURN_UNKNOWN`。
+  - 一頁 X 結果約 35,500 字，超過 20 KiB 就存檔，要 4～5 次 `read_tool_output` 讀完；前 4 次搜尋後面共跟了 14 次讀取。每次讀取都是一次完整模型呼叫，帶著整段對話；`a185e500191c` 那次重跑從 74,852 長到 129,591，08:57:18～08:58:40 共 22 次呼叫、平均約 10.5 萬，約每分鐘 170 萬（推論），Azure 看到每分鐘 155 萬～218 萬 prompt tokens。
+  - 原始回合從 25,220 長到 74,997；3 次重跑都接在它後面，開頭就是 74,852 tokens、52 則訊息。
+  - 12-02 08:53:41 gpt-6.1-sol 調到 capacity 1000（每分鐘 100 萬，區域上限），之後的 `a185e500191c` 仍失敗。修正見[第 64 版](#stage-v64-1202)。
+
+<a id="current-state-trim-1202"></a>
+## 2026-12-02：CURRENT-STATE 篇幅整理（移出的第 48～55 版待核對）
+
+記錄第 63～64 版後 CURRENT-STATE 超過 8 KiB，依 [CONVENTIONS](CONVENTIONS.md#8-current-state)「超出時把細節放回對應文件」，把下列一項原文移到這裡；狀態沒有因此改變，仍是未結案。
+
+- **第48～55版未驗證（原文）**：#1273、舊對話唯讀、退役路由dev沒測；temperature 0只套gpt-4.1-mini，gpt-5.4-mini未驗；dev首次轉交被A拒（`NATIVE_HITL_REVIEW_DENIED`）原因未查；`NATIVE_STREAM_NOT_STARTED`由r52的3筆變8筆；51～53版stage沒送訊息；65%門檻雲端未讀回；勾超過12項只讀回上限、沒測存檔；貼上轉附件stage沒實測（dev已用真Ctrl+V測）。
+
 <a id="stage-v62-1201"></a>
 ## 2026-12-01：stage 第 62 版（Team 模型分頁、排程接回原對話、工作台加速）
 

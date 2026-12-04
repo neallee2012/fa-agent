@@ -66,7 +66,8 @@ def test_clock_is_off_by_default_and_its_principal_is_refused(routine_api):
 
 @pytest.mark.parametrize("environ,code", [
     ({"FA_NATIVE_ROUTINE_CLOCK": "job"}, "NATIVE_ROUTINES_DISABLED"),
-    ({"FA_NATIVE_ROUTINE_CLOCK": "api"}, "NATIVE_ROUTINES_DISABLED"),
+    ({"FA_NATIVE_ROUTINE_CLOCK": "api"}, None),
+    ({"FA_NATIVE_ROUTINE_CLOCK": "api", "FA_NATIVE_ROUTINES_ENABLED": "0"}, "NATIVE_ROUTINES_DISABLED"),
     ({"FA_NATIVE_ROUTINE_CLOCK": "api", "FA_NATIVE_ROUTINES_ENABLED": "1"}, None),
     ({"FA_NATIVE_ROUTINE_CLOCK": "0", "FA_NATIVE_ROUTINES_ENABLED": "1"}, False),
     ({}, False),

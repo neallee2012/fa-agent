@@ -766,6 +766,8 @@ class NativeSdkExecutor:
         self.group_client = group_client
         self.routine_client = routine_client
         self.reader: NativeTurnRuntime | None = None
+        # ADR-0020: set only with FA_NATIVE_HITL_RESULT_NOTICE=1 (native_runtime_from_environment).
+        self.result_report = None
         from .native_resident import NativeResidentPool
         # ADR-0005: released SDKs this VM keeps between turns; turns run one at a time on one event loop.
         # CLIs that outlived force_stop (SdkRuntimeStillRunning); no SDK starts on this VM while one still runs.
@@ -1380,6 +1382,8 @@ class NativeSdkExecutor:
                 receipt.capture, self.capability_providers, agent_messages=self.agent_tools is not None):
             if provider.on_terminal is not None:
                 await provider.on_terminal(receipt, self.reader)
+        if self.result_report is not None:
+            await self.result_report.start(receipt)
 
 
 def native_capability_providers(api_url, api_token_provider) -> tuple[NativeCapabilityProvider, ...]:
@@ -1517,6 +1521,11 @@ def native_runtime_from_environment(hosted):
                                 task_observer=NativeTaskObserver(endpoint, hosted.identity, token),
                                 workspace_files=workspace_files, state_profile=state_profile)
     executor.reader = runtime
+    from .native_hitl_wire import RESULT_NOTICE_ENV
+    # As for the card report, only "1" turns it on; any other value is off and never stops this VM.
+    if hitl_client is not None and os.environ.get(RESULT_NOTICE_ENV) == "1":
+        from .native_hitl_runtime import NativeResultReport
+        executor.result_report = NativeResultReport(hitl_client, runtime)
     relay.runtime = runtime
     runtime.on_continuation = relay.continue_original
     runtime.on_slot_taken = relay.dispatch_waiting

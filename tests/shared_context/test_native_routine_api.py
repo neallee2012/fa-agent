@@ -592,8 +592,8 @@ def test_a_run_naming_another_conversation_is_refused_not_skipped(routine_api):
     assert checked.status_code == 409 and checked.json()["error"]["code"] == "NATIVE_ROUTINE_INVALID", checked.text
 
 
-def test_native_routine_routes_are_absent_by_default(request, monkeypatch):
-    monkeypatch.delenv("FA_NATIVE_ROUTINES_ENABLED", raising=False)
+def test_native_routine_routes_are_absent_when_routines_are_off(request, monkeypatch):
+    monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "0")
     monkeypatch.delenv("FA_NATIVE_ROUTINE_CLOCK", raising=False)
     case = request.getfixturevalue("native_api")
     prefix = "/native-routines/v1/agents/" + case.foundry.target.agent_id

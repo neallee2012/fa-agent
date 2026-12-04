@@ -20,7 +20,7 @@ from .behavior_native_agent_wire import (
     NATIVE_AGENT_PREFIX as PREFIX, NativePeerDirectory, NativeRelayAcceptance,
     NativeRelayReadResult, NativeRelayResult, NativeRelaySend, relay_acceptance_scope,
 )
-from .behavior_native_turn_api import NativeTurnGateway, follow_older_image
+from .behavior_native_turn_api import NativeTurnGateway, continuation_owns_outcome, follow_older_image
 from .behavior_native_responses_api import submit_native_turn
 from .behavior_native_sessions import native_sessions
 from .behavior_native_turn_wire import (
@@ -192,16 +192,7 @@ class NativeAgentRelayGateway:
 
     @staticmethod
     def _continuation_pending(receipt, client):
-        from .behavior_native_turn_wire import NativeContinuationRead
-        if not receipt.continuation_available:
-            return False
-        try:
-            view, _ = NativeTurnGateway._invoke(client, NativeContinuationRead(request_id=receipt.request_id))
-        except Problem as error:
-            if error.body["error"]["code"] == "NATIVE_CONTINUATION_MISSING":
-                return False
-            raise
-        return view.owns_outcome
+        return continuation_owns_outcome(receipt, lambda command: NativeTurnGateway._invoke(client, command)[0])
 
     def _reply_request(self, receipt, client):
         """Walk only this Agent/CID's verified delegation continuations, not a new conversation or task."""

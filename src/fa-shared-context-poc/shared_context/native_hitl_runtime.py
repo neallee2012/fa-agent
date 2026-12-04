@@ -14,11 +14,13 @@ from datetime import datetime, timedelta, timezone
 import inspect
 import json
 import logging
+import os
 import secrets
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import httpx
+from azure.ai.agentserver.core.tasks import RetryPolicy, TaskConflictError, TaskContext, task
 from azure.core.exceptions import (
     AzureError, ClientAuthenticationError, HttpResponseError, ServiceRequestError, ServiceResponseError,
 )
@@ -41,7 +43,7 @@ from .native_hitl_wire import (
     NATIVE_HITL_HTTP_BYTES, NativeHitlControlReceipt, NativeHitlQuestion, NativeHitlQuestionCreate,
     NativeHitlQuestionReadback, ConnectorConsentCreate, ConnectorConsentReadback,
     NATIVE_HITL_FAILURE_GUIDANCE, native_hitl_failure_feedback, native_hitl_effect_material,
-    MAX_RULES, RULE_REASON_CHARS, RuleReason,
+    MAX_RULES, RULE_REASON_CHARS, RuleReason, CARD_NOTICE_ENV, CARD_NOTICE_PATH, RESULT_NOTICE_PATH,
 )
 
 _log = logging.getLogger(__name__)
@@ -57,6 +59,14 @@ _REFUSED_BEFORE_EFFECT = {
 _APPROVAL_WRITE_FAILED = frozenset({"BEHAVIOR_CONFLICT", "BEHAVIOR_COMMIT_UNKNOWN"})
 # An interactive wait can last hours; after the first minute the person is away, so read less often.
 SLOW_POLL_AFTER = timedelta(seconds=60)
+# ADR-0020: a background card is reported after this long, and again after CARD_NOTICE_RETRY while the API has no outcome.
+CARD_NOTICE_AFTER = timedelta(seconds=60)
+CARD_NOTICE_RETRY = timedelta(seconds=60)
+CARD_NOTICE_TIMEOUT_SECONDS = 5
+RESULT_NOTICE_TIMEOUT_SECONDS = 10
+# ADR-0020 section 3: the API answers ``inline`` for up to 310 s and holds a ``sending`` claim 120 s, three times.
+# Waits of 15, 30, 60, then 120 s (about 825 s over the 10 attempts core allows) cover both; the count survives restarts.
+RESULT_NOTICE_RETRY = {"max_attempts": 10, "initial_delay": 15, "backoff_coefficient": 2, "max_delay": 120}
 # Before a wait's first readback there is no deadline yet: this many doubling retries (0.25 s .. 2 s by default).
 FIRST_READ_RETRIES = 4
 # A card or authorization write refused with NATIVE_HITL_RULES_CHANGED is reviewed again under the rules read anew;
@@ -69,6 +79,7 @@ _AUTHORITY_WRITE_OPERATIONS = {
     "/questions": "question_create", "/answers": "answer_write",
     "/turn-pending": "turn_pending_read", "/turn-questions": "turn_questions_read",
     "/consents": "consent_create", "/consent-decisions": "consent_decision_write", "/turn-consents": "turn_consents_read",
+    CARD_NOTICE_PATH: "card_notice", RESULT_NOTICE_PATH: "result_notice",
 }
 _AUTHORITY_DIAGNOSTIC_CODES = NATIVE_HITL_ERRORS | frozenset({
     "NATIVE_HITL_AUTHORITY_UNAVAILABLE", "BEHAVIOR_COMMIT_UNKNOWN", "BEHAVIOR_CONFLICT",
@@ -110,6 +121,21 @@ def _authority_failure(operation, status, code, error):
     }, sort_keys=True))
 
 
+CARD_NOTICE_TRANSIENT = frozenset({404, 412, 429})
+
+
+class _NoticeState:
+    """Reads only ``state`` of an API-only 202 reply: Hosted pins no model for it (test_native_profile_snapshot)."""
+
+    @staticmethod
+    def model_validate_json(raw):
+        value = json.loads(raw)
+        state = value.get("state") if isinstance(value, dict) else None
+        if not isinstance(state, str):
+            raise ValueError("the notice reply names no state")
+        return state
+
+
 class NativeHitlClient:
     def __init__(self, api_url, token_provider, *, transport=None):
         parsed = urlsplit(api_url)
@@ -118,8 +144,9 @@ class NativeHitlClient:
             raise ValueError("HITL requires the original HTTPS behavior API")
         self.url, self.token_provider, self.transport = api_url.rstrip("/") + NATIVE_HITL_PREFIX, token_provider, transport
 
-    async def _request(self, path, model, command=None):
-        operation = _authority_operation(path, command)
+    async def _request(self, path, model, command=None, *, body=None, accepted=200):
+        operation = _authority_operation(path, command if body is None else body)
+        content = body if command is None else command.model_dump_json().encode("utf-8")
         status, diagnostic_code, decode_error = None, None, None
         try:
             token = self.token_provider()
@@ -131,8 +158,7 @@ class NativeHitlClient:
                     transport=self.transport or httpx.AsyncHTTPTransport(retries=0), trust_env=False,
                     follow_redirects=False, timeout=httpx.Timeout(20, connect=5)) as client:
                 async with client.stream(
-                        "GET" if command is None else "POST", self.url + path,
-                        content=None if command is None else command.model_dump_json().encode("utf-8"),
+                        "GET" if content is None else "POST", self.url + path, content=content,
                         headers={"Authorization": "Bearer " + token, "Content-Type": "application/json",
                                  "Accept-Encoding": "identity"}) as response:
                     status = response.status_code
@@ -141,7 +167,7 @@ class NativeHitlClient:
                         raw.extend(chunk)
                         if len(raw) > NATIVE_HITL_HTTP_BYTES:
                             raise Problem(503, "NATIVE_HITL_AUTHORITY_UNAVAILABLE", "approval response exceeds its bound")
-                    if response.status_code != 200:
+                    if response.status_code != accepted:
                         try:
                             code = json.loads(raw).get("error", {}).get("code")
                         except (ValueError, AttributeError) as error:
@@ -181,6 +207,16 @@ class NativeHitlClient:
     async def read_consent(self, cid):
         return await self._request("/consents/" + cid, ConnectorConsentReadback)
 
+    async def report_card(self, pid):
+        """ADR-0020: the background card this turn waits on has waited 60 s; the API's notice state for it."""
+        return await self._request(CARD_NOTICE_PATH, _NoticeState, body=json.dumps({"pending_id": pid}).encode(),
+                                   accepted=202)
+
+    async def report_result(self, turn):
+        """ADR-0020: this background turn ended; the API's state for its result in Teams."""
+        return await self._request(RESULT_NOTICE_PATH, _NoticeState, body=turn.model_dump_json().encode(),
+                                   accepted=202)
+
     async def write(self, path, command):
         sent_path = path
         try:
@@ -197,6 +233,86 @@ class NativeHitlClient:
             _authority_failure(_authority_operation(sent_path, command), 200, error.body["error"]["code"], error)
             raise error
         return receipt.result
+
+
+class ResultNoticePending(Exception):
+    """The API keeps the result for a Teams reply (``inline``), is sending it, or did not answer: report again later.
+    Raised only inside the result report's own task."""
+
+
+class NativeResultReport:
+    """ADR-0020 section 3: a background turn that raised an approval card has ended, so its result may go to Teams.
+
+    ``notify_terminal`` starts this after its own steps. The report runs in a task of its own with its own retries, so
+    waiting out a Teams reply reruns only the report, never the usage report or the turn close, and is never logged as
+    a post-turn or usage failure. The body names the turn only; the API reads everything else itself.
+    """
+
+    def __init__(self, client, reader):
+        self.client, self.reader = client, reader
+        self.retry = RetryPolicy(**RESULT_NOTICE_RETRY, retry_on=(ResultNoticePending,))
+
+        @task(name="fa-native-result-notice-v1", retry=self.retry)
+        async def report(ctx: TaskContext[str]):
+            return await self.report(ctx.input, last=ctx.retry_attempt + 1 >= self.retry.max_attempts)
+
+        self.task = report
+
+    async def start(self, receipt):
+        """One report task per ended background turn; a rerun of ``notify_terminal`` finds it already started."""
+        from .native_turns import _TASK_TRANSPORT_ERRORS
+
+        if receipt.human_origin:
+            return
+        try:
+            await self.task.start(task_id=material_digest({
+                "kind": "fa-native-result-notice-v1", "agent": receipt.agent_id, "rid": receipt.request_id}),
+                input=receipt.request_id)
+        except TaskConflictError:
+            pass
+        except _TASK_TRANSPORT_ERRORS as error:
+            # Never the terminal task's failure: rerunning the turn close and usage report would not start it either.
+            _log.warning("NATIVE_HITL_RESULT_NOTICE_UNSTARTED exception_class=%s", _exception_type(error))
+
+    async def report(self, rid, *, last=False):
+        """The API's state for the ended turn ``rid``; None when nothing was reported. Another 4xx (an API without the
+        route answers 404) stops; ``inline``, ``sending``, 412, 429, a 5xx, a timeout or a store read error raises
+        ResultNoticePending until ``last``."""
+        from .native_turns import _TASK_TRANSPORT_ERRORS
+
+        try:
+            receipt = await self.reader.read(rid)
+            if not await self._raised_card(receipt):
+                return None
+            turn = NativeHitlTurn(agent_id=receipt.agent_id, conversation_id=receipt.conversation_id, request_id=rid)
+            async with asyncio.timeout(RESULT_NOTICE_TIMEOUT_SECONDS):
+                state = await self.client.report_result(turn)
+        except (Problem, TimeoutError, *_TASK_TRANSPORT_ERRORS) as error:
+            status = error.status if isinstance(error, Problem) else None
+            if status is not None and status < 500 and status not in {412, 429}:
+                _log.warning("NATIVE_HITL_RESULT_NOTICE_UNSENT status=%s", status)
+                return None
+            _log.warning("NATIVE_HITL_RESULT_NOTICE_PENDING status=%s exception_class=%s last=%s",
+                         status, _exception_type(error), last)
+            if last:
+                return None
+            raise ResultNoticePending() from None
+        _log.warning("NATIVE_HITL_RESULT_NOTICE state=%s last=%s", state, last)
+        if state in {"inline", "sending"} and not last:
+            raise ResultNoticePending()
+        return state
+
+    async def _raised_card(self, receipt):
+        """Whether an approval card was raised in this turn or, for a continuation, in any turn of its chain."""
+        from .native_continuations import original_chain
+
+        chain = await original_chain(self.reader, receipt) if receipt.continuation is not None else ()
+        for turn in (*chain, receipt):
+            page = await self.client.pending(NativeHitlPendingQuery(turn=NativeHitlTurn(
+                agent_id=turn.agent_id, conversation_id=turn.conversation_id, request_id=turn.request_id)))
+            if page.references:
+                return True
+        return False
 
 
 class _ReviewOutput(WireModel):
@@ -477,6 +593,9 @@ class _Call:
     external_sdk: bool = False
     refused: bool = False
     pending_expires_at: datetime | None = None
+    # ADR-0020: the next card report is due at notice_at (None: at the next poll); noticed ends the reports.
+    notice_at: datetime | None = None
+    noticed: bool = False
 
 
 class NativeHitlRuntime:
@@ -488,6 +607,9 @@ class NativeHitlRuntime:
         self.poll_seconds, self.slow_poll_seconds, self.human_inputs = poll_seconds, slow_poll_seconds, human_inputs
         # ADR-0006: the same-Team VM states the turn's origin; the API picks the deadline from it.
         self.wait = "interactive" if context.receipt.human_origin else "background"
+        # A plain comparison, not card_notice_enabled: an optional report never fails a turn, and sync already
+        # refuses a deployed value other than 0 or 1.
+        self.card_notice = os.environ.get(CARD_NOTICE_ENV) == "1"
         self.calls = {}
         # B1 PA-11: a fresh local ID per runtime, so a restarted turn never reopens an old question or its answer.
         self._wait_id, self._questions, self._consents, self._connects = secrets.token_hex(16), 0, 0, 0
@@ -502,6 +624,8 @@ class NativeHitlRuntime:
         # Per turn: a bound Foundry toolbox tool's own ``require_approval`` (from its tools/list ``_meta``) replaces
         # Auto Review and the Team rules for that tool, as the official hosted-agent contract requires.
         self.toolbox_approvals: dict[str, Literal["always", "never"]] = {}
+        # Bound toolbox tools whose arguments can name a secret fetch (ADR-0019 section 8): refused before any card.
+        self.toolbox_refusals = {}
         self.custom = {}
         for grant in () if context.receipt.capture.tools is None else context.receipt.capture.tools.grants:
             category = ("mcp" if grant.kind in {"mcp-api", "mcp-toolbox"} else
@@ -527,6 +651,10 @@ class NativeHitlRuntime:
         if setting not in ("always", "never"):
             raise ValueError("a toolbox approval setting is always or never")
         self.toolbox_approvals[tool] = setting
+
+    def refuse_toolbox_call(self, tool: str, fetches_secret) -> None:
+        """Bind time: ``fetches_secret(arguments)`` true means this call is refused before any review or card."""
+        self.toolbox_refusals[tool] = fetches_secret
 
     def ask_owner_to_schedule(self, tool: str) -> None:
         """Bind time: every call of this built-in tool is a routine proposal on the owner's approval card."""
@@ -694,7 +822,29 @@ class NativeHitlRuntime:
                     update={"pending": view.approval, "phase": "waiting"}))
                 call.pending_expires_at = view.pending.expires_at
             since = since or self.clock()
+            if self.card_notice and self.wait == "background" and call.pending_expires_at is not None:
+                await self._report_card(call, since)
             await asyncio.sleep(self._poll_delay(since))
+
+    async def _report_card(self, call, since):
+        """ADR-0020 best effort, like a realtime hint: outside the write lock, bounded, and it never raises, so the
+        wait polls and expires exactly as without it. A 404 (an API without the route), a 412 read conflict, a 429 or
+        a 5xx waits CARD_NOTICE_RETRY; any other refusal stops the reports."""
+        now = self.clock()
+        if call.noticed or now - since < CARD_NOTICE_AFTER or call.notice_at is not None and now < call.notice_at:
+            return
+        try:
+            async with asyncio.timeout(CARD_NOTICE_TIMEOUT_SECONDS):
+                state = await self.client.report_card(call.claim.record.hitl.pending.pending_id)
+        except Exception as error:
+            status = error.status if isinstance(error, Problem) else None
+            call.noticed = status is not None and status < 500 and status not in CARD_NOTICE_TRANSIENT
+            call.notice_at = now + CARD_NOTICE_RETRY
+            _log.warning("NATIVE_HITL_CARD_NOTICE_UNSENT status=%s exception_class=%s stopped=%s",
+                         status, _exception_type(error), call.noticed)
+            return
+        call.noticed = state in {"sent", "gave_up"}
+        call.notice_at = None if state == "not_yet" else now + CARD_NOTICE_RETRY
 
     async def _authorize(self, call):
         attempts = 0
@@ -734,6 +884,10 @@ class NativeHitlRuntime:
         if action.category == "routine" and not self.context.receipt.human_origin:
             # Only a person's own request may lead to a schedule: a scheduled or Agent turn opens no card.
             return False, "NATIVE_HITL_ROUTINE_HUMAN_ONLY"
+        fetches_secret = self.toolbox_refusals.get(action.tool)
+        if fetches_secret is not None and fetches_secret(action.arguments):
+            _log.warning("NATIVE_HITL_REFUSED code=NATIVE_HITL_SECRET_REFUSED")
+            return False, "NATIVE_HITL_SECRET_REFUSED"
         try:
             call = await self._call(action)
             async with call.lock:

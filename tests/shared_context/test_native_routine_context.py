@@ -28,6 +28,7 @@ async def sdk_answer(options):
 def test_only_the_scheduled_sdk_input_carries_its_original_occurrence_and_started_state(
         harness, monkeypatch, tmp_path):
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     seen = []
 
     async def sdk(**options):
@@ -79,6 +80,7 @@ def routine_client(active=lambda: True, *, checked=None):
 
 def test_routine_checks_entry_once_and_keeps_running_after_a_future_definition_change(harness, monkeypatch, tmp_path):
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     active, observed, checked = [True], [], []
 
     async def sdk(**options):
@@ -115,6 +117,7 @@ def test_routine_checks_entry_once_and_keeps_running_after_a_future_definition_c
 
 def test_work_context_reads_the_original_rid_instead_of_inventing_a_new_work(harness, monkeypatch, tmp_path):
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     observed = []
 
     async def sdk(**options):
@@ -162,6 +165,7 @@ def test_a_completed_work_stopped_too_late_reads_as_a_saved_result_not_cancelled
 
 def test_long_form_style_is_loaded_on_request_not_injected_into_short_answers(harness, monkeypatch, tmp_path):
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     observed, prepared = [], []
 
     async def sdk(**options):
@@ -198,6 +202,7 @@ def test_long_form_style_is_loaded_on_request_not_injected_into_short_answers(ha
 @pytest.mark.parametrize("lane", ["foundry-native-v1", "foundry-responses-v1"])
 def test_both_native_lanes_reuse_the_original_routine_rid_and_executor(responses, monkeypatch, tmp_path, lane):
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     seen = []
 
     async def sdk(**options):
@@ -232,6 +237,7 @@ def test_cancelled_routine_observation_is_not_injected_as_unfinished_work(harnes
     from shared_context.native_routine_client import NativeRoutineClient
 
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     prepared = []
 
     def api(request):

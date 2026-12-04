@@ -46,6 +46,8 @@ class NativeRoutineClock(BackgroundLoop):
         # shortcut: in memory, so a restart forgets it and may run that slot within its half-interval window; persist
         # it on the routine head if restarts mid-run become common.
         self._blocked = {}
+        # ADR-0018 (FA_ALERT_INGRESS=1): sends a saved alert the webhook did not, and frees its binding once final.
+        self.alerts = None
 
     def _note(self, key, value, message, *args, settled=False):
         if self._notes.get(key) != value:
@@ -91,6 +93,11 @@ class NativeRoutineClock(BackgroundLoop):
             else:
                 if self._notes.get(("agent", agent_id)) is not None:
                     self._note(("agent", agent_id), None, "FA_NATIVE_ROUTINE_CLOCK_AGENT agent=%s code=ok", agent_id[:8])
+        if self.alerts is not None and not self._stopping:
+            try:
+                self.alerts.tick(self._note, deadline, self.monotonic)
+            except Exception as error:
+                self._note(("alerts",), _code(error), "FA_ALERT_CLOCK_INDEX code=%s", _code(error))
         return counts
 
     def _visit(self, agent_id, deadline, counts):

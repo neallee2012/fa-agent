@@ -290,6 +290,7 @@ def routine_on(fixture, monkeypatch):
     from test_native_send_wait import _routine_trigger
 
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     service, trigger = _routine_trigger(fixture, monkeypatch)
     binding, content = fixture.case.composition.runtime.work_policy.policy.template, "Read the original work."
     template = routine_origin()

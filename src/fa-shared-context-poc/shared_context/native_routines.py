@@ -26,7 +26,7 @@ from .native_routine_auth import (
     NativeRoutineApiClock, routine_clock_enabled,
 )
 from .native_routine_wire import (
-    NativeOnceSchedule, NativeReminderQuery, NativeRoutineChange, NativeRoutineCheck, NativeRoutineCurrent, NativeRoutineDefinition, NativeRoutineDispatch, NativeRoutineDue, NativeRoutineDuePage, NativeRoutineIssue, NativeRoutineList, NativeRoutineTrigger, NativeRoutineView, NativeWorkReminder, NativeWorkReminders, native_routine_request_id, native_routines_enabled, routine_origin_for,
+    NativeOnceSchedule, NativeReminderQuery, NativeRoutineChange, NativeRoutineCheck, NativeRoutineCurrent, NativeRoutineDefinition, NativeRoutineDispatch, NativeRoutineDue, NativeRoutineDuePage, NativeRoutineIssue, NativeRoutineList, NativeRoutineTrigger, NativeRoutineView, NativeWorkReminder, NativeWorkReminders, native_routine_request_id, native_routines_enabled, routine_origin_for, store_stable,
 )
 
 
@@ -255,6 +255,10 @@ class NativeRoutineService:
             if original.model_dump(mode="json", include=set(NativeRoutineChange.model_fields)) != command.model_dump(mode="json"):
                 raise Problem(409, "NATIVE_ROUTINE_CONFLICT", "the original definition request already names different content")
             return self._view(original)
+        # On save, not in the model: a saved definition stays readable, and Hosted refuses such runs (ADR-0018 實作).
+        if not store_stable(command.trigger_data):
+            raise Problem(422, "NATIVE_ROUTINE_INVALID",
+                          "routine trigger data must not hold nulls, whole-number floats or integers beyond 2**53-1")
         gateway = NativeTurnGateway(composition, enabled=self.enabled)
         gateway.read(principal, NativeConversationRead(conversation_id=command.conversation_id))
         if command.related_request_id is not None:
@@ -615,6 +619,12 @@ class NativeRoutineService:
         scope = NativeAgentRelayGateway(self.owner, enabled=self.enabled)._sender_scope(principal)
         principal.require(scope.team_id, "execute")
         control = self.owner.for_agent(scope.target.agent_id).runtime.work_policy
+        if control.store.read_record(routine_key(control, "intent", command.request_id)) is None:
+            # ADR-0018: an alert turn is a routine turn of its binding, whose intent is in the Team's store.
+            from .native_alerts import NativeAlertService, alert_ingress_settings
+            settings = alert_ingress_settings()
+            if settings is not None:
+                return NativeAlertService(self, settings).check(control, scope.target.agent_id, command)
 
         def read():
             self._current(control, write=True)

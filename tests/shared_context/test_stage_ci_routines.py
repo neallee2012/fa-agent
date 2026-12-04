@@ -348,3 +348,61 @@ def test_meta_refuses_exactly_the_skill_limits_the_api_would_not_start_with(monk
         ci.api_skill_limit()
     ci.STAGE["api_environment"].pop("FA_SKILL_SELECTION_MAX")
     assert ci.api_skill_limit() is False
+
+
+def test_meta_refuses_exactly_the_alert_retry_caps_the_api_would_not_start_with():
+    """ci_deploy keeps its own copy of retry_cap_seconds' rule (it never imports shared_context): both must agree."""
+    from shared_context.native_alerts import RETRY_CAP_DEFAULT, RETRY_CAP_ENV, RETRY_CAP_MAX, RETRY_CAP_MIN, retry_cap_seconds
+    ci = load_ci()
+    assert (RETRY_CAP_DEFAULT, RETRY_CAP_MIN, RETRY_CAP_MAX) == (900, 60, 86400)
+    ci.STAGE["hosted_idle_timeout_seconds"] = 60  # the idle rule is tested below; here only the value's own bounds
+    for value in ("0", "59", "60", "061", "900", "3600", "86400", "86401", "1000000", "-1", "", "1h", " 900"):
+        ci.STAGE["api_environment"][RETRY_CAP_ENV] = value
+        try:
+            expected = retry_cap_seconds({RETRY_CAP_ENV: value})
+        except Problem:
+            with pytest.raises(SystemExit, match=RETRY_CAP_ENV):
+                ci.api_alert_retry_cap()
+        else:
+            ci.api_alert_retry_cap()
+            assert expected == int(value) and 60 <= expected <= 86400, value
+    ci.STAGE["api_environment"][RETRY_CAP_ENV] = 3600  # a JSON number: the API only ever reads strings
+    with pytest.raises(SystemExit, match=RETRY_CAP_ENV):
+        ci.api_alert_retry_cap()
+
+
+@pytest.mark.parametrize("ingress, cap, idle, stops_meta", [
+    ("1", None, 3600, True),     # the default 900 does not reach stage's 3600
+    ("1", "900", 3600, True),
+    ("1", "3599", 3600, True),
+    ("1", "3600", 3600, False),
+    ("1", "7200", 3600, False),
+    ("1", None, 900, False),     # dev: the default is its idle timeout
+    ("0", None, 3600, False),    # ingress off: the cap is never read
+    (None, None, 3600, False),
+])
+def test_meta_refuses_an_alert_ingress_whose_retry_cap_is_below_the_hosted_idle_timeout(ingress, cap, idle, stops_meta):
+    ci = load_ci()
+    ci.STAGE["hosted_idle_timeout_seconds"] = idle
+    for key, value in (("FA_ALERT_INGRESS", ingress), ("FA_ALERT_RETRY_BACKOFF_MAX_SECONDS", cap)):
+        ci.STAGE["api_environment"].pop(key, None)
+        if value is not None:
+            ci.STAGE["api_environment"][key] = value
+    assert stops(ci.api_alert_retry_cap) is stops_meta
+
+
+def test_check_runs_the_alert_retry_cap_rule_and_dev_json_passes_it():
+    """meta/check is where the rule bites: stage with the ingress on and the default cap stops, dev's own profile passes."""
+    ci = load_ci()
+    ci.check()
+    ci.STAGE["api_environment"]["FA_ALERT_INGRESS"] = "1"
+    ci.STAGE["api_environment"].pop("FA_ALERT_RETRY_BACKOFF_MAX_SECONDS", None)
+    with pytest.raises(SystemExit, match="FA_ALERT_RETRY_BACKOFF_MAX_SECONDS"):
+        ci.check()
+    ci.STAGE["api_environment"]["FA_ALERT_RETRY_BACKOFF_MAX_SECONDS"] = "3900"
+    ci.check()
+    dev = load_ci()
+    dev.use_profile(ROOT / "deploy" / "dev" / "dev.json")
+    assert dev.STAGE["api_environment"]["FA_ALERT_INGRESS"] == "1" and dev.STAGE["hosted_idle_timeout_seconds"] == 900
+    dev.api_alert_retry_cap()
+

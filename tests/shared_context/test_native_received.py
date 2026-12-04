@@ -114,3 +114,70 @@ def test_a_failed_receipt_read_stops_the_others_and_reports_the_store_as_unknown
     response = harness.invoke(NativeReceivedRead())
     assert response.status_code == 503 and "NATIVE_STATE_STORE_UNKNOWN" in response.text
     assert seen["running"] == 0, "no receipt read is left running after the page failed"
+
+
+def _stored(harness, rid, change):
+    from shared_context.native_checkpoint import open_durable_store
+    from shared_context.native_turns import TURNS_STORE
+
+    async def rewrite():
+        async with await open_durable_store(TURNS_STORE, create=False) as store:
+            stored = (await store.get_item("rid:" + rid)).value
+            change(stored)
+            await store.set_item("rid:" + rid, stored)
+
+    harness.call(rewrite)
+
+
+def test_a_dead_receipt_is_left_out_of_the_received_page(harness, caplog):
+    """ADR-0018 實作 (dev 2026-12-04): an accepted receipt whose digested material the State store rewrote."""
+    from shared_context.native_checkpoint import open_durable_store
+    from shared_context.native_turns import TURNS_STORE, _json
+    from test_native_open_rids import _clone
+
+    assert harness.invoke(agent_receive(rid="message-1")).status_code == 202
+    harness.wait("message-1", "completed")
+    assert harness.invoke(submit("human-1")).status_code == 202
+    harness.wait("human-1", "completed")
+    sample = harness.call(harness.runtime._rid, "human-1").value
+
+    async def dead():
+        stored = _json(_clone(sample, "poisoned-alert", status="accepted", result=None))
+        stored["receipt"]["command"]["content"] += " "
+        async with await open_durable_store(TURNS_STORE, create=False) as store:
+            await store.create_item("rid:poisoned-alert", stored)
+
+    harness.call(dead)
+    with caplog.at_level("WARNING"):
+        page = received(harness)
+    assert [item.request_id for item in page.items] == ["message-1"]
+    assert "FA_NATIVE_RID_UNDECODABLE request_id_prefix=poisoned" in caplog.text
+
+
+def test_a_completed_receipt_that_no_longer_matches_its_digests_still_stops_the_received_page(harness):
+    """Only an accepted receipt is dead: a completed one did run, so it is never passed over."""
+    assert harness.invoke(agent_receive(rid="message-1")).status_code == 202
+    harness.wait("message-1", "completed")
+    _stored(harness, "message-1", lambda stored: stored["receipt"]["command"].update(
+        content=stored["receipt"]["command"]["content"] + " "))
+    response = harness.invoke(NativeReceivedRead())
+    assert response.status_code == 409 and response.json()["error"]["code"] == "NATIVE_STATE_INVALID"
+
+
+def test_a_receipt_with_a_field_this_image_does_not_know_still_stops_the_received_page(harness):
+    """A newer image's live receipt, not a dead one: it is never passed over."""
+    from shared_context.native_turns import TURNS_STORE
+    from shared_context.native_checkpoint import open_durable_store
+
+    assert harness.invoke(agent_receive(rid="message-1")).status_code == 202
+    harness.wait("message-1", "completed")
+
+    async def newer():
+        async with await open_durable_store(TURNS_STORE, create=False) as store:
+            stored = (await store.get_item("rid:message-1")).value
+            stored["from_a_newer_image"] = "x"
+            await store.set_item("rid:message-1", stored)
+
+    harness.call(newer)
+    response = harness.invoke(NativeReceivedRead())
+    assert response.status_code == 409 and response.json()["error"]["code"] == "NATIVE_STATE_INVALID"

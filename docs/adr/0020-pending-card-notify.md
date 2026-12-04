@@ -1,0 +1,532 @@
+# 背景回合的批准卡：主動通知主人，並可在 Teams 批准
+
+狀態：**已決定**。Neal 2026-12-03 20:19（台北時間）決定了觸發方式、管道、背景卡在 Teams 也能批准、期限維持 600 秒、stage 隨本功能開 Teams relay；21:00 決定了去重照預設、通知等 60 秒、背景卡在 Teams 批准後回合結果也回到 Teams（見「已決定」）。目前沒有待 Neal 決定的問題。｜提出日期：2026-12-03 +08｜本修訂：2026-12-03 21:00 +08｜對齊 SRE 對照缺口 7（主動通知）。部署、雲端寫入、Entra 或 IAM 寫入、Teams 租戶寫入與程式實作，本文都不授權；stage 部署每次仍要 Neal 核准；待驗清單裡的每一項也都要另外批准。
+
+標示：[原始碼]＝讀了本 repo 的程式，基準見文末；[文件]＝Microsoft Learn，2026-12-03 初稿時讀取，本修訂沒有重讀，URL 在「參考」；[子任務轉述]＝子任務讀了官方頁並回報原文，本文作者沒有逐字重讀；[紀錄]＝repo 裡的 progress、ADR 或設計文件；[推論]＝沒有直接證據的判斷；[未實測]／[未讀]＝照字面。
+
+本文的「背景卡」指 `wait` 為 `background` 的**工具批准卡**：排程回合、告警回合（ADR-0018，尚未實作）與助理轉交回合出的卡。「互動卡」指真人自己的回合出的卡，`wait` 為 `interactive`。排程提案卡、提問卡、Connect 卡不在本文的決定範圍內（第 3 節最後一段）。
+
+## 背景
+
+- **問題**：背景回合出了批准卡，沒有人在看工作台，卡片 600 秒後過期，那一步失敗。FA 目前沒有任何管道告訴主人「有一張卡在等你」。
+- **已知實例**：
+  - stage B 台灣時間 2026-12-03 08:30 的 x-daily-digest：步驟 2 的 `run_command` 不在放行規則內，批准卡等 600 秒逾時被拒，沒產出摘要 [紀錄，`docs/progress.md:32`]。同日 15 點左右，依 Neal「你幫我存」在 stage `team-stage` 加了一條較寬的自動允許規則（規則版本 68→69），12-04 08:45 讀回 [紀錄，`docs/progress.md:33-34`；`docs/status/CURRENT-STATE.md:34`]。這是「讓這一步不需要卡」，不是通知。
+  - ADR-0019 的待驗 V6 已在 12-03 於 dev 的 `fa-context-b` 跑過並通過：排程回合要求重啟時出卡，600 秒後過期，VM 沒被重啟，記為 `NATIVE_HITL_EXPIRED`，不重試 [紀錄，`docs/progress.md:17`；`docs/adr/0019-owner-approved-remediation.md:432`]。ADR-0019 第 4 節把「沒人看就過期」寫成缺口 7 [紀錄，同檔 `:238-239`]。這正是本文要補的缺口。
+- **ADR-0018 已經把告警入口的價值和缺口 7 綁在一起**：「主人沒開工作台就不知道有告警回合、也看不到待批准卡」[紀錄，`docs/adr/0018-alert-ingress-push.md:120`]。
+- **現有的「通知」只到得了開著的工作台**：API 在卡片寫入成功後送一個只含 ID 的 Web PubSub 提示（`hitl.approval`）[原始碼，`shared_context/native_hitl_api.py:30-37, 182-183`]。這是 best effort，只送給連著線的瀏覽器。工作台在沒有推送時每 60 秒讀一次 Team 待辦；開了 Web PubSub 時，載入讀一次，之後只在新卡事件與 5 分鐘安全讀時再讀 [原始碼，`shared_context/realtime_push.py:1-7`；`web_test_console/README.md:1246`]。沒開工作台就收不到。
+- **Teams 已經有一條 FA 自己的入口**：TA1（#1389）把 relay 改成原生 Activity，2026-12-03 15:13 合併 [紀錄，`docs/progress.md#ta1-stage-b-1203`，`:27-31`]。E2 探針證明了主動送訊在個人聊天可行：探針存下對話位址，閒置 427 秒後由 `invocations` 協定在另一個 session 呼叫 `continue_conversation`，Neal 在個人聊天看到 [紀錄，`docs/teams-activity-relay-plan.md:47, 265`]。Copilot 視窗那段對話 log 是 `ok=True`，但 Neal 沒確認看到 [同上，`:265`]。主動送訊當時明確延後，要「另寫計畫」[紀錄，同檔 `:226, 300`]。本文就是那份計畫的決策部分，範圍只限背景工具批准卡。
+
+## 現況：卡片在哪裡建立、怎麼過期、怎麼決定
+
+這一節是事實，後面的設計都以它為準。
+
+1. Hosted 的工具呼叫需要批准時，`NativeHitlRuntime` 送 `POST /native-hitl/v1/pending` 給 API，帶上這個回合的等待種類：回合有真人原話就是 `interactive`，否則是 `background` [原始碼，`shared_context/native_hitl_runtime.py:490, 684-701`；路由 `native_hitl_api.py:196`]。
+2. **API 建立並保存卡片，也決定期限**：`expires_at = now + wait_seconds[command.wait]` [原始碼，`shared_context/native_hitl.py:497`]。兩個期限來自 `hitl_settings`：`FA_NATIVE_HITL_TTL_SECONDS` 預設 600（背景），`FA_NATIVE_HITL_INTERACTIVE_TTL_SECONDS` 預設 86400（互動）[原始碼，`shared_context/native_hitl_wire.py:24-25, 120-134`；`native_hitl.py:234-240`]。
+3. 同一次寫入另建一列只供查詢的「開著的卡」列，key 以到期時間開頭（`hitl-open-<到期時間>-<卡片 ID>`），註解寫明「Discovery only ... never authority」[原始碼，`shared_context/native_hitl.py:114-135`]。Team 待辦與 Teams 的批准代碼都靠掃這個 key 範圍找卡 [原始碼，`shared_context/native_hitl_attention.py:120-131, 191-230, 238-253`]。
+4. **Hosted 在這段時間一直等**：`_allowed` 迴圈前 60 秒每 0.25 秒讀一次，之後每 3 秒讀一次，到期就丟 `NATIVE_HITL_EXPIRED` [原始碼，`shared_context/native_hitl_runtime.py:58-59, 483, 515-516, 661-703`]。程式註解對 60 秒的解讀是「after the first minute the person is away」[原始碼，同檔 `:58`]。
+5. **等卡的回合佔著這位 Agent 的佇列**：同一 Agent 的回合依序排隊 [紀錄，`AGENTS.md:34`，界線 2]。前一則在等主人處理（批准卡、提問、Connect）時不會自己結束，Teams 新訊息馬上回 `busy`「前一則還在等你處理……這則沒有送出」[紀錄，`docs/teams-chat-design.md:152`]。ADR-0018 的告警回合也「排在同一位 Agent 的佇列裡」[紀錄，`docs/adr/0018-alert-ingress-push.md:83, 108`]。
+6. 部署設定：dev、stage、azd 預設的 `FA_NATIVE_HITL_TTL_SECONDS` 都是 600，同時設在 API 與 Hosted 的環境 [原始碼，`deploy/stage/stage.json:37, 53, 109, 138`；`deploy/dev/dev.json:51, 107`；`deploy/azd/profile.defaults.json:10, 50, 64`]。有效的期限由 API 那一份決定（第 2 點）。
+7. 背景回合不會出「排程提案卡」：排程提案只能由真人回合發起，背景回合直接拒絕 `NATIVE_HITL_ROUTINE_HUMAN_ONLY` [原始碼，`shared_context/native_hitl_runtime.py:740-742`]。
+8. **一張卡只收一個決定，先寫入者勝出**：決定寫入走 `NativeHitlService.submit`，同一個請求 ID 再送只讀回原結果 [原始碼，`native_hitl.py:472-490`]；卡片狀態已不是 `pending` 就回 409 `NATIVE_HITL_STATE_CONFLICT`，已過期回 410 `NATIVE_HITL_EXPIRED`，已過授權點回 409 `NATIVE_HITL_ALREADY_AUTHORIZED` [原始碼，同檔 `:908-916, 925-929`]。允許時建立一筆 create-only 的一次性授權 [原始碼，同檔 `:944-950`]。工作台（`POST /native-hitl/v1/decisions`，主人身分加 `Behavior.Approve`）與 Teams（`POST /teams-relay/v1/decisions`，以主人身分送同一個 `NativeHitlDecision`）寫的是同一張卡、同一條路 [原始碼，`native_hitl_api.py:197-198`；`native_teams_relay.py:655-659`]。
+9. 查詢待辦有兩條不同的路，不要混用：
+   - API 的 `GET /native-hitl/v1/attention`（#1350，只讀開著的卡）只收 Team 主人的 Entra 身分加 `Behavior.Read`，Agent token 不能用 [原始碼，`shared_context/native_hitl_api.py:103-112`；`src/fa-shared-context-poc/README.md:1202`]。
+   - 工作台橋接的 `GET /api/native-hitl/team/attention` 是工作台自己的薄 GET，轉到上面那條 [原始碼，`web_test_console/native_hitl.py:434`；`web_test_console/adapter.py:492`]。
+
+## 已決定（Neal 2026-12-03）
+
+兩組決定都由協調者轉述。這裡記的是轉述的內容，不是逐字稿。
+
+**20:19（台北時間）**
+
+| # | 決定 | 本文怎麼改 |
+|---|---|---|
+| 1 | **用告警或事件觸發，不要 API 排程時鐘每分鐘掃描開著的卡。** 卡片等超過一段時間（21:00 定為 60 秒）後發出一個事件，由這個事件喚醒送通知的一方 | 第 1 節整節改寫：主路徑是事件驅動，沿用 ADR-0018 的入口模式，喚醒 Teams relay；初稿的「時鐘每分鐘掃描」刪除 |
+| 2 | **這一版只用 Teams，不做 Email** | 第 2 節由建議改成已決定 |
+| 3 | **背景卡在 Teams 和工作台都要看得見、也能操作。** 可以在 Teams 直接批准，和工作台同步；先寫入的決定勝出，另一邊安全失敗，不重複批准 | 第 3 節整節改寫，推翻初稿「第一版只導回工作台、通知不帶代碼」。這是擴大 Neal 2026-10-11 方案 B 的信任邊（見「對既有界線的影響」） |
+| 4 | **期限維持 600 秒** | 第 4 節由建議改成已決定 |
+| 6 | **stage 和這個功能一起開 Teams relay** | 第 2 節「stage」一段。實際的 stage 部署每次仍要 Neal 核准（`AGENTS.md:53`；[ADR-0008](0008-environment-tiers-staging-cicd.md#2-部署規則)），本文不授權 |
+
+20:19 那次沒有答第 5 項（去重）。
+
+**21:00（台北時間）**
+
+協調者轉述的原意：「除了第三點以外，其他都照你建議；第三點我希望回覆要回到 Teams」。「第三點」指上一版文末的第 3 項。
+
+| # | 決定 | 本文怎麼改 |
+|---|---|---|
+| 5 | **去重照建議的預設**：每張卡最多成功通知一次；送出結果未知時最多再試 2 次，合計 3 次；同一分鐘、同一 Agent 的多張卡合成一則；不同 Agent 不合併；卡片過期或已處理後不另外通知 | 第 5 節由預設改成已決定 |
+| 7 | **通知事件等 60 秒**：背景卡等滿 60 秒才發「背景卡逾時」事件 | 第 1、4、5 節與待驗清單裡的「N 秒」都改成 60 秒 |
+| 8 | **背景卡在 Teams 批准後，回合結果也要回到 Teams**，不只回「已允許，結果在工作台。」。這一項推翻了上一版的建議 | 第 3 節「在 Teams 批准之後回什麼」整段改寫；第 5 節加結果送出的去重；「對既有界線的影響」加 ADR-0018 第 5 節的改法 |
+
+第 8 項的原話只講「在 Teams 批准後」。從工作台批准的情況，本文在第 3 節寫成這一版的設計：這張卡已經對 Teams 送過通知，結果也送到 Teams；從沒送過，結果只留在工作台。這是從第 8 項延伸的設計，不是另一個待決的問題。
+
+## 決策
+
+一句話：**背景卡等滿 60 秒時，正在等這張卡的 Hosted 向 API 送一個「背景卡逾時」事件；API 當入口核對來源、CAS 去重、回 202，再喚醒這位 Agent 的 Teams relay，在主人的個人聊天送一則看得懂要批准什麼、附「允許／拒絕 代碼」的訊息。主人在 Teams 或工作台都能決定，同一張卡只有第一個寫入的決定生效。允許之後，回合的結果也回到同一段個人聊天：Teams 那則「允許 代碼」還在等時，結果就是它的最終回覆；不然由 Hosted 在回合結束時送「結果可送」事件，API 去重後喚醒 relay 主動送一則。** 期限維持 600 秒，不用排程時鐘。
+
+```mermaid
+sequenceDiagram
+    participant H as Agent 的 Hosted VM（等卡的回合）
+    participant A as FA API
+    participant R as Teams relay（Activity 版，另一個 Foundry agent）
+    actor U as Team 主人
+    participant W as 工作台
+    H->>A: POST /native-hitl/v1/pending（wait=background）
+    A-->>H: 卡片 ID、expires_at（600 秒）
+    Note over H: 照常輪詢；卡已等滿 60 秒
+    H->>A: 背景卡逾時事件（卡片 ID，Agent token）
+    A->>A: 核對同 Team 同 Agent、background、pending、已滿 60 秒
+    A->>A: CAS 建立通知列；依固定模板算出 UTF-16 大小，放得下才附代碼（shown）
+    A-->>H: 202
+    A->>R: invocations：對話位址＋卡片 ID、放得下的完整內容與代碼、放不下的只帶「請到工作台」
+    R->>U: continue_conversation 送一則訊息
+    R-->>A: 送出成功
+    A->>A: CAS 標 sent，並寫入事先算好的 shown
+    alt 在 Teams 回「允許 123456」或「拒絕 123456」
+        U->>R: 允許 123456
+        R->>A: POST /teams-relay/v1/decisions
+    else 在工作台按允許或拒絕
+        U->>W: 允許或拒絕
+        W->>A: POST /native-hitl/v1/decisions
+    end
+    A->>A: 同一張卡：先寫入者勝出，另一邊讀回已處理
+    H->>A: 下一次輪詢讀到允許，回合繼續
+    Note over H: 回合到達終態（notify_terminal 跑完 finish_turn 與 provider.on_terminal 之後，回條已是終態）
+    H->>A: 結果可送事件（回合 RID，Agent token）
+    A->>A: 讀回條與結果，核對資格，ResultNotice CAS
+    Note over A,R: 事件與 /decisions 最後一次輪詢誰先到不固定；兩邊都用 ResultNotice 去重
+    alt Teams 那則「允許 代碼」的 relay 請求還在 280 秒內
+        A-->>H: 202 inline（Hosted 由終態通知 task 稍後重送）
+        R->>A: /decisions 輪詢讀到回合已結束
+        A-->>R: 結果文字（太長送開頭＋工作台連結），confirm 帶回合 RID
+        R->>U: send_activity，當這則的最終回覆
+        R->>A: /acks，API 把 ResultNotice 標 sent（via reply）
+    else 280 秒已過，或在工作台允許而這張卡通知過 Teams
+        A-->>H: 202 sending
+        A->>R: invocations：對話位址＋API 組好的結果文字
+        R->>U: continue_conversation 送一則結果
+        R-->>A: 送出成功
+        A->>A: ResultNotice 標 sent（via proactive）
+    end
+```
+
+### 1. 觸發：背景卡等滿 60 秒，Hosted 發事件，API 當入口，喚醒 Teams relay
+
+方向是 Neal 已決定的（「已決定」第 1 項）。下面的做法是本文的建議。
+
+#### 為什麼主路徑不能是時鐘
+
+Neal 已否決「API 排程時鐘每分鐘掃描開著的卡」。本文的主路徑因此沒有任何定時掃描：通知只在一張具體的卡發出事件時才發生，事件只講這一張卡。初稿第 2 節的時鐘、「每個 tick」流程與「要求時鐘也開著」都已刪除。
+
+#### 事件從哪裡來：正在等卡的 Hosted
+
+- **Hosted 本來就在等這張卡**：`_allowed` 迴圈每 0.25 秒到 3 秒讀一次卡片，知道自己從什麼時候開始等（`since`），也知道卡片期限（`pending_expires_at`）[原始碼，`native_hitl_runtime.py:661-703`]。在這個迴圈裡加一個條件：`wait` 是 `background`、已等滿 60 秒、還沒收到「已送或已放棄」的回覆，就送一次事件。
+- **為什麼是 60 秒（Neal 2026-12-03 21:00 已決定）**：Hosted 的輪詢程式本來就把「第一分鐘沒回應」當成主人不在 [原始碼，`native_hitl_runtime.py:58`]。開著工作台的主人通常在一分鐘內看到 Web PubSub 提示並處理，不必再響 Teams [推論]。送出時卡片還剩約 540 秒，扣掉送達與 relay 重試仍有 7 分鐘以上 [推論]。改成 30 秒會讓主人多 30 秒，代價是正在看工作台的主人也常收到 Teams 通知。
+- **事件是 best effort，失敗也不中斷等卡。** 今天 `_allowed` 只吞讀卡時的 412 `BEHAVIOR_CONFLICT`，其他 `Problem` 會讓工具呼叫失敗 [原始碼，`native_hitl_runtime.py:667-676`]。送事件若照 `/pending` 那樣把錯誤往外丟，時鐘差、舊 API（還沒有新路由、回 404）或入口拒絕都可能讓等待直接結束，比今天「沒有通知、卡片照常等到期」更糟。因此事件比照 Web PubSub 提示：只做一次嘗試、記一行 log，**永不從 `_allowed` 丟出**，也不影響等待與到期 [原始碼，`realtime_push.py:5-7`]。通知列不在 HITL 控制寫入的 guard row 上，送事件不必拿 `_write_lock` [原始碼，`native_hitl_runtime.py:495-497`]。Hosted 收到「未滿 60 秒」時，視為還不到時間，等下一個間隔再送。收到 5xx 或 404（新 Hosted 打到舊 API）時，等 60 秒再送；其他 4xx 停止重送。以上都不中斷等卡。待驗見 N11。
+- **事件只帶卡片 ID**，不帶文字、對話位址或收件人。內容、期限、屬於哪個 Team 與 Agent，API 全部從自己保存的卡片讀（「現況」第 2、3 點）。Hosted 能說的只有「我在等的這張卡等了多久」。
+- **Hosted 不碰 Teams**：送訊身分與對話位址都不進 VM。這和 Web PubSub 提示只由 API 發的理由相同，註解寫 Hosted VM「never do, because Web PubSub Service Owner may send to any group and would cross the Team boundary」[原始碼，`realtime_push.py:3-4`]。
+- **等的人不在了，就不需要通知** [推論]：初稿把「VM 被回收就不送」當成缺點。重新看，這是對的結果：卡片的授權只由等它的那個回合讀取並使用 [原始碼，`native_hitl_runtime.py:681-683`]。等的回合已經不在，主人批准了也沒有回合會繼續；這時送通知反而叫主人去批准一張沒用的卡。事件的來源和「這張卡還有人在等」是同一件事。
+- **新路由**：Hosted 用自己的 Agent token 呼叫 API 一條新路由（名稱實作時定），和 `/pending`、`/observations` 一樣是 Agent 可呼叫的 HITL 路由 [原始碼，`native_hitl_api.py:196, 199`，`owner=False`]。通知列是另一列，不在 HITL 控制寫入共用的 guard row 上 [原始碼，`native_hitl_runtime.py:495-497` 說明控制寫入共用 guard row；通知列不走那條路是本文的設計]，所以不會和同一張卡的決定寫入互相搶 `BEHAVIOR_CONFLICT`。
+
+#### API 怎麼當入口：沿用 ADR-0018 的入口模式，但不是同一條路徑
+
+ADR-0018 的入口是 Azure Monitor secure webhook：API 核對 token 與告警綁定、算固定 RID、CAS 保存意圖後回 202，再照排程時鐘的路徑在該 Agent 的 Hosted **開一段新對話**跑唯讀調查 [紀錄，`docs/adr/0018-alert-ingress-push.md:18, 25-29, 59, 88-90`]。本功能借用它的入口模式，不借它的業務路徑：
+
+| | ADR-0018 告警入口 | 本文的背景卡逾時事件 |
+|---|---|---|
+| 呼叫者 | Azure Monitor（AZNS 服務主體的 secure webhook token）[紀錄，`0018:36-45`] | 等卡的 Hosted（這位 Agent 自己的 token） |
+| 怎麼決定 Team | 主人建立的告警綁定，token 決定不了 Team [紀錄，`0018:45, 50-56`] | 卡片本身；API 核對呼叫者的 Agent 等於卡片的 `agent_id` |
+| 去重 key | `material_digest` 算出的告警 RID [紀錄，`0018:72-80`] | 由卡片 ID 決定的通知列 key（第 5 節），不含時間 |
+| 保存 | CAS 寫意圖，同 RID 讀回原意圖 [紀錄，`0018:88`] | CAS 建立通知列，同一張卡讀回原列 |
+| 回應 | 保存後回 202，重送也回 202 [紀錄，`0018:89-90`] | 同樣：保存後回 202，重送回 202 並帶通知列的狀態 |
+| 喚醒誰 | 該 Agent 的 Hosted，開新對話、新回合、會叫模型 [紀錄，`0018:18, 29-30`] | 該 Agent 的 Teams relay，只送一則訊息，不開 FA 回合、不叫模型 |
+| 漏送怎麼補 | 排程時鐘新增一段掃描，補送已保存未送出的意圖 [紀錄，`0018:107`；ADR-0006 `#api-alert-ingress`] | 等卡的 Hosted 重送同一個事件（下一小節）；不用時鐘 |
+
+兩條入口不合併：告警是外部事件，要開一個調查回合；本事件是內部事實，下游只是通知主人去處理一張已經存在的卡。告警回合等同排程回合，也會出背景卡 [紀錄，`0018:113-116`]；那些卡一樣由本功能通知，這是兩者唯一的交會點。
+
+#### 為什麼喚醒 Teams relay，不是喚醒同一個 FA Agent
+
+- 等卡的回合佔著這位 Agent 的佇列，最長 600 秒（「現況」第 4、5 點）。再對同一個 Agent 開一個回合去送通知，新回合會排在等卡的回合後面；等它輪到，卡片已經過期或已處理。Teams 來的新訊息在這種時候直接回 `busy` [紀錄，`docs/teams-chat-design.md:152`]。
+- 開 FA 回合要叫模型，送一則固定格式的通知不需要模型。
+- Teams relay 是另一個 Foundry hosted agent，每個 FA Agent 一個，有自己的 image 與身分 [紀錄，`docs/teams-chat-design.md:146-147, 188`]，不在 FA Agent 的佇列裡。所以「事件喚醒一個 Agent」在本文是喚醒 **relay agent**。
+- 本文沒有找到能在不佔佇列的情況下喚醒同一個 FA Agent 的官方或現有機制。ADR-0018 的告警回合、排程回合、Teams 回合都排進同一個佇列 [紀錄，`AGENTS.md:34`；`0018:108`]。
+
+#### 漏送怎麼補：等卡的 Hosted 重送同一個事件，不用時鐘
+
+- API 回 202 之後、喚醒 relay 之前重啟，或 relay 沒回結果，通知列停在 `sending`。
+- Hosted 每次送事件都讀回通知列的狀態。只要還不是 `sent` 或 `gave_up`、卡片還在等，Hosted 每 60 秒再送一次同一個事件 [推論，間隔是建議值]。API 收到時，若上次認領已超過 120 秒沒結果，就重新認領再喚醒一次，最多合計 3 次（第 5 節）。
+- 這樣補送的推動者仍是那張卡的等待者，不是定時掃描；卡片一結束，Hosted 就不再送，補送也自然停止 [推論]。
+- 每張卡最多多出約 10 次輕量 API 呼叫（600 秒內每 60 秒一次）[推論]。
+- 剩下的漏洞：API 在整段窗口都不可用時，不會有通知。這時卡片照常過期，和今天相同。本文不為這種情況加時鐘補送。
+
+#### 考慮過的其他事件來源
+
+| 來源 | 為什麼第一版不選 |
+|---|---|
+| API 在建卡時排一個程序內的一次性延遲（60 秒後觸發） | API 重啟就丟，沒有人會再排；要補就得回頭掃描，等於把已否決的時鐘請回來 |
+| API 建卡時把延遲訊息放進佇列服務（例如 Storage Queue 的延遲可見） | 要新的雲端資源或角色指派（雲端與 IAM 寫入，每個環境要 Neal 批准），而且 API 仍要一個常駐的消費者；Hosted 已經在等，沒有必要 [推論，未讀對應官方頁] |
+| Azure Monitor 告警（例如 App Insights log 告警看「卡片等太久」的 log，經 action group secure webhook 打回 API） | 每個環境要新的告警規則、action group、Entra app role 與 AZNS owner 設定 [紀錄，`0018:36-48`]；token 證明不了 Team，還要另一種綁定；secure webhook 重試失敗後全部 action group 15 分鐘不再呼叫 [紀錄，`0018:94`]；log 告警從寫 log 到評估觸發的延遲，本文沒讀官方數字 [未讀]，在 600 秒窗口裡可能吃掉一大段 |
+| API 排程時鐘每分鐘掃描開著的卡 | **Neal 2026-12-03 已否決** |
+
+#### 和界線 9 的關係
+
+- 界線 9 寫 API 負責「入口與去重」「跨 VM 轉送」，排程時鐘與 ADR-0018 告警入口各自另列 [紀錄，`AGENTS.md:41`]。
+- 本功能落在「入口與去重」：Hosted 是呼叫者，API 核對、CAS 去重、回 202；喚醒 relay 是 API 對另一個 Foundry agent 的呼叫，性質接近「跨 VM 轉送」。回合執行與模型呼叫仍只在 Hosted；relay 不跑模型。
+- 第 3 節的「結果可送」事件是同一種形狀：Hosted 在回合結束時回報回合 RID，API 核對、CAS 去重、回 202，再喚醒同一個 relay。結果文字由 API 從已保存的回條讀出，不由 Hosted 帶來。
+- 本功能**不依賴**排程時鐘（`FA_NATIVE_ROUTINE_CLOCK`）。主路徑不需要它，補送也不需要它。
+- 本功能**不經過** ADR-0018 的告警入口，也不需要那個入口先實作。
+- 定案後在界線 9 加一項，寫法見「對既有界線的影響」。
+
+#### 秘密與對話位址放哪
+
+- **送訊身分留在 relay**：relay 的 bot 身分就是 relay agent 的 instance identity，由平台管理 [紀錄，`docs/teams-chat-design.md:54-55`]。API 拿不到它的 token，所以一定是 relay 呼叫 `continue_conversation`。E2 探針示範了這個形狀：`invocations` 帶進對話位址，探針用 `host.adapter.continue_conversation(...)` 送出 [原始碼，`scripts/teams-activity-probe/main.py:125-130, 187-195`]。現行 relay 有掛 `invocations` 協定但沒有 handler，回 501 [原始碼，`src/fa-teams-relay/README.md:12-13`；程式在 `src/fa-teams-relay/main.py` 的 `InvocationAgentServerHost`]；實作時加一個只收 API 身分的 handler。
+- **對話位址存在 API 的 Table**，在這個 Agent 的 Team partition，key 是 relay 身分＋Agent＋主人 oid，和 `TeamsPending` 同一種範圍 [原始碼，`native_teams_relay.py:224-226`]。relay 在主人的個人聊天每則訊息都附上它（不是秘密：`serviceUrl`、對話 id、bot id、租用戶），API 只在核過主人之後才寫。relay 仍然不存東西。
+- **API 怎麼從 `agent_id` 找到要呼叫的 relay**：現況設定 `FA_TEAMS_RELAY_AGENTS` 只有 `relay_oid → agent_id` 單向對應，沒有存 relay 的 Foundry agent 名稱或 `invocations` URL，而且一個 Agent 可以對應多個 relay [原始碼，`native_teams_relay.py:51-53, 201-214`]。dev 現況就是多對一：舊 Responses 版與新 Activity 版都指到同一個 `fa-context-a` [原始碼，`deploy/dev/dev.json:121`]。事件只帶得出 `agent_id`，`TeamsReach` 也只存對話位址、不存 `invocations` URL，所以不能只靠現有對照反查。要另設主動通知用的對照：`agent_id → (relay_oid, invocations_url)`，**只登錄 Activity 版 relay**，避免打到舊 Responses 版。一個 Agent 若沒有登錄，就標 `gave_up`（`no_reference`），不送。
+- **API 呼叫 relay 要什麼權限**：E2 的觸發是從 Teams 以外直接打探針的 `invocations`，那次的呼叫者身分本文沒有讀到紀錄。API 的 managed identity 能不能、需要什麼 Foundry 角色才能呼叫 relay agent 的 endpoint，[未實測]。若要新增角色指派，是 IAM 寫入，每個環境都要 Neal 批准；而且依既有不變條件，任何身分都不得在 relay agent 或它所在的範圍拿到 `UserIdentityImpersonation/action` [紀錄，`docs/teams-chat-design.md:194-196`]。
+- relay 收到 `invocations` 時，建議從 `get_request_context().user_id` 讀呼叫者，不等於設定裡的 API 身分就拒絕。E1 證明的是 **activity 協定**（含直接呼叫 activity endpoint）裡，這個值是呼叫者自己的、不能偽造 [紀錄，`docs/teams-activity-relay-plan.md:255-256`]。E2 走 `invocations` 時只記了 `user_ctx` 的雜湊，呼叫者身分沒有讀回 [原始碼，`scripts/teams-activity-probe/main.py:192`；紀錄，見上]。呼叫者是 managed identity（應用程式身分）時 `user_id` 會是什麼，沒有紀錄，因此「不能偽造、可拿來核對 API 身分」在 `invocations` 上是 [推論]，待驗（N8）。relay 只收結構化欄位（卡片 ID、代碼、工具名、目標、參數、剩餘分鐘數），自己組固定格式的文字，不收呼叫者給的整段訊息。第 3 節的結果訊息是唯一的例外：文字由 API 組好（和今天 `/decisions` 回給 relay 的 `RelayReply.text` 同一種東西），relay 原樣送出 [原始碼，`src/fa-teams-relay/main.py:161-168`]；仍只收核對過的 API 身分。
+
+### 2. 管道：這一版只用 Teams 個人聊天（已決定）
+
+Neal 2026-12-03 決定這一版只用 Teams，不做 Email。做法：經既有的 Activity 版 relay，在主人和助理的**個人聊天**主動送一則訊息。只對已經發布 Activity 版 relay、而且主人在個人聊天傳過至少一則訊息的 Agent 生效。
+
+**Teams 這條路已經具備的條件**：
+
+- 管道已經在：relay 是 FA 自己的 image，每個 Agent 一個，身分在 API 白名單裡 [紀錄，`docs/teams-chat-design.md:146-147, 188`]。E2 已在 dev 個人聊天送達一次 [紀錄，`docs/teams-activity-relay-plan.md:265`]。
+- 官方前提都滿足得了：
+  - 收件人要已經裝了這個 app；relay 本來就要主人在 Teams 裡跟它聊過 [文件，send-proactive-messages「For a user to receive proactive messages, install the app for the user ...」]。
+  - 要有 `serviceUrl`，而且官方要求用收到的 activity 帶來的值、不要寫死 [文件，同頁 Create the conversation]。這就是要存對話位址的原因（第 1 節）。
+  - Agents SDK 的主動送訊要「a conversation object that it previously captured during a reactive turn」，正式環境要存在持久儲存，記憶體只適合開發 [文件，proactive-overview「Continue」「Storing conversations」]。relay 不存東西，所以存在 API。
+- Teams 個人聊天的一則 bot 訊息就是一般聊天通知，手機也收得到 [推論，未實測手機]。標準頻道不計訊息費 [紀錄，`docs/teams-chat-design.md:207`]。
+- 量很小：官方每個 bot 每段對話的送訊上限是每秒 7 次、每小時 1800 次，429 要用指數退避加隨機抖動重試，412、502、504 也要重試 [文件，rate-limit]。
+
+**限制，照實寫**：
+
+- 主動送訊不能用串流：官方寫串流「not supported in proactive messaging scenarios」[文件，streaming-ux]。
+- 主人封鎖或移除 app 時，Teams 回 403，`subCode` 為 `MessageWritesBlocked`；app 沒裝在個人範圍時，`subCode` 為 `ForbiddenOperationException` [文件，send-proactive-messages]。實作要比對 `subCode`，不是只看 403。這兩種都不該重試。
+- 只有個人聊天有 E2 證據；Copilot 視窗沒確認看到 [紀錄，`docs/teams-activity-relay-plan.md:265`]。這一版只送個人聊天。
+- **dev 現在只有一個 Agent 接了 Activity relay**：`fa-teams-relay-a-activity` 接 fa-context-a [紀錄，`src/fa-teams-relay/README.md:3-4`；`docs/teams-activity-relay-plan.md:82`]。ADR-0019 V6 已在 12-03 於沒有 Teams relay 的 `fa-context-b` 跑過（驗證過期，沒有驗證通知）。本功能的 dev 驗證要另跑一次排程回合，而且必須在同時有排程與 Activity relay 的助理上跑（見 N3）。
+- 官方 .NET 說明寫：有指定 `autoSignInHandlers` 時，`ContinueConversationAsync` 會檢查列出的 OAuth 連線；其中有一個還沒登入，才會預設丟 `UserNotSignedIn`。沒列這項時，不會因這條規則丟 [文件，proactive-overview；子任務轉述，.NET 分頁]。這不是「沒列才丟」。TypeScript 分頁沒有完整讀完。E2 的 Python 探針沒有遇到；relay 走同一條路時要再確認 [未實測]。
+
+**stage：和這個功能一起開 Teams relay（已決定）**
+
+- 現況：stage 沒開 Teams relay，`fa-stage-a` 的 bot 已在 12-02 刪除，stage 加 Teams 與 relay 原本在待 Neal [紀錄，`src/fa-teams-relay/README.md:3-4`；`docs/teams-activity-relay-plan.md:31`；`docs/status/CURRENT-STATE.md:41`]。stage 的 `stage.json` 沒有 `FA_TEAMS_RELAY_ENABLED` [紀錄，`docs/progress.md:1292`]。
+- Neal 2026-12-03 決定：stage 開 Teams relay 和本功能一起做，12-03 stage B 那種情況才收得到通知。
+- 要做的事（每一項實作時另批）：替 stage 的 Agent 發布 Activity 版 relay（租戶寫入）；stage 的 API 開 relay 旗標並登錄白名單與第 1 節的主動通知對照；relay 的 API 呼叫權限（N1，若需角色指派是 IAM 寫入）。
+- 部署：走 release PR 改 `deploy/stage/release.json`，附 dev 測試報告，由 Neal 決定是否合併；stage 部署每次都要 Neal 核准 [紀錄，`AGENTS.md:53`；[ADR-0008](0008-environment-tiers-staging-cicd.md#2-部署規則)]。本文的「已決定」是排程上的決定，不是 stage 部署的批准。
+
+**其他管道的現況**（這一版都不做）：
+
+| 管道 | 現況 | 這一版不做的原因 |
+|---|---|---|
+| Email（Graph `sendMail`） | repo 裡**沒有任何寄信路徑**：`src/`、`deploy/`、`infra/` 搜不到 sendMail、SMTP、`Mail.Send` [原始碼，2026-12-03 搜尋] | Neal 2026-12-03 決定不做。初稿列的成本仍成立：要新的 Entra 應用程式權限 `Mail.Send` 與管理員同意、一個寄件信箱、主人的信箱地址；`sendMail` 成功只回 202，不代表送達 [文件，user-sendmail] |
+| Teams 活動摘要（Graph `sendActivityNotification`） | 沒有 | 收件人一樣要裝 Teams app；要 Graph 權限，官方建議應用程式權限用 RSC [文件，teams-send-activityfeednotifications]。比 relay 多一套 Graph 權限 |
+| 工作台 Web PubSub | 已經在 | 只到得了開著的工作台 [原始碼，`realtime_push.py:1-7`]；不改 |
+
+Adaptive Card 是「在 Teams 怎麼批准」的問題，移到第 3 節。
+
+### 3. 背景卡在 Teams 和工作台都看得見、都能批准（已決定）
+
+Neal 2026-12-03 決定背景卡要能在 Teams 直接批准，和工作台同步。初稿「通知只導回工作台、不帶代碼」的建議作廢。下面是做法的建議與現況限制；限制是實作要先解決的事，不改變決定。
+
+先分清兩種卡：
+
+| | 互動卡（Teams 來的真人回合） | 背景卡（排程、告警、轉交回合） |
+|---|---|---|
+| 期限 | 86400 秒，等主人（#751）[原始碼，`native_hitl_wire.py:120-134`；紀錄，`docs/teams-chat-design.md:151`] | 600 秒（已決定維持） |
+| 主人在不在 | 剛在 Teams 傳過訊息 | 通常不在，由第 1 節的通知叫回來 |
+| Teams 怎麼看到 | 回合的回覆裡帶代碼 [原始碼，`native_teams_relay.py:736-749`] | 主動通知裡帶代碼與完整內容（本節） |
+| Teams 能不能批准 | 工具與委派批准卡可以（方案 B，Neal 2026-10-11）[紀錄，`docs/teams-chat-design.md:170-176, 190`] | **可以（Neal 2026-12-03）**，限已經在 Teams 完整顯示過的工具批准卡 |
+
+#### 看得見：通知裡要有完整的指令或變更內容
+
+- ADR-0019 已決定每個會改東西的指令都要出卡，「卡片上看得到完整的 az 指令，或 ARM MCP 的完整變更內容」[紀錄，`docs/adr/0019-owner-approved-remediation.md:48`]。
+- 現況的 Teams 文字只顯示工具名前 60 字 [原始碼，`native_teams_relay.py:238-240`]，看不到參數。在 Teams 批准一次 VM 重啟，主人看到的比工作台少。
+- 卡片本身有完整內容：`NativeHitlAction` 有 `tool`、`target`（最長 2048 字）與 `arguments` [原始碼，`native_hitl_wire.py:227-232`]。
+- **建議**：背景卡的通知列出工具名、`target` 與完整 `arguments`（JSON 原樣，不摘要），加上剩餘分鐘數與工作台網址，再附「允許 代碼」「拒絕 代碼」。
+- **放不下就不給代碼，而且由 API 事先算好 `shown`。** Teams 訊息合計以 UTF-16 計不超過 24,000 bytes 是 relay 既有的保守上限 [紀錄，`docs/teams-chat-design.md:164`]。呼叫 relay 之前，API 依固定模板（工具名、`target`、完整 `arguments`、剩餘分鐘數、工作台網址、代碼句）算出每一張卡和整則訊息的 UTF-16 大小，並套用「最多 5 張附代碼」的上限。放不下或超過第 5 張的卡不把代碼交給 relay，這則訊息裡只寫「內容太長，請到工作台批准」或「還有 K 張，請到工作台看」（K 是張數），並在 `CardNotice` 記 `shown = false`。relay 只組 API 交給它的欄位，不自己裁代碼、也不決定 `shown`。relay 回報送出成功後，API 把 `state` 標成 `sent`，並寫入事先算好的 `shown`。這樣 `/decisions` 只對 `sent` 且 `shown = true` 的背景卡放行，不會出現「relay 裁掉代碼、API 卻以為完整顯示」的缺口。ADR-0019 的要求在 Teams 也成立。
+- **後果**：工具參數會留在 Teams 的聊天紀錄裡，存放位置從 FA 的 Table 多了 Teams [推論]。工作台今天已經顯示同樣的內容給同一位主人。若某類工具的參數不該離開 FA，實作時要另列為「只能在工作台批准」。
+
+#### 怎麼在 Teams 批准：先用文字代碼，Adaptive Card 等 TA2
+
+| 做法 | 現況 | 建議 |
+|---|---|---|
+| 文字「允許／拒絕 代碼」（方案 B） | API 端 `POST /teams-relay/v1/decisions` 已在，固定文字不進模型 [紀錄，`docs/teams-chat-design.md:170-176`]。舊的 Responses 版 relay 在 2026-10-11 於 dev 實跑兩輪都 PASS：允許、重送同一代碼、拒絕，App Insights 只有一次 `tools/call` [紀錄，`docs/progress.md:1291`]。Activity 版（TA1）的 decisions 路由沒改，單元測試在 `tests/shared_context/test_native_teams_relay.py`（例如 `:743, 783, 882, 893, 914, 924`）與 `test_native_teams_relay_decide.py:26` [原始碼；本文**沒有執行**這些測試]。但 TA1 計畫的 Lane 4「觸發一個需要批准的工具，回覆『允許 代碼』」**沒有打勾** [紀錄，`docs/teams-activity-relay-plan.md:131`]，progress 的 TA1 段只記了 Lane 8、效能、Lane 7 與 9 blocked，沒有 Lane 4 結果 [紀錄，`docs/progress.md#ta1-stage-b-1203`，`:27-31`]。所以 Activity 版的文字批准在 dev **沒有實跑紀錄** | **第一版用這個**。前提是 Activity 版先跑過 Lane 4（待驗 N10） |
+| Adaptive Card 按鈕 | 2026-10-11 在 dev 被平台擋下：只回 activity 的 hosted agent 一直沒進 Running [紀錄，`docs/teams-chat-design.md:177`]。E1（12-02）加宣告 `invocations` 後能進 Running，有按鈕被按的跡象，但 `value` 沒有留存證據 [紀錄，`docs/teams-activity-relay-plan.md:253, 263`]。TA2（卡片批准）還沒開工，前提是 TA1 在 dev 跑過 Lane 4 [紀錄，同檔 `:58, 162`] | TA2 實測通過後再換成卡片，或和文字並存。按鈕送出的決定要走同一個 `NativeHitlDecision` |
+
+#### `/decisions` 現在找不到背景卡，也沒有守住範圍
+
+- **怎麼找卡**：`_decide` 只認「這位 Agent 的卡，而且屬於這段 Teams 聊天的對話，或屬於 `TeamsPending` 記著的回合」[原始碼，`native_teams_relay.py:626-636`]。這段聊天沒有對話、也沒有記著的回合時，直接回「找不到這段對話的待批准項目」[原始碼，同檔 `:482-484`]。
+- **不看 `wait`**：`_decide` 不檢查卡片是 `background` 還是 `interactive`；唯一另外擋掉的是排程提案卡 [原始碼，同檔 `:642-644`]。
+- **告警回合找不到**：每個告警開新對話 [紀錄，`docs/adr/0018-alert-ingress-push.md:59-63`]，通常不是 Teams 聊天的對話，也不在 `TeamsPending`。不改範圍的話，主人在 Teams 打通知裡的代碼會得到「這個代碼沒有對應的待批准項目」。
+- **排程回合可能已經寫得進去**：排程回合接回主人當初批准它的那段對話 [原始碼，`native_routines.py:700-711`]。若那段對話就是 Teams 個人聊天，之後排程出的背景卡，在同一段聊天打代碼，程式會找到並寫入決定。這條路徑沒有端到端實測；「Teams 回合能不能提案排程」也只是沒找到阻擋，不是已證實 [推論，未實測]。今天主人拿不到那張卡的代碼（工作台不顯示代碼，代碼只出現在 Teams 回覆裡 [原始碼，`native_teams_relay.py:736-749`]），所以實際上很難觸發。
+- **建議的範圍規則**（實作時改 `_decide`，並依 `wait` 一律套用，不要只改找卡、卻讓 `TeamsPending` 把背景卡繞過去）：
+  - 互動卡：照現狀，屬於這段對話或 `TeamsPending` 記著的回合。
+  - 背景卡：**只認這個 relay 已經對這位主人送出完整內容的卡**，也就是第 5 節的通知列 `state = sent` 且 `shown = true`，而且通知列記的 relay 等於這次呼叫的 relay。不在這個範圍的背景卡回「這一步需要你批准，請到工作台處理」。這同時解決兩件事：告警回合的卡找得到；排程接在 Teams 對話上、但沒經通知顯示完整內容的背景卡，不能在 Teams 盲批。
+  - 背景卡只在一對一聊天找得到（relay 只在一對一聊天的請求帶 `X-FA-Relay-Ack: 1`）；群組聊天與 Copilot 視窗一律回「請到工作台處理」（2026-12-04 實作第五片時補上）。
+  - 「沒有對話也沒有記著的回合」的提早拒絕，要讓「已通知且完整顯示的卡」也能通過。
+  - 排程提案卡照舊擋下（背景回合本來就不會出，「現況」第 7 點）。
+- **今天批准之後就會寫 `TeamsPending`，第一版必須關掉這條路。** `/decisions` 寫入決定後，`decision()` 一律呼叫 `_settle`；回合還沒結束且這則請求帶 `X-FA-Relay-Ack: 1`（Activity 版個人聊天都會帶）時，就會把這個 RID 記進 `TeamsPending` [原始碼，`native_teams_relay.py:497, 547-553, 1047`；`src/fa-teams-relay/README.md:30`]。所以不是「可以選要不要記」，而是現況已經會記。後果是：背景回合的結果會等到主人下一則 Teams 訊息才附上 [紀錄，`docs/teams-chat-design.md:160-162`]。Neal 21:00 決定結果要回到 Teams，但本文的主路徑是主動送出（下面「在 Teams 批准之後回什麼」），不是等主人下一則訊息；兩條都開會送兩次。另外，`recorded` 還會讓同一回合後來出的其他卡用代碼對得上 [原始碼，`native_teams_relay.py:635`]；`_earlier` 會把後面在等的卡印成只有 60 字工具名的代碼 [原始碼，同檔 `:618`]，和「只給完整顯示過的卡代碼」相反。第一版對背景卡不寫 `TeamsPending`，`_decide` 的範圍規則依 `wait` 一律套用。結果改走下面的 `ResultNotice`。待驗見 N12。
+
+#### 和工作台同步：同一張卡、同一個寫入，先寫入的勝出
+
+- 兩邊寫的是同一張卡、同一個 `NativeHitlDecision`、同一條 CAS 路徑（「現況」第 8 點）。沒有 Teams 專用的第二份狀態。
+- **先寫入的是權威**：卡片狀態從 `pending` 變成 `allow` 或 `deny` 只會成功一次；晚到的那一邊得到 409 `NATIVE_HITL_STATE_CONFLICT`，或在 CAS 上輸掉得到 412 `BEHAVIOR_CONFLICT` [原始碼，`native_hitl.py:925-929`；`native_teams_relay.py:660-669`]。
+- **Teams 這邊怎麼安全失敗**：`/decisions` 寫入失敗後讀回卡片，依已存的結果回固定文字。同一個選擇已存，回原本的成功結果（工作台的「依規則允許」也算允許）；相反選擇回「這個項目已處理過。」；已過期或回合中斷回「這個項目已過期。」；規則已放行而開始執行回「這個項目已處理過。」[原始碼，`native_teams_relay.py:673-690`；紀錄，`docs/teams-chat-design.md:173`]。輸掉 CAS 而卡片仍在等時，回「這次沒有送成，請再傳一次同樣的指令。」[紀錄，同檔 `:174`；原始碼，`native_teams_relay.py:667-669`]。
+- **工作台這邊**：工作台的決定寫入走同一個 store，晚到時同樣拿到已處理或已過期，讀回卡片的終態 [原始碼，`native_hitl.py:908-929`]。
+- **工具只執行一次**：允許只建立一筆 create-only 的一次性授權；Hosted 讀到後才走 `/authorize`，同一張卡過了授權點再來就回 `NATIVE_HITL_ALREADY_AUTHORIZED` [原始碼，`native_hitl.py:916, 944-950, 1008`]。不論決定從哪一邊來，都不重放工具。
+- **通知去重和批准去重分開**：通知可能因為結果未知多送一則（第 5 節），但同一張卡的批准仍只有一次。多收一則通知、打兩次同一個代碼，第二次只讀回已存結果。
+
+#### 在 Teams 批准之後回什麼：結果也回到 Teams（Neal 2026-12-03 21:00 已決定）
+
+Neal 決定背景卡在 Teams 批准後，回合結果也要回到 Teams，不只回「已允許，結果在工作台。」。下面是做法。
+
+**現況，照實寫**：
+
+- `/decisions` 寫入決定後回原回合的狀態。relay 每 3 秒重送同一個 body，最多等 280 秒；回合在這段時間內結束，這則「允許 代碼」的最終回覆就是回合的完整結果 [原始碼，`src/fa-teams-relay/main.py:44-46, 90-113, 138-141`；`native_teams_relay.py:493-499, 697-699`]。110 秒是舊 Responses 版的上限 [紀錄，`docs/teams-chat-design.md:142, 175`]，本功能接的是 Activity 版，不要再用 110。開文件 PR 時一併清理設計文件裡仍寫 110 秒輪詢的句子。
+- 280 秒到了回合還在跑，relay 送出 API 最後一次回的 `running` 文字 [原始碼，`src/fa-teams-relay/main.py:110-112`]。現況這時會寫 `TeamsPending`，結果等主人下一則訊息才附上（上一小節）。
+- 這則最終回覆本身沒有長度上限：`_reply` 回完整結果，`_compose` 只裁「先前的回覆」，不裁這則自己的回覆 [原始碼，`native_teams_relay.py:698-699, 770-771, 788-789`]。24,000 bytes 的上限今天只管附上的舊回覆 [紀錄，`docs/teams-chat-design.md:164`]。
+- 拒絕時回合還在跑，回「已拒絕，這一步沒有執行。」；回合若在 280 秒內已結束，現況回的是回合結果 [原始碼，`native_teams_relay.py:115, 494-496`]。
+
+**一句話**：結果回到主人和助理的個人聊天，主路徑是 relay 主動送訊，和第 1 節的通知同一條 `invocations` 到 `continue_conversation` 的路。只有一個例外：Teams 那則「允許 代碼」的 relay 請求還在 280 秒內、回合已經結束，結果就當那則請求的最終回覆，不再主動送一則。不用 `TeamsPending` 等主人下一則訊息。
+
+##### 什麼時候送、送到哪
+
+| 情況 | 結果去哪 | 誰送 |
+|---|---|---|
+| 在 Teams 允許，回合在那則請求的 280 秒內結束 | 同一段個人聊天，當這則「允許 代碼」的最終回覆 | 現況的 `/decisions` 輪詢；不另送 |
+| 在 Teams 允許，280 秒到了回合還在跑 | relay 先回「已允許，這一輪還在跑；完成後結果會送到這段聊天，也可以先到工作台看。」，回合結束後再送一則結果 | relay 主動送訊 |
+| 這張卡已經對 Teams 送過通知（`CardNotice` 為 `sent`），主人在工作台允許 | 同一段個人聊天，送一則結果 | relay 主動送訊 |
+| 主人全程在工作台批准，這張卡從沒對 Teams 送過通知 | 只在工作台。主人沒在 Teams 看過這件事，不主動送一則主人沒預期的結果 | 不送 |
+| 沒有 `TeamsReach`，或這個 Agent 沒有登錄主動通知用的 relay（第 1 節） | 只在工作台 | 不送 |
+| 拒絕（任一邊） | 只在工作台。Teams 拒絕時，那則請求只回「已拒絕，這一步沒有執行。」 | 不送 |
+
+- 不論從哪一邊批准，工作台都看得到結果，這是現況，不改。
+- 結果是**每個回合一則**，不是每張卡一則。同一個回合的多張背景卡，只要有一張符合上表的「送」，回合結束時就送一次。
+- 拒絕不啟動結果通道：結果通道只在「有一張卡被允許、而且回合有結果要交付」時啟動。對背景卡，`/decisions` 的拒絕一律只回「已拒絕，這一步沒有執行。」，即使回合已在 280 秒內結束也不附結果，和「拒絕不送結果」一致。這改了現況拒絕時的行為（上面最後一點）。
+- 回合結束但沒有完成（`unknown`）時，送的是現況 `/decisions` 會回的同一句固定文字「這一輪沒有完成，請到工作台查看。」[原始碼，`native_teams_relay.py:107, 697, 706`]，不是空白。兩條路送出的**這個回合的結果段落**相同（「如果這則請求還在等，本則結果會是什麼」）。280 秒內的 inline 回覆仍會經過 `_settle`；個人聊天且 `catch_up` 為真時，可能把 `TeamsPending` 裡其他互動回合的舊回覆接在後面 [原始碼，`native_teams_relay.py:559-600`]。主動送訊那條路不接舊回覆。去重比對的是這個回合的結果段落，不是整則訊息。
+- 允許之後回合又出了一張背景卡時，`/decisions` 現況會用 `_approval_text` 印出新卡的代碼，只有 60 字工具名 [原始碼，`native_teams_relay.py:700-704, 736-749`]。對背景回合改成回「這一輪又有一步需要你批准，內容和代碼會另外送到這裡；也可以到工作台處理。」，新卡由第 1 節在 60 秒後通知，代碼只出現在完整顯示過內容的通知裡。
+
+##### 誰觸發：沿用回合終態的既有接點，Hosted 只報識別
+
+- **既有接點**：回合到達終態時，Hosted 的 `on_terminal` 依序做結果轉送、用量回報，再呼叫 `executor.notify_terminal` [原始碼，`native_sdk.py:1472-1487, 1514`]。`notify_terminal` 呼叫 `NativeHitlRuntime.finish_turn`，它向 API 寫這個回合的 `/end`，再關掉沒處理完的卡 [原始碼，`native_sdk.py:1366-1378`；`native_hitl_runtime.py:1014-1053`]。這些都在官方 task `fa-native-terminal-notification-v1` 裡跑：`on_terminal` 丟出任何例外，task 就重跑，最多 10 次，間隔從 1 秒起每次乘 3、上限 3600 秒；每一步以 RID 冪等，重跑只會重做已做過的步驟 [原始碼，`native_turns.py:491-493, 517-535, 1713-1717`；`native_sdk.py:1475-1476`]。
+- **建議**：不要把事件寫進 `finish_turn` 本體。`finish_turn` 除了 `notify_terminal`，還會被 `NativeHitlRuntime.close()` 呼叫：`close()` 掛在回合 `_run` 的 `AsyncExitStack` 上，在回條還沒標成 `completed` 或 `unknown` 之前就會執行，而且會吞掉所有 `Problem` [原始碼，`native_hitl_runtime.py:1009-1011`；`native_sdk.py:1030`]。左遺回合收尾也會呼叫它。若在 `finish_turn` 裡送事件，那時回條往往還是 `started`，API 依自己讀回條確認終態會拒收，正常收尾還會多打一次無效請求。正確接點是：`notify_terminal` **已經呼叫完** `finish_turn` 與各 `provider.on_terminal` 之後，而且回條已入終態，才送「結果可送」事件 [原始碼，`native_sdk.py:1366-1380`]。若這是背景回合而且出過工具批准卡，Hosted 向 API 一條新路由（名稱實作時定）送出。路由用 Agent token，和 `/end` 一樣是 Agent 可呼叫的 HITL 路由 [原始碼，`native_hitl_api.py:201`，`owner=False`]。body 只有回合識別（`agent_id`、`conversation_id`、`request_id`，即 `NativeHitlTurn`），不帶結果文字、對話位址或收件人。
+- **API 不信 Hosted 的說法**：API 核對呼叫者的 Agent 等於回合的 `agent_id`，自己讀回條確認回合已到終態，結果文字也自己讀：用和 `/decisions` 相同的讀法，讀完整結果並核對長度與 sha256 [原始碼，`native_teams_relay.py:709-724`]。
+- **為什麼不直接用 `/end`**：`/end` 的 ID 每個回合固定，重送只讀回第一次的結果 [原始碼，`native_hitl_runtime.py:1014-1018`；`native_hitl.py:39`]，沒辦法回「Teams 那邊還在等，稍後再來」；而且 `/end` 是 HITL 的控制寫入，讓它的成敗受 Teams 狀態影響不值得。新路由讓 `/end` 保持原樣。
+- **錯誤怎麼處理**：4xx（含新 Hosted 打到舊 API 的 404）只記 log、不丟；5xx 或逾時往外丟，讓終態通知 task 重跑。API 回 `inline` 或 `sending`（下一小節）時也要讓 Hosted 稍後重送同一個事件，直到 API 回 `sent`、`gave_up` 或「不必送」。這段等待**不要**複用 `on_terminal` 丟一般例外的寫法：那個路徑會記 `FA_NATIVE_USAGE_PENDING` 並重跑整個 `fa-native-terminal-notification-v1`（含用量回報與 `finish_turn`）[原始碼，`native_turns.py:1713-1717`]。`inline` 在 280 秒內完成的回合裡很常見（事件常比 relay 的 3 秒輪詢早到），不該變成用量告警。實作時用專屬例外與 log 代碼，只重送「結果可送」這一步，而且不要放在 `finish_turn` 的 `except Problem` 裡（那裡只對 5xx 或 `BEHAVIOR_CONFLICT` 重新丟出，`inline`／`sending` 會被吞掉）[原始碼，`native_hitl_runtime.py:1050-1053`]。
+- **best effort 的意思**：回合的回條在事件送出之前已經是 `completed`，事件失敗不會改它。最壞情況是重跑 10 次仍未確認，回條被記上 `notification_error = NATIVE_POST_TURN_UNKNOWN` [原始碼，`native_turns.py:533-535, 542-552`]；這和今天 `/end` 一直 5xx 的後果相同，回合結果仍在工作台。`inline` 最多持續到那則請求的 280 秒加 30 秒，task 的重送間隔累計到第 6 次約 364 秒，所以正常情況下 6 次以內就收斂 [推論]。
+- **回合交給接續（continuation）時**：`notify_terminal` 看到 handoff 就只關卡、不呼叫 `finish_turn` [原始碼，`native_sdk.py:1369-1375`]，所以原回合不送「結果可送」事件。接續回合結束時要怎麼對回原回合的 `ResultNotice`，本文沒有讀 `native_continuations.py` [未讀]，實作時確認（N18）。
+- **Hosted 不碰 Teams**：送訊身分與對話位址都不進 VM，理由和第 1 節相同 [原始碼，`realtime_push.py:3-4`]。
+- **界線 9**：落在「入口與去重」與「跨 VM 轉送」，和第 1 節的逾時事件同一種形狀；不是排程時鐘，也不經 ADR-0018 的 Azure Monitor 入口。
+
+##### 不重複：一個回合一列 `ResultNotice`，和 `CardNotice` 分開
+
+資料形狀見第 5 節。這裡講兩條路怎麼分工：
+
+- **Teams 允許時（`/decisions`）**：寫入允許（或之後的輪詢讀回同一個允許）時，create-only 建立 `ResultNotice`，`state = inline`，`until` 設為現在加 280 秒，`by` 記這則 Teams 訊息的 `tr-` key。relay 的 280 秒從它收到訊息時開始算，早於 API 第一次看到這則請求 [原始碼，`src/fa-teams-relay/main.py:95`]，所以若這則請求一直輪詢到上限，過了 `until`，relay 一定已經不再輪詢。列已經在：`inline` 而 `by` 是別則訊息（同一回合的另一張卡又在 Teams 允許），用 ETag CAS 把 `until` 延到這則的 280 秒、`by` 換成這則；`sending`、`sent`、`gave_up` 都不動。
+- **這則請求提前結束、還沒附上結果時，立刻解除 `inline`。** relay 把 `done`、`needs_approval`、`busy`、`refused`、`failed` 都當成最終狀態，會結束輪詢且不再打 `/acks` [原始碼，`src/fa-teams-relay/main.py:47, 98-100`]。典型情況是：在 Teams 允許卡 A 之後，回合又出了卡 B，`/decisions` 回 `needs_approval`，那則請求立刻結束。若 `ResultNotice` 仍停在 `inline`、`until` 還是 A 的 280 秒，主人接著在工作台允許 B、回合很快結束，Hosted 的事件會一直拿到 `inline`，結果平白多等最多約 310 秒。因此：`/decisions` 對 `by` 這則訊息回出「非 `done`、也沒附本回合結果」的最終狀態時，若列仍是 `inline` 且 `by` 等於這則請求，立刻用 ETag CAS 把 `until` 縮到過去（或改成 `pending`），讓稍後的「結果可送」事件可以直接進入 `sending` 並主動送出。
+- **輪詢讀到回合已結束**：列是 `inline`，回上一小節的結果文字，並把回合 RID 放進 `confirm`。relay 在 `send_activity` 成功後照常打 `/acks` [原始碼，`src/fa-teams-relay/main.py:176-181`]；API 的 `ack` 今天只清 `TeamsPending`、忽略其他 ID [原始碼，`native_teams_relay.py:514-529`]，改成也把這個 RID 的 `ResultNotice` 從 `inline` CAS 成 `sent`（`via = reply`）。relay 不用改。列已經是 `sending` 或 `sent`，這則只回「已允許。結果另外送到這段聊天。」，不再附結果。
+- **`confirm` 要另外帶上**：`_settle` 今天只把 `TeamsPending` 記著的 RID 放進 `confirm` [原始碼，`native_teams_relay.py:565, 597`]。背景卡不寫 `TeamsPending`，所以實作時要另外把這個 RID 放進去。
+- **280 秒到了回合還在跑**：relay 送出最後一次的 `running` 文字。背景卡的這句改成「已允許，這一輪還在跑；完成後結果會送到這段聊天，也可以先到工作台看。」，前提是這個 Agent 有登錄主動通知的 relay 而且有 `TeamsReach`；不然回「已允許，這一輪還在跑，完成後結果在工作台。」。這和 `_settle` 只在真的記下來時才承諾「附在下一則」是同一個原則 [原始碼，`native_teams_relay.py:556-558`]。
+- **「結果可送」事件到了**：
+  1. 讀 `ResultNotice`。沒有這一列時，看這個回合的工具批准卡：有一張的 `CardNotice` 是 `sent`、而且卡片存的決定是允許（`allow_once` 或 `allow_rule`），才 create-only 建立 `state = sending`、`attempts = 1`，回 202 `sending`，喚醒 relay。都不符合就回 202「不必送」，什麼都不寫。create-only 失敗就當成「已有」。
+  2. `inline` 而現在早於 `until` 加 30 秒：回 202 `inline`，不送。30 秒留給 relay 送出最終回覆和打 `/acks`（ack 只試一次、5 秒 [原始碼，`src/fa-teams-relay/main.py:36-37`]）。
+  3. `inline` 而已過 `until` 加 30 秒：relay 沒送到、沒 ack，或回合在 relay 最後一次輪詢之後才結束。用 ETag CAS 改成 `sending`、`attempts = 1`，喚醒 relay。
+  4. `sending`：和第 5 節的 `CardNotice` 同一套租約，120 秒內不動；超過 120 秒且 `attempts` 小於 3 就加一再喚醒；到 3 次標 `gave_up`（`failed`）。
+  5. `sent` 或 `gave_up`：回 202 和這個狀態，什麼都不做。
+- **主動送出的結果**：沒有 `TeamsReach` 標 `gave_up`（`no_reference`）；relay 回 403 且 `subCode` 為 `MessageWritesBlocked` 或 `ForbiddenOperationException` 標 `gave_up`（`blocked`），不重試 [文件，send-proactive-messages]；relay 回報 `continue_conversation` 成功後才 CAS 標 `sent`（`via = proactive`），和第 5 節第 7 步相同。目標 relay 是 `ResultNotice` 記的 `relay_oid`：Teams 允許時是處理那則 `/decisions` 的 relay，工作台允許時取 `CardNotice` 的 `relay_oid`。
+- **還會重複的一種情況**：relay 已把最終回覆送進 Teams，但 `/acks` 沒送到。`ResultNotice` 停在 `inline`，過了 `until` 加 30 秒後主動送訊會再送一次。這是刻意的取捨，和 `TeamsPending` 相同：「寧可罕見地重複，也不遺失」[紀錄，`docs/teams-chat-design.md:166`]。重複的只是一則結果文字，不重放任何工具。
+
+##### 長度：API 事先算，太長就送開頭和工作台連結
+
+- 上限沿用 relay 既有的保守值：整則訊息以 UTF-16 計不超過 24,000 bytes [原始碼，`native_teams_relay.py:89-91, 757-758`；紀錄，`docs/teams-chat-design.md:164`]。
+- API 在交給 relay 之前，依固定格式組好整則文字並計算大小。開頭一行說明是哪個回合：「先前批准的背景工作已完成（「原訊息前 30 字」）：」，沿用補上先前回覆時取前 30 字的寫法 [原始碼，`native_teams_relay.py:623-624`]；接著是結果。放得下就送完整結果，`shape = full`。
+- 放不下就送開頭，`shape = summary`：從結果開頭取不超過 4,000 bytes（UTF-16，約 2,000 個中文字），切在最後一個段落空行；同一段太長就切在最後一個換行，再不行切在最後一個「。」；不從一行或一句的中間切。後面接固定一句「（以上是開頭；完整內容在工作台：〈工作台連結〉）」。4,000 bytes 是建議值，理由是手機上讀得完；實作時可調 [推論]。
+- 這和 `_compose` 今天對舊回覆的裁法不同：那裡依 bytes 直接切，再接「……（太長，完整內容在工作台）」[原始碼，`native_teams_relay.py:96, 776-780`]，可能切在句子中間。
+- 「摘要」不叫模型：API 不做模型呼叫（界線 9），relay 也不跑模型。開頭加連結是 API 用固定規則做得到的最短可讀版本。
+- 280 秒內的最終回覆和主動送訊用**同一個組字函式**，所以兩條路對同一個回合送的字一樣。互動回合的回覆照現況，不套這條規則（本文不改互動卡）。
+- **工作台連結從哪來**：API 目前讀不到工作台網址。`FA_CONSOLE_URL` 只出現在 azd 部署腳本 [原始碼，`deploy/azd/fa_azd.py:915`]。第 3 節的批准卡通知也要這個網址，實作時給 API 加一個設定。
+
+##### 考慮過的其他做法
+
+| 做法 | 為什麼不選 |
+|---|---|
+| 用 `TeamsPending`，等主人下一則訊息再附上結果 | 主人不說話就永遠收不到，和「結果回到 Teams」的用意不符；而且背景卡寫 `TeamsPending` 會讓後面的卡用代碼對得上（上一小節）。第一版對背景卡不寫 |
+| 不管 280 秒，結果一律主動送 | 回合在 280 秒內結束時，那則「允許 代碼」的最終回覆本來就會帶結果，再主動送一則就是重複；若把那則改成只回「已允許」，主人要多看一則訊息 |
+| Hosted 自己送進 Teams | 送訊身分與對話位址不進 VM（第 1 節） |
+| 喚醒同一個 FA Agent 開回合送結果 | 要叫模型、要排佇列，和第 1 節不喚醒同一個 Agent 的理由相同 |
+
+#### 不在本次決定範圍的卡
+
+- **排程提案卡**：背景回合不會出（「現況」第 7 點）。互動回合的提案卡仍只能在工作台，因為允許時要先寫排程定義 [原始碼，`native_teams_relay.py:642-644`；紀錄，`docs/teams-chat-design.md:176`]。
+- **Connect 卡**：背景回合沒有真人原話時不會出 [原始碼，`native_toolbox.py:736-738`]。
+- **提問卡（`ask_user`）**：程式沒有擋背景回合，會建成 600 秒的 background 提問卡 [原始碼，`m2_copilot.py:2031-2034`；`native_hitl_runtime.py:837-870`]。這一版不通知、不在 Teams 回答；`/decisions` 本來也不收提問回答 [紀錄，`docs/teams-chat-design.md:172`]。之後要加，同一條通知管道可以用，另案決定。
+
+### 4. 期限：維持 600 秒（已決定）
+
+Neal 2026-12-03 決定 600 秒不變。`FA_NATIVE_HITL_TTL_SECONDS` 不改，dev、stage、azd 預設維持現值（「現況」第 6 點）。
+
+初稿列過的延長代價仍是這個決定的背景，記在這裡供以後重新討論：
+
+- **Hosted 等待**：卡片開著的期間，回合一直在輪詢，佔著這位 Agent 的佇列（「現況」第 4、5 點）。600 秒改成 3600 秒，最壞情況是助理一小時不能回話。
+- **排程與告警的忙碌**：間隔排程最短 15 分鐘 [紀錄，`docs/progress.md:104`]，期限超過間隔時下一輪撞上同一個排程的忙碌判斷 [紀錄，`docs/adr/0018-alert-ingress-push.md:107`]；ADR-0018「每個綁定同時最多一個未完成的 Fired 回合」[紀錄，同檔 `:102-103`]，卡等越久，被標成「未開回合：綁定忙碌」的告警越多。
+- **費用**：等卡時不叫模型，成本主要是 VM 醒著：stage 閒置 3600 秒才回收，dev 900 秒 [原始碼，`deploy/stage/stage.json:19`；`deploy/dev/dev.json:20`]，等卡中的回合不算閒置 [推論]。
+
+**和 60 秒的關係（已決定）**：通知在卡片等滿 60 秒後才送，主人收到時約剩 540 秒，再扣掉送達的時間 [推論]。選 60 秒的理由見第 1 節。
+
+另一條路已經在用：讓這一步不需要卡。12-03 x-daily-digest 改加自動允許規則 [紀錄，`docs/progress.md:33`]。排程回合只依 Team 規則放行，「自動放行」規則明確涵蓋才放行 [原始碼，`native_hitl_runtime.py:620-632`]。對可預期的唯讀步驟，加規則比通知有效；對 ADR-0019 的寫入，Neal 已決定每次出卡，不適用。
+
+### 5. 怎麼避免重複通知：每張卡一筆通知列，每個回合一筆結果列，CAS 認領，成功才標已送（已決定）
+
+Neal 2026-12-03 21:00 決定照初稿的預設（「已決定」第 5 項）：每張卡最多成功通知一次；送出結果未知時最多再試 2 次，合計 3 次；同一分鐘、同一 Agent 的多張卡合成一則；不同 Agent 不合併；卡片過期或已處理後不另外通知。觸發方式改成事件後，條件不變，只是推動者從時鐘的 tick 換成 Hosted 的事件。結果送出的去重（`ResultNotice`）是第 3 節的設計，同樣照「最多成功一次、結果未知最多合計 3 次」。
+
+**資料形狀**（設計用，不是程式）：
+
+```text
+CardNotice                        # API Table，卡片所屬 Team 的 partition，一張卡一列
+  key        hn-<sha256(pending_id)[:40]>   # 和卡片 ID 一對一，不含時間，不會因重送而換
+  pending_id 卡片 ID
+  agent_id   卡片所屬 Agent
+  relay_oid  送出這則通知的 relay；/decisions 用它判斷背景卡是否「已在這個 relay 完整顯示」
+  shown      這則通知是否附了這張卡的代碼（完整內容放得下才是 true）
+  state      sending | sent | gave_up
+  attempts   已送出的次數，上限 3
+  lease_at   這次認領的時間；超過 120 秒沒結果就算放棄這次認領
+  sent_at    relay 回報送出成功的時間（只在 sent）
+  reason     gave_up 的原因：no_reference | blocked | expired | failed
+
+TeamsReach                        # API Table，Team partition，每個 relay＋Agent＋主人一列
+  key        tz-<sha256(relay_oid | agent_id | 主人 oid)[:40]>
+  reference  最近一次個人聊天的對話位址（serviceUrl、conversation id、bot id、租用戶）
+  at         更新時間；只用 ETag CAS 改，不刪
+
+ResultNotice                      # API Table，Team partition，一個背景回合一列（第 3 節）
+  key        hr-<sha256(request_id)[:40]>   # 和回合 RID 一對一，不含時間；前綴和 CardNotice 不同
+  request_id 回合 RID
+  agent_id   回合所屬 Agent
+  relay_oid  送結果的 relay：Teams 允許時是處理 /decisions 的 relay，工作台允許時取 CardNotice 的 relay_oid
+  state      inline | sending | sent | gave_up
+  until      inline 時：Teams 那則「允許 代碼」的 relay 最晚等到的時間（API 第一次看到它＋280 秒）
+  by         inline 時：那則 Teams 訊息的 tr- key；換成別則訊息時才延長 until
+  attempts   主動送出的次數，上限 3
+  lease_at   sending 的認領時間；超過 120 秒沒結果就算放棄這次認領
+  via        sent 時：reply（280 秒內的最終回覆，relay ack 後標）| proactive（主動送訊成功後標）
+  shape      full | summary（API 事先算好）
+  sent_at    標 sent 的時間
+  reason     gave_up 的原因：no_reference | blocked | failed
+```
+
+第 3 節的範圍規則看的是 `CardNotice` 的 `state = sent` 而且 `shown = true`。
+
+**兩種列分開，不互相覆蓋**：`CardNotice` 以卡片 ID 為 key，記「批准卡通知」；`ResultNotice` 以回合 RID 為 key，記「回合結果」。兩者 key 前綴不同、各自只由自己的流程寫。結果流程只**讀** `CardNotice`（判斷工作台允許時要不要送 Teams、送給哪個 relay），從不改它；通知流程從不讀寫 `ResultNotice`。一張卡的通知 `sent` 之後，回合結果不論送成或放棄，都不會把通知改回別的狀態，反之亦然。
+
+**收到一個事件時的流程**：
+
+1. 讀卡片：呼叫者的 Agent 等於卡片的 `agent_id`、`wait` 是 `background`、狀態 `pending`、還沒過期。身分或種類不符回錯誤，不寫任何東西；但 Hosted 端仍不當成工具失敗（見第 1 節「best effort」）。**還未滿 60 秒**（以 API 保存的建立時間計，不信 Hosted 的時鐘）不回錯誤，回 202 並帶「還不到時間」，讓 Hosted 稍後再送。
+2. 先看已有的 `CardNotice`（必須在「距到期不到 60 秒就放棄」之前，以免覆蓋已送出的列）：
+   - `sent` 或 `gave_up`：回 202 和這個狀態，什麼都不做，Hosted 收到後不再送。**每張卡最多成功通知一次，不送第二次提醒。** 即使此時距到期已不到 60 秒，也不把 `sent` 改成 `gave_up`，主人仍可用已收到的代碼批准。
+   - `sending` 而且 `lease_at` 未滿 120 秒：回 202，什麼都不做。
+   - `sending` 而且 `lease_at` 超過 120 秒：若距到期已不到 60 秒，用 ETag CAS 標 `gave_up`（`expired`），回 202；否則 `attempts` 小於 3 就加一、更新 `lease_at`，再喚醒一次，到 3 次就標 `gave_up`（`failed`）。
+3. 還沒有 `CardNotice`：若距到期不到 60 秒，回 202 並 create-only 寫入 `gave_up`（`expired`），讓 Hosted 停止重送 [推論：主人來不及]。否則 create-only 寫入 `sending`、`attempts=1`，回 202，然後喚醒 relay。寫入失敗（別的 API 副本先建了）就當成上一步的「已有」。這是界線 5 的「單一編輯者」：誰建成那一列，誰送 [紀錄，`AGENTS.md:37`]。
+4. **合併**：喚醒 relay 時，API 讀「開著的卡」列（只在這個事件發生時讀一次，不是定時掃描）。這列本身沒有 `agent_id` 也沒有 `wait` [原始碼，`native_hitl.py:122-135`]，所以要先掃該 Team 尚未到期的範圍，再逐張讀回卡片，只留同一 `agent_id`、`wait = background`、狀態 `pending`、**已等滿 60 秒**、距到期不少於 60 秒、還沒有 `CardNotice`、建立時間和觸發這次事件的卡相差 60 秒以內的卡。符合的卡一起 create-only 建立通知列，與觸發卡合成一則訊息。最多 5 張附代碼（`shown = true`）；其餘在同一則寫「還有 K 張，請到工作台看」，同樣建立 `CardNotice`，但 `shown = false`，送出成功後標 `sent`，不能在 Teams 批准。那些卡之後由自己的 Hosted 送來的事件，會在第 2 步讀到已有的列。不同 Agent 的卡不合併，各自由自己的 relay 送到該助理的個人聊天 [紀錄，`docs/teams-chat-design.md:188`；`docs/teams-activity-relay-plan.md:299`]。目標 relay 用第 1 節的 `agent_id → (relay_oid, invocations_url)` 對照，找不到就走下一步的 `no_reference`。
+5. 找不到 `TeamsReach`：標 `gave_up`（`no_reference`），只記 log，不送。
+6. relay 回 Teams 的 403，且 `subCode` 為 `MessageWritesBlocked` 或 `ForbiddenOperationException`：標 `gave_up`（`blocked`），不重試 [文件，send-proactive-messages]。429、412、502、504 的短退避在 relay 單次請求內處理（幾秒內）；只有逾時或結果未知，才交給 120 秒租約，由 Hosted 下一次事件再試。
+7. relay 回「已送出」：CAS 標 `sent`，並寫入呼叫前就算好的 `shown`。**只在 relay 確認 `continue_conversation` 成功之後才標**，和 `TeamsPending` 的 ack 一樣：relay 先 `send_activity` 成功，才打 `/acks`，API 才清紀錄 [原始碼，`src/fa-teams-relay/README.md:34-36`；紀錄，`docs/teams-chat-design.md:165`]。relay 不回報、也不改 `shown`。
+8. 喚醒 relay 前再重讀一次卡片：若已被處理或過期，不送，把既有 `CardNotice` 標成 `gave_up`（`expired`）。重試中的 `sending` 列也走這一步。
+
+**為什麼這樣對齊既有慣例**：
+
+- **界線 5**：通知列是新的一列，不改卡片、批准、digest 或「開著的卡」列；卡片仍是唯一的權威 [紀錄，`AGENTS.md:37`；原始碼，`native_hitl.py:123`]。
+- **界線 7**：「送出成功」只證明 relay 交給了 Teams，不證明主人看到 [紀錄，`AGENTS.md:39`]。結果未知時，在同一張卡的範圍內最多再送 2 次，而不是永遠不重送。這是刻意的取捨，和 `TeamsPending` 相同：「寧可罕見地重複，也不遺失」[紀錄，`docs/teams-chat-design.md:166`]。重複的只是一則提醒，不會重複任何操作；批准仍只寫入一次（第 3 節）。
+- **可重送**：事件以卡片 ID 為 key，Hosted 送幾次、API 在哪一步重啟，都從「卡片現在的狀態」與「通知列的狀態」重新推導，收斂到同樣的結果 [推論]。
+- **上限**：每張卡最多 3 次送出。同一 Agent 的個人聊天，因為同一 Agent 一次只有一個回合在等卡（「現況」第 5 點），通知量受回合數限制；同一回合的平行工具呼叫才會同時出多張卡，由合併那一步處理。真正的硬上限是官方每段對話每小時 1800 次 [文件，rate-limit]。
+- 卡片過期或被處理後，這一版**不送**「已過期」或「已處理」的後續訊息。回合結果另照第 3 節的 `ResultNotice` 處理：每個回合最多成功送一次，主動送出最多合計 3 次。
+- **界線 5、7 也套在 `ResultNotice` 上**：它是新的一列，不改回條、卡片或批准；`sent` 只證明 relay 把訊息交給了 Teams（`via = reply` 時是 relay 在 `send_activity` 成功後 ack），不證明主人看到。
+
+## 不做（這一版）
+
+- 不用排程時鐘掃描開著的卡（Neal 已否決），也不用時鐘補送通知（第 1 節）。
+- 不對同一個 FA Agent 開回合去送通知（第 1 節）。
+- 不接 Azure Monitor 告警規則來產生這個事件（第 1 節的比較表）。
+- 不通知互動卡：真人回合的卡等 86400 秒，Teams 來的回合本來就在回覆裡帶代碼 [原始碼，`native_teams_relay.py:736-749`]。互動卡在 Teams 只顯示工具名前 60 字的現況，本文不改；要不要比照 ADR-0019 補完整內容，另案。
+- 不通知、不在 Teams 處理提問卡與 Connect 卡；排程提案卡仍只在工作台（第 3 節最後一段）。
+- 不用 `TeamsPending` 替背景回合「等主人下一則訊息再附結果」；結果只走第 3 節的兩條路，主動送訊成功或 relay ack 之後才標已送。
+- 不把結果主動送給從沒在 Teams 看過這件事的主人：主人全程在工作台批准、這張卡沒對 Teams 送過通知時，結果只在工作台（第 3 節）。
+- 拒絕之後不送結果（第 3 節）。
+- 不叫模型做結果摘要；太長時送開頭與工作台連結（第 3 節）。
+- 不改互動回合的結果回覆與長度（第 3 節）。
+- 不做 Email、Teams 活動摘要（第 2 節）。
+- Adaptive Card 等 TA2 實測通過再做（第 3 節）。
+- 不改 600 秒（第 4 節）。
+
+## 對既有界線的影響（另開文件 PR；本文不改這些檔案）
+
+- **AGENTS.md 界線 9**：API 的職責多一項，建議文字：「背景回合待批准卡的逾時與結果事件入口：等卡或剛結束回合的 Hosted 只回報卡片 ID 或回合 RID，API 核對、去重後喚醒該 Agent 的 Teams relay，在主人的個人聊天送批准通知或回合結果（不用排程時鐘；2026-12-03 已決定、尚未實作；[ADR-0020](docs/adr/0020-pending-card-notify.md)）」。寫法比照同一句裡告警入口的「已決定、尚未實作」，實作後再註明程式預設關。排程時鐘與告警入口目前連到 [ADR-0006](0006-team-trust-boundary-grokbot-mode.md) 的補充段；本項建議直接連到本文，不必再於 ADR-0006 加一段。AGENTS.md 的修改另開 PR，不在本 PR。
+- **Teams relay 的信任邊（`docs/teams-chat-design.md:190`）擴大**：Neal 2026-10-11 接受的範圍是「僅限互動回合批准卡的 allow_once／deny，只經 `POST /teams-relay/v1/decisions`」。Neal 2026-12-03 決定把背景工具批准卡也納入。新範圍建議寫成：互動回合批准卡照舊；背景回合的工具批准卡，限本文通知已在這個 relay 完整顯示過的卡；仍只有 allow_once／deny，仍只經 `/decisions`；排程提案卡、規則變更、提問回答與 Connect 決定仍只能在工作台。同檔 `:172` 的找卡規則、`:176` 的範圍說明一併改。
+- **`docs/teams-chat-design.md` 的主動送訊**：「刪掉了 ……主動送訊」那句 [紀錄，`docs/teams-chat-design.md:114`] 與規則 1 裡較舊的「不碰 Teams API」說法 [同檔 `:146`] 要補一句例外：relay 只在 API 身分呼叫 `invocations` 時主動送一則訊息，內容是固定格式的批准卡通知，或 API 組好的背景回合結果。開文件 PR 時一併核對同檔第 139-145 行（TA1 已改成 `send_activity`）是否還留著舊說法。
+- **`docs/teams-chat-design.md` 的批准段**：`:175` 的「既有的 110 秒上限」改成 Activity 版的 280 秒；`:157` 的「N2 沒有主動送訊，所以結果不會自己出現在 Teams」補一句：背景卡在 Teams 批准、或通知過 Teams 的背景卡被允許時，結果改由本文第 3 節送出，不寫 `TeamsPending`。
+- **ADR-0018 第 5 節「結果誰看得到」**：現在寫「只寫在該告警的對話。FA 目前沒有主動通知（缺口 7）……」[紀錄，`docs/adr/0018-alert-ingress-push.md:120`]。Neal 2026-12-03 21:00 的決定讓這句不再成立。建議改成：「結果寫在該告警的對話，工作台看得到。告警回合出的背景批准卡由 [ADR-0020](0020-pending-card-notify.md) 通知到主人的 Teams 個人聊天；主人在 Teams 允許，或這張卡已通知過 Teams 而主人在工作台允許時，回合結果也送到同一段個人聊天（太長時送開頭與工作台連結）。主人全程只在工作台處理、卡片沒通知過 Teams 時，結果只在工作台。」同節「出卡後 600 秒過期……沒有人在看工作台，卡片就過期」那一點，也改成連到本文。
+- **界線 4**：不改文字。Teams 面沒有 `Behavior.Approve` 委派 token，背景卡的批准和互動卡一樣，靠 relay 身分加 API 核對過等於主人的平台 oid [紀錄，`docs/teams-chat-design.md:190`]；擴大的是適用的卡，不是驗證方式。Hosted 回報事件只講自己 Team 的卡或回合，API 核對呼叫者的 Agent 等於卡片或回合的 Agent。
+- 界線 5、6、7 不改文字（第 5 節）。
+
+## 待驗清單（實作時才做；每一項都要另外批准）
+
+| # | 要確認什麼 | 怎麼驗 |
+|---|---|---|
+| N1 | API 的 managed identity 能呼叫 relay agent 的 `invocations`；需要哪個角色 | dev 讀現有角色指派；不夠時申請一次 IAM 寫入，再呼叫一次 |
+| N2 | 經 FA 路徑重現 E2：relay 存下的對話位址，閒置超過 300 秒後由 API 喚醒仍送得到 | dev 個人聊天傳一則，等 6 分鐘，由 API 喚醒一次 |
+| N3 | 排程回合出背景卡，60 秒後 Teams 收到含完整內容與代碼的通知；在 **Teams** 回「允許 代碼」後回合繼續；另一次在**工作台**允許後回合繼續 | 前置一：N10 通過。前置二：dev 目前只有 `fa-context-a` 接了 Activity relay，但它的排程是關的；開了排程的是 `fa-context-b`，卻沒有 relay [原始碼，`deploy/dev/dev.json:35-42, 50-56, 121`]。要嘛在 `fa-context-a` 開 dev 排程，要嘛替 `fa-context-b` 發布 Activity relay（租戶寫入，另批）。通過後才能另跑一次排程回合，要求一個需要批准的工具。ADR-0019 V6 已在 12-03 於 `fa-context-b` 跑過，不能再搭那一次 |
+| N4 | 兩個 API 副本、API 在回 202 後重啟、Hosted 重送事件時，一張卡只收到一則 | 單元測試模擬兩個寫入者與重送；dev 在喚醒 relay 前重啟 API revision，看 Hosted 下一次事件補送 |
+| N5 | relay 不在時最多試 3 次後放棄，卡片照常到期 | 停掉 relay 版本或讓它回 5xx |
+| N6 | 沒有對話位址、或主人封鎖 app 時不送、不重試 | 新 Agent 沒聊過天；主人封鎖 app 後出一張卡 |
+| N7 | `ContinueConversation` 在 relay 的 Python SDK 下，沒列 `autoSignInHandlers` 時不會因 .NET 那條規則丟 `UserNotSignedIn` | N2 的 log；對照官方 .NET 說明 |
+| N8 | API 的 managed identity 呼叫 relay `invocations` 時，`get_request_context().user_id` 是穩定且可核對的值；另一個沒被允許的身分會被拒 | 用 API 的 managed identity 與另一個身分分別呼叫，讀回 `user_id` 與是否送出 |
+| N9 | Teams 與工作台搶同一張卡：先寫入的生效，另一邊回「已處理過」或「已過期」，工具只跑一次 | 單元測試；dev 先在工作台允許、再在 Teams 打同一代碼的「拒絕」與「允許」各一次，App Insights 只有一次工具呼叫 |
+| N10 | Activity 版 relay 的文字批准（TA1 計畫 Lane 4）在 dev 實跑通過 | 照 `docs/teams-activity-relay-plan.md:131` 的步驟 |
+| N11 | 事件入口只收該卡的 Agent；別的 Agent、別的 Team、互動卡、已過期的事件被拒且不寫通知列；未滿 60 秒回 202 且不寫列。Hosted 碰到 4xx、5xx 或舊 API 的 404 時，卡片照常等到期，工具仍可被批准 | 單元測試；dev 用另一位 Agent 的 token 送一次；用尚未接新路由的 API 或故意回 4xx／5xx，確認等待未中斷 |
+| N12 | 背景卡的範圍規則：沒經通知完整顯示的背景卡（例如內容太長、或排程接在 Teams 對話上）在 Teams 打代碼回「請到工作台處理」；排程提案卡仍被擋。批准背景卡之後不寫 `TeamsPending`：下一則 Teams 訊息不附回合結果，也不附別張卡的代碼 | 單元測試；N3 時另出一張參數超過上限的卡；批准後再傳一則 Teams 訊息，確認沒有附上結果或代碼 |
+| N13 | 在 Teams 允許，回合在 280 秒內結束：結果是那則「允許 代碼」的最終回覆；relay ack 後 `ResultNotice` 為 `sent`（`via = reply`）；之後 Hosted 的「結果可送」事件不再送第二則 | 單元測試模擬事件早於、晚於最後一次輪詢兩種順序；dev 用 N3 的排程回合，讓批准後的步驟很快結束，看 Teams 只有一則結果 |
+| N14 | 在 Teams 允許，回合超過 280 秒才結束：relay 先回「已允許，這一輪還在跑；完成後結果會送到這段聊天……」，回合結束後主動送一則結果（`via = proactive`）；`/decisions` 的輪詢不再附結果。另驗：允許後回合又出下一張卡、`/decisions` 回 `needs_approval` 時，立刻解除 `inline`，下一張在工作台允許後結果能盡快主動送出，不必再等滿 280 秒 | 單元測試兩種情況；dev 讓批准後的步驟跑超過 5 分鐘（例如 `sleep`），看 Teams 收到一則結果 |
+| N15 | 工作台允許：卡片通知過 Teams（`CardNotice` 為 `sent`）時結果送到 Teams；卡片從沒通知過 Teams（主人在 60 秒內就在工作台處理）時結果只在工作台；沒有 `TeamsReach` 時只在工作台 | 單元測試三種情況；dev 各跑一次前兩種 |
+| N16 | 結果太長：組好的整則超過 24,000 UTF-16 bytes 時送開頭（不超過 4,000 bytes，切在段落、換行或「。」）與工作台連結；280 秒內的最終回覆與主動送訊對同一回合送的**結果段落**相同（整則訊息可能因 `_settle` 附上其他互動回合的舊回覆而不同） | 單元測試用超長結果、單一超長段落、沒有換行的長句；比對兩條路的結果段落 |
+| N17 | 拒絕不送結果：Teams 拒絕只回「已拒絕，這一步沒有執行。」，即使回合已在 280 秒內結束；工作台拒絕不建 `ResultNotice` | 單元測試 |
+| N18 | 「結果可送」事件的錯誤與重送：4xx 與舊 API 的 404 只記 log；5xx、`inline`、`sending` 讓終態通知 task 重跑，重跑不重做非冪等的步驟，收斂在 `sent` 或 `gave_up`；回合回條維持 `completed`。兩個 API 副本同時收到事件時只送一則；`/acks` 遺失時最多多送一則；回合交給接續時，結果仍只送一次 | 先讀 `native_continuations.py` 確認接續回合的 RID 怎麼對回原回合；單元測試模擬 task 重跑與兩個寫入者；dev 在喚醒 relay 前重啟 API revision 一次 |
+| N19 | `CardNotice` 與 `ResultNotice` 互不覆蓋：通知 `sent` 之後結果 `gave_up`，或結果 `sent` 之後同一張卡的通知事件再到，兩列各自維持原狀態 | 單元測試 |
+
+stage 的對應驗證走 release PR 的 dev 測試報告，stage 部署本身每次由 Neal 核准（第 2 節）。費用：都在 dev，模型費只有 N3、N9、N10、N13～N15 的幾個回合，relay 每次送訊開一個小 session [推論，`docs/teams-chat-design.md:206`]。
+
+## 參考
+
+官方（2026-12-03 初稿時讀取，本修訂沒有重讀；表內「子任務轉述」者由子任務讀原頁並回報原文）：
+
+| 內容 | 標示 | URL |
+|---|---|---|
+| 主動送訊要 `serviceUrl`、不要寫死；收件人要裝 app；403 `MessageWritesBlocked`、`ForbiddenOperationException`；只存一次 `conversationId`（頁面 2026-11-27） | 子任務轉述 | https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/conversations/send-proactive-messages |
+| 每段對話送訊上限、429 指數退避，412／502／504 也要重試 | 子任務轉述 | https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/rate-limit |
+| 串流不支援主動送訊；每個串流 10 分鐘上限 | 子任務轉述 | https://learn.microsoft.com/en-us/microsoftteams/platform/bots/streaming-ux |
+| Agents SDK 主動送訊要先前回合存下的對話物件、正式環境要持久儲存；`UserNotSignedIn` 預設行為（頁面取回時被截斷，引用都在完整讀到的部分） | 子任務轉述 | https://learn.microsoft.com/en-us/microsoft-365/agents-sdk/proactive-overview |
+| `sendMail` 權限 `Mail.Send`、成功回 202 不代表送達 | 子任務轉述 | https://learn.microsoft.com/en-us/graph/api/user-sendmail |
+| 活動摘要要裝 app、應用程式權限建議 RSC、手機 allow list（頁面只完整讀到前段） | 子任務轉述 | https://learn.microsoft.com/en-us/graph/teams-send-activityfeednotifications |
+| Teams bot 15 秒沒回會重送：重讀時網址轉到 Agent Scopes 頁，沒有找到這句；本文沒有用到這項事實 | 未能重讀 | https://learn.microsoft.com/en-us/microsoftteams/platform/bots/bot-concepts |
+
+repo 內：
+
+- [ADR-0018](0018-alert-ingress-push.md)：告警入口；入口模式（核對、RID、CAS、202）；第 5 節「結果誰看得到」。
+- [ADR-0019](0019-owner-approved-remediation.md)：寫入每次出卡、卡片看得到完整內容；V6。
+- [ADR-0006 補充：排程時鐘](0006-team-trust-boundary-grokbot-mode.md#api-routine-clock)、[補充：告警入口](0006-team-trust-boundary-grokbot-mode.md#api-alert-ingress)。
+- [ADR-0008 部署規則](0008-environment-tiers-staging-cicd.md#2-部署規則)。
+- [Teams 對話設計](../teams-chat-design.md)：方案 B、`TeamsPending`、冪等、信任邊、不變條件。
+- [Teams Activity relay 計畫](../teams-activity-relay-plan.md)：TA1、Lane 4、E1、E2、TA2。
+- [progress 12-03](../progress.md#ta1-stage-b-1203)、[progress 10-11 文字批准](../progress.md#teams-relay-observed-1011)。
+
+## 核對基準
+
+- `origin/main` `ad174152`（#1391），worktree `docs/adr-0020-hitl-card-notify`。程式路徑除另註外，相對於 `src/fa-shared-context-poc/`。
+- 初稿讀過：`AGENTS.md`；`docs/status/CURRENT-STATE.md`；`docs/CONVENTIONS.md`（第 7、8 節）；`docs/adr/0018-alert-ingress-push.md`；`docs/adr/0019-owner-approved-remediation.md`；`docs/teams-chat-design.md`；`docs/teams-activity-relay-plan.md`；`docs/progress.md`（`ta1-stage-b-1203`、`stage-v62-1201`～`stage-v64-1202`、`sre-gap-1201`、`teams-relay-observed-1011`）；`shared_context/native_hitl_runtime.py`、`native_hitl_wire.py`、`native_hitl_api.py`、`native_hitl_attention.py`、`native_hitl.py`（第 110～137、234～240、497 行附近）、`realtime_push.py`（開頭）、`native_teams_relay.py`（開頭、`_decide`、`_approval_text`）；`src/fa-teams-relay/README.md`；`scripts/teams-activity-probe/main.py`；`deploy/dev/dev.json`、`deploy/stage/stage.json`、`deploy/azd/profile.defaults.json` 的 TTL 與閒置設定；`web_test_console/README.md:1246`。
+- 本修訂（2026-12-03 20:19 +08 之後）另讀或重讀：`AGENTS.md` 界線 2、5、7、9 與批准段；ADR-0018 全文；ADR-0006 `#api-routine-clock`、`#api-alert-ingress`（第 318～341 行）；`native_hitl_runtime.py` 第 50～65、475～520、655～745 行；`native_hitl_api.py` 第 185～210 行；`native_hitl.py` 第 472～500、900～960 行；`native_hitl_wire.py` 的 `NativeHitlAction`、`NativeHitlPendingCreate`；`native_teams_relay.py` 第 1～60、98～110、219～245、470～530、626～750 行；`docs/teams-chat-design.md` 第 150～200 行；`docs/teams-activity-relay-plan.md` 第 31、47、58、82、131、162、226、253～265、299～300 行；`docs/progress.md` 第 10～17、1272～1275 行。
+- 本修訂（2026-12-03 21:00 +08）的基準：分支 `docs/adr-0020-hitl-card-notify` 的 `7c748e7a`，是本 ADR 先前 commit `77a13f4c` 與 `origin/main` `95788f90`（#1393）的 merge commit。本修訂另讀或重讀：`AGENTS.md` 界線 9（第 41 行）；ADR-0018 第 5 節（第 111～120 行）；`docs/teams-chat-design.md` 第 108～118、136～200 行；`native_teams_relay.py` 第 1～20、83～133、185～242、469～800 行（`decision`、`ack`、`_settle`、`_earlier`、`_decide`、`_settled`、`_reply`、`_result`、`_approval_text`、`_size`、`_compose`、`RelayReply`、`TEXT`）；`src/fa-teams-relay/main.py` 第 27～200 行（`WAIT_SECONDS`、`relay`、`acknowledge`、`answer`、`on_message`）；`native_sdk.py` 第 1366～1383、1472～1524 行（`notify_terminal`、`terminal`、`completed`、`on_terminal` 接線）；`native_hitl_runtime.py` 第 1014～1084 行（`_end`、`finish_turn`、`interrupt_handed_off`）；`native_turns.py` 第 491～535、542～552、1687～1717 行（終態通知 task 與重試）；`native_hitl_api.py` 第 25～45、192～205 行；`native_team_memory.py`、`native_private_memory.py` 開頭；`scripts/teams-activity-probe/main.py` 第 125～131、185～196 行；`deploy/azd/fa_azd.py` 中 `FA_CONSOLE_URL` 的出現處。官方頁沒有重讀。
+- 沒有執行任何測試，沒有呼叫 Azure，沒有碰 8765。
+- 本基準已含 #1393：ADR-0019 第 238 行已把 TTL 預設寫成 `native_hitl_wire.py:24,134`；V6 已在 12-03 dev 通過（同檔 `:432`，`docs/progress.md:17`）。
+
+## Neal 要決定的事：已全部決定
+
+上一版列的三項（去重預設、通知等幾秒、背景卡在 Teams 批准後結果要不要回到 Teams），Neal 已在 2026-12-03 21:00 決定，見「已決定（Neal 2026-12-03）」。目前沒有其他需要 Neal 決定的問題。實作、待驗清單的每一項與每次 stage 部署仍要另外批准。

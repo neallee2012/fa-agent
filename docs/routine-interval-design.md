@@ -50,7 +50,7 @@
 | `web_test_console/native.py:38-44` | `RECEIVED_PAGES=10`、`ROUTINE_THREADS=30`；註解以「每天一次」估算 |
 | `web_test_console/index.html:532` | 排程分頁說明「助理提出每日時間」「這位助理的每日排程」 |
 | `web_test_console/index.html:3717` | 排程清單標題 `每天 HH:MM（時區）` |
-| `web_test_console/index.html:5476-5484` | 批准卡理由「批准後每天到點…」、`routineDraft`、`routineText`「每天 …」 |
+| `web_test_console/index.html:5476-5484` | 批准卡理由「批准後每天到點…」（#1383 改成依間隔）、`routineDraft`、`routineText`「每天 …」 |
 
 **Hosted 端驗證 occurrence 的地方（找齊）**：`NativeRoutineOrigin`（`native_routine_wire.py:54-83`，`check_command` 只核對話、RID、內容 hash）、
 `RoutineOccurrence`（`behavior_routine_wire.py:25-38`，只要求 UTC 時刻）、`behavior_native_turn_wire.py` 的 `routine_receive`（952-962）、

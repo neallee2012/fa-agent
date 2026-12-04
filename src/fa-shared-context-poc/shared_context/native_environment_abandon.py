@@ -39,7 +39,10 @@ async def unfinished_sessions(runtime):
                 if monotonic() > deadline:
                     complete = False
                     break
-                receipt = runtime._check_rid(await store.get_item(key.key), key.key[4:]).value.receipt
+                original = runtime._scanned_rid(await store.get_item(key.key), key.key[4:])
+                if original is None:
+                    continue
+                receipt = original.value.receipt
                 sid = receipt.hosted_session_id
                 if receipt.status in {"accepted", "started"} and sid != current.hosted_session_id and sid not in found:
                     if len(found) == _UNFINISHED_SESSIONS:

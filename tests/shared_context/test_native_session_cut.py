@@ -172,6 +172,7 @@ def test_an_admission_during_the_scan_makes_the_cut_busy(source, monkeypatch, en
     """ADR-0009 4a: a new RID admitted on the source between E0 and the commit moves the ``agent`` ETag; the cut's
     E0 CAS loses, it answers busy, and the Agent stays the source's (the admitted turn runs there)."""
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
     source.runtime.responses_enabled = True
     command, original = ENTRIES[entry](source), native_environment._tasks_pending
 

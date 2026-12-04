@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import logging
+from urllib.parse import urlsplit
 from types import MappingProxyType, SimpleNamespace
 
 import httpx
@@ -19,6 +20,7 @@ from shared_context.behavior_capabilities import runtime_grants
 from shared_context.behavior_store import BehaviorStore
 from shared_context.behavior_team_registry import TeamRegistry
 from shared_context.errors import Problem
+from shared_context.connector_registry import ARM, CONNECTORS
 from shared_context.team_connector import current_team_connector_grants
 from shared_context.team_connector_api import PREFIX, install_team_connector_routes
 from shared_context.team_connector_wire import TEAM_CONNECTORS_ENABLED_ENV, TeamConnectorChange
@@ -103,8 +105,9 @@ def team_grants(c):
 def view(c, identity="owner"):
     response = c.client.get(PREFIX + "/connectors", headers=c.headers(identity))
     assert response.status_code == 200, response.text
-    [teams] = response.json()["connectors"]
-    return teams
+    cards = response.json()["connectors"]
+    assert [card["connector_id"] for card in cards] == ["teams", "arm"]
+    return cards[0]
 
 
 def change(c, request_id, *, enabled=True, read="never", write="always", secret=SECRET, expected=..., identity="owner"):
@@ -477,7 +480,7 @@ def test_a_failed_grants_read_is_reused_briefly_so_an_outage_waits_once(monkeypa
     assert team_grants(c) != {}, "the last read grants stay offered"
     assert team_grants(c) != {} and c.foundry.reads == reads + 1
     clock[0] += 11
-    assert team_grants(c) != {} and c.foundry.reads == reads + 2
+    assert team_grants(c) != {} and c.foundry.reads == reads + 1 + len(CONNECTORS), "one read per connector toolbox"
 
 
 def test_a_grants_read_that_started_before_a_change_never_stores_its_stale_grants(monkeypatch, connectors):
@@ -516,3 +519,35 @@ def test_current_grants_ask_the_team_of_the_first_binding(read, service_name):
     for runtime in (SimpleNamespace(**{service_name: service}, bindings={}), SimpleNamespace(**{service_name: service}),
                     SimpleNamespace(bindings=(first,)), SimpleNamespace(**{service_name: service}, bindings=None)):
         assert read(runtime) == ()
+
+
+def test_every_connector_url_has_the_form_foundry_reads_back():
+    # Foundry stored https://mcp.management.azure.com as ".../" (dev 2026-12-03); connector_servers compares exactly,
+    # so a root URL without "/" read back as foreign and no turn got the connector.
+    for ref in CONNECTORS.values():
+        assert urlsplit(ref.server_url).path, ref.id
+
+
+def test_arm_adds_with_its_own_app_scope_and_asks_before_every_write(connectors):
+    c = connectors
+    body = {"schema_version": "fa-team-connector-change-v1", "request_id": "e" * 32, "connector_id": "arm",
+            "expected_version": None, "enabled": True, "read_approval": "never", "write_approval": "always",
+            "client_secret": SECRET}
+    missing = post(c, body)
+    assert missing.status_code == 422 and code(missing) == "TEAM_MCP_CONNECTION_CREATE_UNAVAILABLE"
+    assert c.foundry.puts == [] and c.foundry.created == []
+    c.environ["FA_CONNECTOR_ARM_CLIENT_ID"] = APP_ID
+    applied = post(c, body)
+    assert applied.status_code == 200, applied.text
+    [put] = c.foundry.puts
+    assert (put["name"], put["target"], put["scopes"]) == (
+        team_connection_prefix(PROJECT, A.team) + "arm", "https://mcp.management.azure.com/",
+        ["api://22bfbae3-f4e7-485f-be43-8cee15065084/MCP.Access", "offline_access"])
+    [created] = c.foundry.created
+    entries_by_label = {tool["server_label"]: tool for tool in created["tools"]}
+    assert entries_by_label["arm_read"]["require_approval"] == "never"
+    assert entries_by_label["arm_write"]["require_approval"] == "always"
+    assert set(entries_by_label["arm_write"]["allowed_tools"]) == {
+        "create_or_update_resource_group", "create_or_update_resource", "execute_resource_action",
+        "create_deployment", "cancel_deployment"}
+    assert ARM.private_network is False

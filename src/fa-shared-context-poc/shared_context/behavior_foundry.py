@@ -220,7 +220,10 @@ def _turn_refusal(attempt, raw, native_operation):
     return Problem(status, code, "the native agent refused this original command; no automatic retry",
                    automatic_retry=False, **({} if attempt.files_check is None else {"files_check": attempt.files_check}),
                    **({"not_dispatched": True} if _not_dispatched(error, code, status, native_operation) else {}),
-                   **_refusal_identity(error, code), **_old_image_marks(error, code, status, native_operation))
+                   **_refusal_identity(error, code), **_old_image_marks(error, code, status, native_operation),
+                   # ADR-0018 實作: Hosted read a receipt that can never run (a store-rewritten digest).
+                   **({"receipt_undecodable": True} if (native_operation, status, code) == (
+                       "read", 409, "NATIVE_STATE_INVALID") and error.get("receipt_undecodable") is True else {}))
 
 
 def _files_check(error, native_operation):
@@ -240,7 +243,9 @@ def _not_dispatched(error, code, status, native_operation):
     # An earlier SDK runtime still exiting (#903) refuses an Agent message's receive the same way.
     return (error.get("not_dispatched") is True and (
         native_operation == "submit" and (400 <= status < 500 or code == "AGENT_VERSION_FOLLOWING")
-        or native_operation in {"submit", "agent_receive"} and code == "NATIVE_EXECUTION_UNAVAILABLE")
+        or native_operation in {"submit", "agent_receive"} and code == "NATIVE_EXECUTION_UNAVAILABLE"
+        # ADR-0018 實作: routine trigger data the State store would rewrite, refused before rid:<RID>.
+        or native_operation == "routine_receive" and status == 422 and code == "NATIVE_ROUTINE_INVALID")
         # ADR-0009 §3 P1: every image since the 9aaa0824 floor raises these
         # two only before rid:<RID> (preflight, conversation capture check),
         # also those before 580c980e that never set the field.
