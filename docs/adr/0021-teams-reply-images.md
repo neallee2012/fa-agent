@@ -1,6 +1,6 @@
 # Teams 回覆帶圖片：回合交付的截圖以內嵌圖片送到個人聊天
 
-狀態：**已決定方向，程式已寫（本機離線測試），未部署、未在 Teams 實測**｜提出日期：2026-12-05 +08｜起因是 Neal 2026-12-05 問「圖片不能也回覆到Teams嗎」。API 旗標 `FA_TEAMS_RELAY_IMAGES` 預設關。本文不授權部署、雲端寫入或 Teams 租戶寫入；stage 部署每次仍要 Neal 核准。
+狀態：**已決定方向，已部署到 stage（第 69 版＋relay v2），stage 一次實測通過，其餘待驗**（見[部署與實測紀錄](#deploy-1205)）｜提出日期：2026-12-05 +08｜起因是 Neal 2026-12-05 問「圖片不能也回覆到Teams嗎」。API 旗標 `FA_TEAMS_RELAY_IMAGES` 程式預設關，stage 第 69 版起已開。本文不授權部署、雲端寫入或 Teams 租戶寫入；stage 部署每次仍要 Neal 核准。
 
 標示：[原始碼]＝讀了本 repo 的程式，基準見文末；[文件]＝Microsoft Learn 官方文件，2026-12-05 讀取，連結見「核對基準」；[推論]＝沒有直接證據的判斷；[未實測]＝照字面。標 [推論] 的數字要在 dev 探針（「待驗」）確認後才算數；[文件] 的上限也還沒在本 tenant 的 Teams 實測。
 
@@ -81,6 +81,14 @@ PNG 本身已經在預算內、兩邊都不超過 1024 px 時原樣送出。其�
 3. 在同一個回合裡，串流的 final 之後再送圖片訊息，Teams 會收。
 4. 1024 px 的 JPEG 截圖，文字讀得清楚。看不清楚時，考慮做法 C。
 5. 群組聊天只出現補充那一行。
+
+<a id="deploy-1205"></a>
+## 部署與實測紀錄（2026-12-05，台北時間）
+
+- **API**：第 69 版（#1425，13:14:47 合併，`53b24a0f`）在 stage API 開 `FA_TEAMS_RELAY_IMAGES=1`，`FA_WORKBENCH_URL` 指向 stage 工作台。部署細節見 [ADR-0020 的 stage 紀錄](0020-pending-card-notify.md#stage-1205)。
+- **relay**：`fa-teams-relay-stage-a` 從 v1（image `cardfinal-0272aae3`，`sha256:e6584bbf…`）換成 v2（image tag `images-53b24a0`，由 `53b24a0f` 建，digest `sha256:688fd3cd…`，含 Pillow），13:37 建立並生效。定義除了 image 都和 v1 相同，selector 是 `@latest`，instance identity 與 Teams app 不變，不用重新發布。
+- **第一次 stage 實測通過（只有一張圖、一個回合）**：Neal 13:40:37 在個人聊天傳訊息，回合 13:42:27 final；relay 13:42:29 記 `FA_RELAY_IMAGES count=1 sent=1 resized=1 failed=0`，Neal 在 Teams 看到那張地圖。14:38 第二次測試的截圖工具逾時，沒有產生圖片，所以沒有新的圖片證據。
+- **還沒驗**：多張圖片、群組與頻道略過圖片（待驗第 5 項）、超過預算時的補充那一行、桌面版與手機版的顯示差異（第 1 項）、拒收的大小（第 2 項）與截圖文字清不清楚（第 4 項）。
 
 ## 核對基準
 

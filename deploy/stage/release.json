@@ -1,1 +1,1 @@
-{"version":"2026.12.05-69","milestone":"第 69 版：stage 開啟 Teams 回覆圖片（ADR-0021，需另外換新 relay 版本才送圖）與告警回合結果通知（ADR-0020 補充）；FA_WORKBENCH_URL 指向 stage 工作台"}
+{"version":"2026.12.05-70","milestone":"第 70 版：Playwright 動作逾時由 5 秒改 20 秒（#1427，截圖與點擊在重的頁面不再 5 秒就失敗）；需要 API image 更新，已選 playwright 的助理要重存設定；另含文件狀態對齊（#1426）"}

@@ -1,6 +1,6 @@
 # 推送式告警入口：Azure Monitor action group webhook 開一個回合
 
-狀態：**已決定，尚未實作**（Neal 2026-12-02，原話：「1 推為主、2 每個告警開新對話、3 可以、4 做探針」；見「Neal 的決定」）｜提出日期：2026-12-01 +08｜對齊 Azure SRE Agent 缺口 4（事件入口）。本文不授權部署、雲端寫入、Entra 寫入或程式實作；dev 探針（V1、V2）的範圍見待驗清單。
+狀態：**已決定，已實作；程式預設關，dev 已開，stage 第 67 版起已開**（Neal 2026-12-02，原話：「1 推為主、2 每個告警開新對話、3 可以、4 做探針」；見「Neal 的決定」）｜提出日期：2026-12-01 +08｜對齊 Azure SRE Agent 缺口 4（事件入口）。dev 12-04 收到第一次真告警（卡住，已修）；stage 12-05 10:06 收到真告警並開出回合。告警回合的結果送到 Teams 在 stage 還沒實測（見「實作」的 12-05 紀錄）。本文不授權部署、雲端寫入、Entra 寫入或程式實作；dev 探針（V1、V2）的範圍見待驗清單。
 
 標示：[原始碼]＝讀了本 repo 的程式；[文件]＝Microsoft Learn，2026-12-01 讀取，URL 在「參考」；[實測]＝在 dev 的實測（12-01 唯讀查詢見附錄 A、排程回合無人值守的結果見第 5 節；12-02 V1／V2 探針見附錄 B）；[推論]＝沒有直接證據的判斷；[待驗]＝要在 dev 跑才能確認。
 
@@ -114,11 +114,11 @@ API **不從 payload 猜** Team 或 Agent（告警名稱、標籤、`customPrope
 - 告警回合和排程回合一樣沒有真人原話。Neal 12-02 第 3 題確認告警回合等同排程回合，所以批准照排程回合現在的做法 [原始碼，`native_hitl_runtime.py:327-334, 357-360, 605-617`]：
   - Team MCP 設成 `never` 的工具（例如 Azure MCP 唯讀工具）直接執行；設 `always` 的一律出卡。排程回合已在 2026-12-01 的 dev 實測確認：4 次 Azure MCP 呼叫都由 `toolbox_never` 放行，`approval` 為空，沒有出卡 [實測]。
   - 其他工具交給 Auto Review，來源標成 `routine`：只依 Team 規則判斷，有「自動放行」規則明確涵蓋這個動作、而且沒有「先問」規則擋住才放行，不因為看起來唯讀就放行；否則出卡（第 63 版，#1353）[原始碼]。
-  - 出卡後 600 秒過期（stage、dev、azd 預設都是 `FA_NATIVE_HITL_TTL_SECONDS=600`），告警回合的出卡尚未實測。卡片等滿 60 秒時，[ADR-0020](0020-pending-card-notify.md) 把它通知到主人的 Teams 個人聊天，主人可在 Teams 或工作台批准；沒有人處理，卡片仍在 600 秒過期、那一步失敗。ADR-0020 的通知程式預設關、dev 未驗；在 Teams 批准背景卡要等 ADR-0020 第五片。
+  - 出卡後 600 秒過期（stage、dev、azd 預設都是 `FA_NATIVE_HITL_TTL_SECONDS=600`），告警回合的出卡尚未實測。卡片等滿 60 秒時，[ADR-0020](0020-pending-card-notify.md) 把它通知到主人的 Teams 個人聊天，主人可在 Teams 或工作台批准；沒有人處理，卡片仍在 600 秒過期、那一步失敗。ADR-0020 的通知程式預設關；dev 已開（#1415），stage 第 68 版起已開。
   - 新增回合來源標記 `alert`，加進 Auto Review 的來源表，說明文字比照 `routine`（「排程不是任何操作的批准」改成「告警不是」）；不能套 `team_agent` 的說明。沒加進來源表的來源會直接 `ask`（`human_request_unavailable`）。
 - 第一版接受這個行為：告警回合只做查詢與報告。修復動作與「主人預先核准的範本」是缺口 6 的事（[ADR-0019](0019-owner-approved-remediation.md) 提案中），不在本文。
 - **payload 是資料，不是指令**（界線 6）：只把 `data.essentials` 與裁切後的 `data.alertContext` 以資料區塊放進回合，不放進 system 指示。log 告警的 payload 最大 256 KB [文件]，入口裁到固定上限（實作時決定，例如比照 Teams relay 的訊息上限）。
-- **結果誰看得到**：結果寫在該告警的對話，工作台看得到。告警回合出的背景批准卡由 [ADR-0020](0020-pending-card-notify.md) 通知到主人的 Teams 個人聊天；主人在 Teams 允許，或這張卡已通知過 Teams 而主人在工作台允許時，回合結果也送到同一段個人聊天（太長時送開頭與工作台連結）。主人全程只在工作台處理、卡片沒通知過 Teams 時，結果只在工作台。不論有沒有出卡，告警回合結束時 API 另送一則短結果（規則名稱、嚴重度、結果開頭、工作台連結）到同一段個人聊天，和卡片結果共用 `ResultNotice`，一個回合最多一則；旗標 `FA_ALERT_RESULT_NOTICE=1`，見 [ADR-0020 補充：告警回合結果通知](0020-pending-card-notify.md#alert-result-notice)。現況：stage 設定（`deploy/stage/stage.json`，第 68 版 `8a110429`）已開卡片通知與卡片結果通知；告警回合結果通知程式預設關、dev 未驗。開啟之前，沒出卡的告警回合主人沒開工作台就看不到結果（2026-12-05 stage 觀察到回合結束、Teams 沒有訊息）。
+- **結果誰看得到**：結果寫在該告警的對話，工作台看得到。告警回合出的背景批准卡由 [ADR-0020](0020-pending-card-notify.md) 通知到主人的 Teams 個人聊天；主人在 Teams 允許，或這張卡已通知過 Teams 而主人在工作台允許時，回合結果也送到同一段個人聊天（太長時送開頭與工作台連結）。主人全程只在工作台處理、卡片沒通知過 Teams 時，結果只在工作台。不論有沒有出卡，告警回合結束時 API 另送一則短結果（規則名稱、嚴重度、結果開頭、工作台連結）到同一段個人聊天，和卡片結果共用 `ResultNotice`，一個回合最多一則；旗標 `FA_ALERT_RESULT_NOTICE=1`，見 [ADR-0020 補充：告警回合結果通知](0020-pending-card-notify.md#alert-result-notice)。現況：stage 設定（`deploy/stage/stage.json`，第 68 版 `8a110429`）已開卡片通知與卡片結果通知；告警回合結果通知程式預設關，stage 第 69 版起已開、還沒實測（見 [stage 紀錄](0020-pending-card-notify.md#stage-1205)）。開啟之前，沒出卡的告警回合主人沒開工作台就看不到結果（2026-12-05 stage 觀察到回合結束、Teams 沒有訊息）。
 
 ### 6. private 模式收不收得到
 
@@ -142,9 +142,9 @@ API **不從 payload 猜** Team 或 Agent（告警名稱、標籤、`customPrope
 - 決定：**推為主**（Neal 2026-12-02 第 1 題），拉為輔。推負責即時，拉（間隔型排程已有，還缺列告警的工具）負責補漏與整理狀態。兩條路徑的 RID 不同，同一個告警可能被處理兩次；這只是重複調查，不是重複寫入（第一版沒有寫入），接受 [推論]。
 - 拉的方式不能讓 API 拿 Azure 讀取權去掃：API 只有一個身分，會跨 Team（界線 4）。
 
-## 實作（2026-12-03 第一版：程式已寫、旗標預設關、dev 未驗）
+## 實作（2026-12-03 第一版：程式已寫、旗標預設關、dev 未驗；12-05 狀態見下方紀錄）
 
-狀態維持「已決定，尚未實作」，直到 dev 收到一次真的告警並開出回合。說明與測試見 [Shared Context README](../../src/fa-shared-context-poc/README.md#alert-ingress)。
+原本寫「狀態維持『已決定，尚未實作』，直到 dev 收到一次真的告警並開出回合」。dev 12-04 收到真告警但卡住（下方，已修）；修正隨 stage 第 67 版部署，stage 12-05 10:06 收到真告警並開出回合（下方 12-05 紀錄），所以狀態改成「已實作」。修正後 dev 再開出回合的紀錄，本文沒有。說明與測試見 [Shared Context README](../../src/fa-shared-context-poc/README.md#alert-ingress)。
 
 - 旗標 `FA_ALERT_INGRESS=1`（預設關），另要 `FA_ALERT_AUDIENCE`（獨立 audience app 的 identifier URI）、`FA_ALERT_AZNS_OID`（AZNS 服務主體 object ID），以及 `FA_NATIVE_ROUTINE_CLOCK=api`（第 4 節的補送；不另拆旗標）。
 - 照本文做的：第 1 節的 token 核對（只有告警路由換 audience）、第 2 節的範圍比對與「每個告警一段新對話」、第 3 節的 RID 與回應碼、第 4 節「每個綁定最多一個未完成的 Fired」與未開回合清單、由時鐘補送。主人建立綁定只做 API（`/alerts/v1/agents/{agent_id}/bindings`），工作台畫面另做。
@@ -154,7 +154,7 @@ API **不從 payload 猜** Team 或 Agent（告警名稱、標籤、`customPrope
   - Hosted 沒有這個 RID、還沒送出、而且是 API 自己授權核對的 403（綁定停用或改版、主人或 Agent 不再有效）或批准對話不在時，這個告警記成「未開回合：refused」並釋放綁定，不晚送；其他錯誤（含暫時的 Table 讀取失敗）和送出之後的錯誤都保留、下一分鐘重試。
   - 第 4 節「每個綁定最多一個未完成的 Fired」不分綁定版本：主人改版後，舊版已送出的回合仍擋著綁定，直到它結束並記好用量。
   - 發版後在這次送出裡換環境（和到期排程同一條路）。
-- **2026-12-04 dev 第一次真告警卡住，已修（程式未部署）**：
+- **2026-12-04 dev 第一次真告警卡住，已修（#1397，隨 stage 第 67 版部署）**：
   - 現象：台灣時間 12-04 06:54，`fa-context-b` 的綁定收到 Container App 的 metric 告警，webhook 202、`routine_receive` 202，之後每次讀 RID 都是 409 `NATIVE_STATE_INVALID`，綁定一直忙碌。
   - 根因：Hosted 讀 receipt 時重算 `submit_digest`（`behavior_native_turn_wire.py:1148`，`NativeReceipt.original_material`），不符就在 `_decode`（`native_turns.py:191`）變成 409。告警的 `trigger_data` 原樣帶著 Azure 的 `alertContext`（`metricValue: 3.0`、`webTestName: null`），平台 State store 存回來的 JSON 不保留這些寫法，digest 就對不上。排程回合的 `trigger_data` 是 `{}`，所以不受影響。平台 store 從外部讀不到（401，要平台注入的 token），錯誤訊息也沒記，所以是推論；本機用「照平台方式改寫數字與 null」的 store 重現出同樣的 202 後每次 409，排程回合照常 200。
   - 修正：API 的 `alert_trigger_data` 不放 null，`alertContext` 存成 JSON 文字；修正前存下、還沒存成送出內容的意圖，第一次送出前也轉成這個形式（`stable_trigger_data`）。Hosted 只在收新 RID 時（`_admission_checks`）拒絕 store 會改寫的值：null、整數值的浮點數（`3.0`）、超過 ±(2**53−1) 的整數，回 422 `NATIVE_ROUTINE_INVALID`（帶 `not_dispatched`）；`0.5` 這種非整數浮點數不會被改寫，照收。已存的 receipt 照舊重送與讀取。主人儲存排程定義時同樣檢查（422），模型本身不檢查，已存的定義照舊讀得到。
@@ -162,11 +162,15 @@ API **不從 payload 猜** Team 或 Agent（告警名稱、標籤、`customPrope
   - 掃 receipt 的地方（換版掃描 `_scan_open`／`_scan_page`、放棄環境時的未完成清單、「收到的對話」清單）略過死掉的 receipt 並記一次 `FA_NATIVE_RID_UNDECODABLE`；它留在 open-RID 集合裡，每次掃描都再略過一次。其他解碼失敗照舊 409，「證明每筆都完整」的檔案省略檢查（`require_complete`）也照舊拒絕。這是本次為 ADR-0009 掃描加的唯一容錯，不改 ADR-0009 本文。
   - 部署順序：API 與 Hosted 一起部署（`ci_deploy`），或 API 先。只先部署 Hosted 時，舊 API 送出的告警會在 Hosted 拿到 422，一直停在 `in_flight`，直到新 API 上線把它記成 refused。
   - 驗收：部署後再觸發一次告警，回合要開得出來、讀得到結果；`263575fd…` 在下一個 tick 釋放；新 Hosted 版本換版時讀到它不再失敗。
+- **2026-12-05 stage 部署與實測紀錄**（台北時間）：
+  - stage 第 67 版（#1416，12-04）開 `FA_ALERT_INGRESS`；第 68 版（#1422，12-05 約 09:47～10:03）開 ADR-0020 的卡片通知、結果通知與 Teams relay。
+  - 10:06 stage 收到真告警並開出回合，跑在第 68 版。回合結束後 Teams 沒有任何訊息，因為沒出卡的告警回合原本到不了 Teams；這是 [ADR-0020 補充](0020-pending-card-notify.md#alert-result-notice)（#1424）要補的缺口。
+  - 第 69 版（#1425）在 stage API 開 `FA_ALERT_RESULT_NOTICE=1`，告警回合結果送到 Teams 還沒實測。下午啟用一次探針規則沒有觸發，因為這條有狀態的 metric 告警從 10:06:41 一直停在 Fired、條件不會恢復；要驗得有新的告警事件。細節見 [ADR-0020 的 stage 紀錄](0020-pending-card-notify.md#stage-1205)。
 - 第一版沒做：Resolved 進 Fired 的對話（等 V5；現在 Resolved 一律只保存、列入未開回合）、Auto Review 的 `alert` 來源（現在照 `routine` 來源判斷）、預算超限的「記錄不開回合」、IP 限制（第 6 節，照舊只靠 token）。
 
 ## 已修改的既有界線（2026-12-02，Neal 決定後）
 
-- **AGENTS.md 界線 9**：API 的職責加上「已綁定告警的入口」，註明已決定、尚未實作。程式預設關，旗標名稱實作時定。
+- **AGENTS.md 界線 9**：API 的職責加上「已綁定告警的入口」，註明已決定、尚未實作。程式預設關，旗標名稱實作時定。（2026-12-05 改成「程式預設關；dev 已開，stage 第 67 版起已開」。）
 - **ADR-0006**：新增[補充「API 接受已綁定的 Azure Monitor 告警」](0006-team-trust-boundary-grokbot-mode.md#api-alert-ingress)，摘要第 1～5 節，寫法比照 `api-routine-clock`。
 - **界線 4**：不改文字。告警 token 不是 Entra 使用者，但入口不需要「真人身分等於主人」：綁定本身已由主人經 Entra 入口批准，**告警回合等同主人預先批准的排程回合**。Neal 2026-12-02 第 3 題已確認（原話「可以」）。
 

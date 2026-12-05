@@ -6,6 +6,7 @@ from pathlib import Path
 from shared_context.behavior_capabilities import available_grants
 from shared_context.behavior_capability_prompt import session_needs
 from shared_context.behavior_capabilities import CapabilityCapture
+from shared_context.m2_copilot import show_on_desktop
 from shared_context.tool_catalog import StdioEntry, ToolboxEntry, load_catalog
 
 SOURCE = Path(__file__).resolve().parents[2] / "src" / "fa-shared-context-poc"
@@ -33,6 +34,17 @@ def test_committed_catalog_loads_with_the_approved_tools_only():
     needs = session_needs(CapabilityCapture(head_selection_id=None, grants=tuple(grants[name] for name in sorted(grants))))
     assert needs.mcp_tools == tuple("playwright-" + name for name in PLAYWRIGHT_TOOLS)
     assert needs.custom_tools == () and not needs.vision
+
+
+def test_playwright_waits_20_seconds_for_an_action_on_both_launch_paths():
+    """Stage 2026-12-05: 0.0.82's 5 s action default failed screenshots and clicks on heavy pages (Street View)."""
+    grants = available_grants(load_catalog(SOURCE / "tool_catalog"))
+    servers = session_needs(CapabilityCapture(head_selection_id=None, grants=(grants["playwright"],))).mcp_servers
+    on_desktop = {"playwright": {**servers["playwright"], "args": list(servers["playwright"]["args"])}}
+    show_on_desktop(on_desktop, {"DISPLAY": ":3", "CDP_ENDPOINT": "http://127.0.0.1:4000"})
+    for args in (servers["playwright"]["args"], on_desktop["playwright"]["args"]):
+        flag = args.index("--timeout-action")
+        assert args[flag + 1] == "20000"
 
 
 def test_image_pins_the_playwright_mcp_package_and_its_launcher_path():

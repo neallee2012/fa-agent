@@ -1,10 +1,10 @@
 # 背景回合的批准卡：主動通知主人，並可在 Teams 批准
 
-狀態：**已決定**。Neal 2026-12-03 20:19（台北時間）決定了觸發方式、管道、背景卡在 Teams 也能批准、期限維持 600 秒、stage 隨本功能開 Teams relay；21:00 決定了去重照預設、通知等 60 秒、背景卡在 Teams 批准後回合結果也回到 Teams（見「已決定」）。目前沒有待 Neal 決定的問題。｜提出日期：2026-12-03 +08｜本修訂：2026-12-03 21:00 +08｜對齊 SRE 對照缺口 7（主動通知）。部署、雲端寫入、Entra 或 IAM 寫入、Teams 租戶寫入與程式實作，本文都不授權；stage 部署每次仍要 Neal 核准；待驗清單裡的每一項也都要另外批准。
+狀態：**已決定**。Neal 2026-12-03 20:19（台北時間）決定了觸發方式、管道、背景卡在 Teams 也能批准、期限維持 600 秒、stage 隨本功能開 Teams relay；21:00 決定了去重照預設、通知等 60 秒、背景卡在 Teams 批准後回合結果也回到 Teams（見「已決定」）。目前沒有待 Neal 決定的問題。實作現況（2026-12-05）：程式預設關；dev 與 stage 已開卡片與結果通知，stage 第 69 版起另開告警回合結果通知，尚未實測（見 [stage 紀錄](#stage-1205)）。｜提出日期：2026-12-03 +08｜本修訂：2026-12-03 21:00 +08｜對齊 SRE 對照缺口 7（主動通知）。部署、雲端寫入、Entra 或 IAM 寫入、Teams 租戶寫入與程式實作，本文都不授權；stage 部署每次仍要 Neal 核准；待驗清單裡的每一項也都要另外批准。
 
 標示：[原始碼]＝讀了本 repo 的程式，基準見文末；[文件]＝Microsoft Learn，2026-12-03 初稿時讀取，本修訂沒有重讀，URL 在「參考」；[子任務轉述]＝子任務讀了官方頁並回報原文，本文作者沒有逐字重讀；[紀錄]＝repo 裡的 progress、ADR 或設計文件；[推論]＝沒有直接證據的判斷；[未實測]／[未讀]＝照字面。
 
-本文的「背景卡」指 `wait` 為 `background` 的**工具批准卡**：排程回合、告警回合（ADR-0018，尚未實作）與助理轉交回合出的卡。「互動卡」指真人自己的回合出的卡，`wait` 為 `interactive`。排程提案卡、提問卡、Connect 卡不在本文的決定範圍內（第 3 節最後一段）。
+本文的「背景卡」指 `wait` 為 `background` 的**工具批准卡**：排程回合、告警回合（ADR-0018）與助理轉交回合出的卡。「互動卡」指真人自己的回合出的卡，`wait` 為 `interactive`。排程提案卡、提問卡、Connect 卡不在本文的決定範圍內（第 3 節最後一段）。
 
 ## 背景
 
@@ -209,7 +209,7 @@ Neal 2026-12-03 決定這一版只用 Teams，不做 Email。做法：經既有�
 
 **stage：和這個功能一起開 Teams relay（已決定）**
 
-- 現況：stage 沒開 Teams relay，`fa-stage-a` 的 bot 已在 12-02 刪除，stage 加 Teams 與 relay 原本在待 Neal [紀錄，`src/fa-teams-relay/README.md:3-4`；`docs/teams-activity-relay-plan.md:31`；`docs/status/CURRENT-STATE.md:41`]。stage 的 `stage.json` 沒有 `FA_TEAMS_RELAY_ENABLED` [紀錄，`docs/progress.md:1292`]。
+- 現況（12-03；stage 已在 2026-12-05 第 68 版開 Teams relay，見 [stage 紀錄](#stage-1205)）：stage 沒開 Teams relay，`fa-stage-a` 的 bot 已在 12-02 刪除，stage 加 Teams 與 relay 原本在待 Neal [紀錄，`src/fa-teams-relay/README.md:3-4`；`docs/teams-activity-relay-plan.md:31`；`docs/status/CURRENT-STATE.md:41`]。stage 的 `stage.json` 沒有 `FA_TEAMS_RELAY_ENABLED` [紀錄，`docs/progress.md:1292`]。
 - Neal 2026-12-03 決定：stage 開 Teams relay 和本功能一起做，12-03 stage B 那種情況才收得到通知。
 - 要做的事（每一項實作時另批）：替 stage 的 Agent 發布 Activity 版 relay（租戶寫入）；stage 的 API 開 relay 旗標並登錄白名單與第 1 節的主動通知對照；relay 的 API 呼叫權限（N1，若需角色指派是 IAM 寫入）。
 - 部署：走 release PR 改 `deploy/stage/release.json`，附 dev 測試報告，由 Neal 決定是否合併；stage 部署每次都要 Neal 核准 [紀錄，`AGENTS.md:53`；[ADR-0008](0008-environment-tiers-staging-cicd.md#2-部署規則)]。本文的「已決定」是排程上的決定，不是 stage 部署的批准。
@@ -455,13 +455,13 @@ ResultNotice                      # API Table，Team partition，一個背景回
 - **界線 5、7 也套在 `ResultNotice` 上**：它是新的一列，不改回條、卡片或批准；`sent` 只證明 relay 把訊息交給了 Teams（`via = reply` 時是 relay 在 `send_activity` 成功後 ack），不證明主人看到。
 
 <a id="alert-result-notice"></a>
-## 補充：告警回合結果通知（Neal 2026-12-05 決定；程式預設關、dev 未驗）
+## 補充：告警回合結果通知（Neal 2026-12-05 決定；程式預設關，stage 第 69 版起已開，還沒實測）
 
 **背景**：2026-12-05 在 stage 觀察到一個告警回合結束，回條 `delivered=false`，Teams 沒有任何訊息。第 3 節的結果只在「有一張背景卡在 Teams 看過、而且被允許」時送；沒出卡的告警回合（大多數告警回合都是唯讀查詢）永遠到不了 Teams，主人沒開工作台就看不到 [ADR-0018 第 5 節](0018-alert-ingress-push.md)。
 
 **決定**：每個告警回合（[ADR-0018](0018-alert-ingress-push.md)，回合來源是排程、`routine.alert` 有值）結束時，API 經這個 Agent 登錄的主動通知 relay，在主人的 Teams 個人聊天送**一則**短結果，不論回合有沒有出卡。這是第 3 節表格「主人全程在工作台批准，這張卡從沒對 Teams 送過通知 → 不送」的例外，只適用告警回合：告警本身就是要主人知道的事。
 
-- **旗標**：`FA_ALERT_RESULT_NOTICE=1`，只有 API 讀，預設關；只收空值、`0`、`1`，其他值 API 起不來。另要 `FA_ALERT_INGRESS=1`、Team data Table，以及這個 Agent 在 `FA_TEAMS_NOTIFY_RELAYS` 有登錄；沒登錄的 Agent 不建列、不送。不需要 `FA_NATIVE_HITL_*`；但 `FA_NATIVE_HITL_CARD_NOTICE=1` 時必須同時 `FA_NATIVE_HITL_RESULT_NOTICE=1`，否則 API 起不來：結果通知關著時，Teams 允許卡片會把結果直接當那則回覆送出、不建列，告警這一側讀不到列就會再送一次。關的時候行為和沒有這段補充時完全相同。這個 PR 不改 `deploy/*`，任何環境都還沒開。
+- **旗標**：`FA_ALERT_RESULT_NOTICE=1`，只有 API 讀，預設關；只收空值、`0`、`1`，其他值 API 起不來。另要 `FA_ALERT_INGRESS=1`、Team data Table，以及這個 Agent 在 `FA_TEAMS_NOTIFY_RELAYS` 有登錄；沒登錄的 Agent 不建列、不送。不需要 `FA_NATIVE_HITL_*`；但 `FA_NATIVE_HITL_CARD_NOTICE=1` 時必須同時 `FA_NATIVE_HITL_RESULT_NOTICE=1`，否則 API 起不來：結果通知關著時，Teams 允許卡片會把結果直接當那則回覆送出、不建列，告警這一側讀不到列就會再送一次。關的時候行為和沒有這段補充時完全相同。實作的 PR（#1424）不改 `deploy/*`；stage 由第 69 版開，見 [stage 紀錄](#stage-1205)。
 - **誰觸發：ADR-0018 的告警時鐘，不是 Hosted**。Hosted 的「結果可送」事件只在回合出過批准卡時才送（`native_hitl_runtime.py` 的 `NativeResultReport._raised_card`），沒出卡的告警回合沒有事件可接；要接就得改 Hosted image。API 本來就會看到告警回合結束：綁定的 `in_flight` 有值時，排程時鐘每個 tick 呼叫 `NativeAlertService.dispatch` 讀這個 RID 的回條，到 `completed`、`unknown`、`busy_refused` 才釋放綁定。結果通知就接在這裡：釋放綁定前先處理結果通知，還欠一次送出時不釋放，下一個 tick 再處理。所以 Hosted image 與 relay image 都不用改。這不是第 1 節否決的「用時鐘掃描開著的卡」：時鐘本來就在追這個告警回合，這裡沒有新的掃描。
 - **不重複：沿用第 5 節的 `ResultNotice` 列**，key 是告警回合的 RID（告警 RID 本身就是根回合，`hr-`＋sha256(RID) 前 40 碼），Team data Table 的同一個 partition。列的形狀不變，沒有新表。告警這一側以 `(agent_id, 登錄的 relay_oid)` create-only 建 `sending`，之後照第 3 節的 `claim`：`sending` 租約 120 秒、最多 3 次後 `gave_up`（`failed`）；`inline`（Teams 允許卡片、結果要當那則的最終回覆）在 `until`＋30 秒內不動；`sent`、`gave_up` 原樣。卡片結果與告警結果因此共用一列，**一個回合最多送成功一則**：哪一側先建成或 CAS 成功，就由哪一側送，另一側讀到已有的列就不送。兩個 API 副本、API 重啟、Hosted 重送事件、ADR-0009 換版切點後的重讀、同一告警 webhook 重送，都落在同一列。
 - **續跑的回合**：Hosted 恢復執行中的回合時，根回合標 `unknown`，結果改由續跑（`continuation_request_id`）負責。這時根回合的 `unknown` 還不算結束：續跑意圖 `owns_outcome` 時不建列、綁定保留，每個 tick 沿續跑鏈（最多 `MAX_AUTOMATIC_CONTINUATIONS`，2 層）讀到最後一個續跑結束，才用它的結果在根回合那一列送（`result_root`）。續跑還在準備或執行時，綁定和回合執行中一樣保持忙碌；續跑意圖被擋（`blocked`）或不存在，就照 `unknown` 送「沒有完成」。
@@ -541,6 +541,14 @@ ResultNotice                      # API Table，Team partition，一個背景回
 - N8 通過：relay 設了 `FA_TEAMS_RELAY_NOTIFY_CALLER`（API 身分）時，API 的呼叫被收下；用另一個身分（owner 帳號）呼叫回 403 `caller`，沒有送出。
 - 背景卡通知實跑一次（`fa-context-a` 的排程回合，需批准的工具）：API 記 `FA_CARD_NOTICE_RELAY status=200 state=sent`、`FA_CARD_NOTICE_WOKE cards=1 shown=1`，relay 記 `FA_RELAY_NOTIFY kind=card_notice state=sent attempts=1`，訊息送進主人的個人聊天。這張卡刻意不批准，讓它到期。
 - 還沒驗：N2（閒置 6 分鐘後喚醒）、N3 的 Teams／工作台批准、N13～N15 的結果通知；其餘 dev 項目（N4～N7、N9～N12、N18 等）也都還沒驗。
+
+<a id="stage-1205"></a>
+**stage 部署與實測紀錄（2026-12-05，台北時間）**
+
+- 第 68 版（#1422，約 09:47～10:03）在 stage 開卡片通知、結果通知與 Teams relay。
+- 第 69 版（#1425，13:14:47 合併，`53b24a0f`）：deploy-staging run 47482826070 在 13:14:50～13:28:51 成功（14 分 01 秒）；stage API revision 以 `53b24a0` 命名（r156），Healthy 100%；Hosted 是 `fa-stage-a` v119；public-sync run 47484036071 成功（第二道閘門通過），公開 tag `v2026.12.05-69`。這一版的設定只動 stage API：開 `FA_ALERT_RESULT_NOTICE=1`、`FA_TEAMS_RELAY_IMAGES=1`，`FA_WORKBENCH_URL` 指向 stage 工作台；Hosted 與工作台的設定沒變。Teams relay 換成帶圖片的 v2，見 [ADR-0021 的紀錄](0021-teams-reply-images.md#deploy-1205)。
+- **告警回合結果通知還沒實測。** stage 旗標已開，但還沒看到一次真的告警回合結果送到 Teams。10:06 那個告警回合跑在第 68 版（旗標還沒開），Teams 沒有訊息，這正是[補充](#alert-result-notice)要補的缺口。14:38:44～14:45:56 把 stage 探針規則啟用一次再停用，沒有觸發：這條 metric 告警從 10:06:41 一直停在 Fired，有狀態的告警要先恢復才會再通知，而它的條件（Replicas>0）不會恢復。要驗得有新的告警事件（新規則，或會恢復的條件）。
+- **Teams 1:1 裡，真人自己回合的批准是打字，不是按鈕。這是設計，不是退步，不要當 bug 回報。** 互動卡在 Teams 回覆裡帶「允許 <6 位代碼>」「拒絕 <6 位代碼>」，主人打字回覆；按鈕只出現在經本文通知路徑送出的背景卡（`native_teams_relay.py` 的 `_approval_text`：互動卡給代碼句，背景卡只回 `approval_again` 那句，代碼與按鈕在通知裡；見「不做」裡按鈕那一條）。14:39～14:40 Neal 在 stage 的 Teams 回「允許 453122」，決定被收下（relay `POST /decisions` 200），回合繼續並在 14:40:48 結束。
 
 stage 的對應驗證走 release PR 的 dev 測試報告，stage 部署本身每次由 Neal 核准（第 2 節）。費用：都在 dev，模型費只有 N3、N9、N10、N13～N15 的幾個回合，relay 每次送訊開一個小 session [推論，`docs/teams-chat-design.md:206`]。
 

@@ -11425,11 +11425,21 @@ catalog 不區分唯讀或寫入工具；可用哪些工具，由 catalog 的 `t
 ### CAP-03／04 部署內容：組織 catalog 與預裝 Playwright MCP（LOCAL，未部署）
 
 - **組織 catalog**：`tool_catalog/` 每個檔案放一個 server，格式見上方 catalog 一節。API image 會把這個目錄複製到 `/opt/fa-catalog`，build 時以 `load_catalog` 驗證；部署時設定 `FA_TOOL_CATALOG_DIR` 才會生效。
-  - `playwright.json`：stdio entry，`/opt/fa-tools/bin/playwright-mcp --headless --isolated --browser chromium`。
+  - `playwright.json`：stdio entry，`/opt/fa-tools/bin/playwright-mcp --headless --isolated --browser chromium --timeout-action 20000`。
     有 `fa-desktop-v1` 的回合由 VM 端去掉 `--headless`／`--isolated` 並帶 DISPLAY，以 `--cdp-endpoint` 接到桌面常駐的瀏覽器；
-    entry 本身不變。
-    - 工具只開放 `browser_navigate`、`browser_snapshot`、`browser_click`、`browser_type`、`browser_fill_form`、`browser_select_option`、`browser_wait_for`、`browser_navigate_back`。
-    - **不含** `browser_file_upload`；也不列入執行任意程式碼、安裝、PDF 與截圖的工具。
+    entry 本身不變，`--timeout-action` 兩種跑法都保留。
+    - `--timeout-action 20000`（2026-12-05，LOCAL，未部署）：@playwright/mcp 0.0.82 的點擊、截圖等動作預設只等 5 秒。
+      stage 2026-12-05 在 Google Maps 街景這類很重的 WebGL 頁面，截圖和點擊都在約 5 秒時失敗，所以改成等 20 秒。
+      導覽逾時另有設定（預設 60 秒），這次不改。
+      本機用 0.0.82 與 headless Chromium 重現：按鈕 9 秒後才能按，原參數 5.0 秒回 `Timeout 5000ms exceeded`，新參數 9.6 秒按成功。
+      這是本機證據，不是 Hosted 證據。
+    - 參數改了，playwright 的 entry digest 也跟著改（`fe8f5d48…` 改成 `891f82b0…`）。新 API 上線後：
+      - 已選 playwright 的助理，要由主人在設定頁儲存一次，新對話才會有瀏覽器工具。設定頁會自動帶入新 digest，不必先關再開。
+        還沒儲存前，新對話照常跑，只是沒有 playwright 工具。
+      - 已經開始的對話保留開始時的設定，下一回合起不帶 playwright 工具；主人重新儲存後也不會回來，要用瀏覽器就開新對話。綁在原對話的排程與告警同理：重存後也不會恢復 playwright 工具，需要時重建；跨 API 換版期間中斷的續跑會以 403 `NATIVE_CONTINUATION_CAPTURE_REVOKED` 拒絕（不會缺工具硬跑）。
+      - 只需要更新 API image。參數隨 grant 的 `launch` 送到 VM，VM 上的 wrapper 原樣轉給 `cli.js`，所以 Hosted image 不用重建。
+    - 工具只開放 `browser_navigate`、`browser_snapshot`、`browser_click`、`browser_type`、`browser_fill_form`、`browser_select_option`、`browser_wait_for`、`browser_navigate_back`、`browser_take_screenshot`。
+    - **不含** `browser_file_upload`；也不列入執行任意程式碼、安裝與 PDF 的工具。
     - 不開 `--allow-unrestricted-file-access`，所以 Playwright MCP 預設阻擋 `file://`，並把檔案存取限制在 workspace root。
   - `webiq.json`（**2026-10-22 已移除，不再隨 image 出貨**）：當時是 http entry，`https://api.microsoft.ai/v3/mcp`，
     header `x-apikey: ${secret:webiq-api-key}`，工具為 `web`、`browse`。現在 WebIQ 只走 toolbox（`webiq-toolbox.json`），見 [WebIQ 只剩 toolbox](#webiq-toolbox-only)。

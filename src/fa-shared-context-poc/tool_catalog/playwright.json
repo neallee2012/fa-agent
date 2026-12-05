@@ -3,7 +3,7 @@
     "playwright": {
       "type": "stdio",
       "command": "/opt/fa-tools/bin/playwright-mcp",
-      "args": ["--headless", "--isolated", "--browser", "chromium"],
+      "args": ["--headless", "--isolated", "--browser", "chromium", "--timeout-action", "20000"],
       "env": {"PLAYWRIGHT_BROWSERS_PATH": "/opt/fa-tools/ms-playwright"},
       "tools": [
         "browser_navigate",

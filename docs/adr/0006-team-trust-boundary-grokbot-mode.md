@@ -332,9 +332,9 @@ CAP-06 PR1～PR5 仍由 1b60 負責，依本 ADR 調整（「團隊管理員」�
 - **必須常駐**：時鐘需要 API `minReplicas=1`。`behavior-api.bicep` 預設是 0，只有 stage 參數檔設 1；dev 目前是 1。若 API 縮到 0 或改成多副本，要重新評估本節。縮到 0 時排程會延後、不會重送；多副本時去重仍成立，只是每個副本各讀一次。
 
 <a id="api-alert-ingress"></a>
-## 補充：API 接受已綁定的 Azure Monitor 告警（2026-12-02，Neal 決定；尚未實作）
+## 補充：API 接受已綁定的 Azure Monitor 告警（2026-12-02，Neal 決定；程式預設關，dev 已開，stage 第 67 版起已開）
 
-- **新增職責**：第 9 條的 API 分工，加上「主人已綁定的 Azure Monitor 告警入口」。這是 FA 第一個由「不是真人、也不是 FA 自己的程式」呼叫的回合入口；回合仍在 Hosted 執行，API 不跑模型。程式預設關，旗標 `FA_ALERT_INGRESS`（2026-12-03 第一版程式，dev 未驗）。設計、證據與 dev 探針結果只寫在 [ADR-0018](0018-alert-ingress-push.md)，本節只記和本 ADR 界線有關的三點。
+- **新增職責**：第 9 條的 API 分工，加上「主人已綁定的 Azure Monitor 告警入口」。這是 FA 第一個由「不是真人、也不是 FA 自己的程式」呼叫的回合入口；回合仍在 Hosted 執行，API 不跑模型。程式預設關，旗標 `FA_ALERT_INGRESS`（2026-12-03 第一版程式；狀態見 ADR-0018）。設計、證據與 dev 探針結果只寫在 [ADR-0018](0018-alert-ingress-push.md)，本節只記和本 ADR 界線有關的三點。
 - **Team 不由 token 決定**：secure webhook 的 token 只證明是本租用戶的 Azure Monitor 送來的；Team 與 Agent 只由主人在工作台建立、按卡批准的告警綁定決定。
 - **信任邊界（第 4 條）不改文字**：告警回合等同主人預先批准的排程回合，入口不需要「真人身分等於主人」（Neal 2026-12-02 確認）。批准照排程回合的做法，payload 是資料，不是指令。
 - **沿用排程時鐘**：已保存、還沒送出的告警意圖由[排程時鐘](#api-routine-clock)補送，所以要求 `FA_NATIVE_ROUTINE_CLOCK=api`。

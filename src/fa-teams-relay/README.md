@@ -1,7 +1,7 @@
 # Teams relay（N2，2026-10-10；2026-12-02 TA1 改成原生 Activity）
 
 **狀態：** dev 上有兩個 relay。`fa-teams-relay-a` 是舊的 Responses 版（2026-10-10 起）；`fa-teams-relay-a-activity` 是這個版本（TA1，
-接同一個 FA Agent）。預備環境（stage）沒開。實測紀錄見 [progress](../../docs/progress.md#teams-relay-observed-1011) 與
+接同一個 FA Agent）。預備環境（stage）2026-12-05 第 68 版起有 `fa-teams-relay-stage-a`，同日換成帶圖片的 v2（[ADR-0021 紀錄](../../docs/adr/0021-teams-reply-images.md#deploy-1205)）。實測紀錄見 [progress](../../docs/progress.md#teams-relay-observed-1011) 與
 [TA1 計畫](../../docs/teams-activity-relay-plan.md#把-relay-改成原生-activity-協定-ta1)。
 
 在 Teams 裡和 FA Agent 對話的轉送 agent。設計見 [teams-chat-design.md](../../docs/teams-chat-design.md#n2-設計)。
@@ -103,7 +103,7 @@
 單則 activity 的大小上限沒驗過。有任何一張沒送到（超過 4 張、抓不到、縮不下、Teams 拒收、逾時），或在群組、頻道（不抓圖），
 最後補一行「這則回覆有 N 張圖片，請到工作台查看。」（N 是回覆裡的全部張數；有 `workbench_url` 時是「…請到工作台查看：<網址>」）。
 每則記一行 `FA_RELAY_IMAGES count=… sent=… resized=… failed=…`（不含 ID 或內容）。需要 Pillow（`requirements.txt`，沒有相依套件）。
-Teams 怎麼顯示 data URI 的圖片、單則多大會被拒，dev 還沒看過；只有離線測試（`tests/fa_teams_relay/test_teams_relay_images.py`）。
+stage 2026-12-05 在個人聊天送出一張縮過的圖，主人看得到（[ADR-0021 紀錄](../../docs/adr/0021-teams-reply-images.md#deploy-1205)）；單則多大會被拒、多張、桌面版與手機版的顯示都還沒看過。離線測試在 `tests/fa_teams_relay/test_teams_relay_images.py`。
 
 **主動送訊（ADR-0020 第三片，`/invocations`）。** 沒設 `FA_TEAMS_RELAY_NOTIFY_CALLER` 時不掛 handler，`/invocations` 照舊回 501。
 設了以後：
