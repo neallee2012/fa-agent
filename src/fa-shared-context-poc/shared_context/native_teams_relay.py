@@ -223,6 +223,15 @@ class RelayReply(WireModel):
     # This poll took nothing (a ``_BeforeAdmission``), so the relay never counts it as running: no poll's answer proves
     # an earlier poll's send was not taken, so a message no poll confirmed ends unconfirmed. An older relay ignores it.
     not_dispatched: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
+    # A decision only: what the matched card now is, so the relay can mark a pressed button card (ADR-0020 §3). None
+    # means nothing was decided on a card (no card, retry, refused, ...) and the buttons stay usable. An older relay
+    # ignores it.
+    card: Literal["allowed", "denied", "handled", "expired"] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+
+
+HANDLED = RelayReply(state="failed", text=TEXT["handled"], card="handled")
+EXPIRED = RelayReply(state="failed", text=TEXT["expired"], card="expired")
 
 
 def teams_relay_agents(environ) -> dict[str, str] | None:
@@ -543,6 +552,14 @@ class TeamsRelay:
         if isinstance(result, RelayReply):
             # A fixed answer about the code (no card, duplicate, handled, expired) stays exactly that.
             return result
+        reply = self._decided(gateway, owner, pending, scope, relay_oid, key, result, background, reached, command,
+                              catch_up=catch_up)
+        # This choice is saved on the card, whatever its turn does next.
+        return reply.model_copy(update={"card": "allowed" if command.choice == "allow_once" else "denied"})
+
+    def _decided(self, gateway, owner, pending, scope, relay_oid, key, result, background, reached, command, *,
+                 catch_up):
+        """The reply once ``command``'s choice is saved on the card of ``result``'s turn."""
         if background and command.choice == "deny":
             # ADR-0020 §3: a background deny never carries the turn's result, even one that already ended.
             return RelayReply(state="done", text=TEXT["denied"])
@@ -792,7 +809,7 @@ class TeamsRelay:
             if lost and self._settled(readback, command.choice) is None:
                 # Another write won the same commit and nothing was saved; this message's ID stays read-only.
                 return RelayReply(state="failed", text=TEXT["retry"])
-        return self._settled(readback, command.choice) or RelayReply(state="failed", text=TEXT["handled"])
+        return self._settled(readback, command.choice) or HANDLED
 
     @staticmethod
     def _settled(readback, choice):
@@ -803,16 +820,18 @@ class TeamsRelay:
         if saved is not None:
             # A workbench "allow by rule" answers a Teams 「允許」 like an allow once.
             if {"allow_rule": "allow_once"}.get(saved, saved) != choice:
-                return RelayReply(state="failed", text=TEXT["handled"])
+                # The card shows the choice the store holds, never one taken from the request.
+                card = {"deny": "denied", "allow_once": "allowed", "allow_rule": "allowed"}.get(saved, "handled")
+                return HANDLED.model_copy(update={"card": card})
             call = readback.approval.call
             return NativeHitlTurn(agent_id=call.agent_id, conversation_id=call.conversation_id,
                                   request_id=call.request_id)
         if readback.status == "pending":
-            return RelayReply(state="failed", text=TEXT["expired"]) if readback.expired or readback.turn_closed else None
+            return EXPIRED if readback.expired or readback.turn_closed else None
         if readback.status in ("expired", "interrupted"):
-            return RelayReply(state="failed", text=TEXT["expired"])
+            return EXPIRED
         # effect_unknown or allow without a decision: a rule already let the call run.
-        return RelayReply(state="failed", text=TEXT["handled"])
+        return HANDLED
 
     def _reply(self, gateway, owner, original):
         if original.status in TERMINAL:

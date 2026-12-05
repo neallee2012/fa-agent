@@ -26,6 +26,52 @@
      relay 就回「暫時無法確認…」。
    - 去頭尾空白後全文符合 `(允許|拒絕)\s+([0-9]{6})`：改組 `RelayDecision`（`choice`＝`allow_once`／`deny`、`code`）打
      `POST {BEHAVIOR_API_URL}/teams-relay/v1/decisions`，不進模型；其他（含「允許他吧」）照常當一般訊息。
+   - 通知卡片的按鈕（ADR-0020 第 3 節）：按下是一般 message activity，沒有文字、`value` 是按鈕的資料。`value` 是 dict、
+     `fa_choice` 是字串 `allow_once`／`deny`、`code` 是剛好 6 位 ASCII 數字的字串時，組出和打字「允許／拒絕 代碼」**完全相同**的
+     `RelayDecision` body；`value` 裡的其他欄位（Teams 可能加的、或冒充的 `user_oid`、工具名、pending id）一律不讀。`user_oid`
+     仍只取平台的 `x-agent-user-id`。不符合的 `value` 當作沒有：沒有文字就回「v1 只收文字。」，不呼叫 API。文字和按鈕資料同時有時，
+     文字完全符合上面的指令就照文字，否則用按鈕資料。
+   - 按鈕按下後（個人聊天、有 `replyToId` 才做）：先把被按的那則卡片訊息改成「處理中…（代碼 …）」加打字的那一行、拿掉按鈕
+     （一次、最多 5 秒，之後才呼叫 API）；任何一次輪詢回覆帶 `card` 就立刻改成「✅ 已允許」「⛔ 已拒絕」「已處理過」「已過期」
+     （沒有按鈕），不等 280 秒；最終回覆時卡片已是那個狀態就不再改。輪詢確認過的 `card` 不會被之後沒有 `card` 的回覆（舊 API
+     replica）或 4xx 收回。沒有 `card`（重送、錯誤、無法確認、舊 API）就把按鈕還回去；API 回 `refused`（非主人、已退休）時卡片
+     維持「處理中」與打字那一行，不還按鈕，記 `FA_RELAY_CARD_REFUSED`。每次更新最多 8 秒、失敗再試一次；失敗只記
+     `FA_RELAY_CARD_UPDATE_FAILED error=<類別>`，回覆與 ack 照舊。一般回覆照打字的流程送；打字不更新卡片。打字指令附檔案（非
+     `text/html`）照舊回「v1 只收文字。」。
+   - `Action.Execute` 的按下是 `adaptiveCard/action` invoke（`value.action.verb` 必須是 `fa_decide`，資料在 `value.action.data`，
+     驗證和上面一樣）。它走同一個 `answer()`，送出和打字完全相同的 `/decisions` body。invoke 不等 API：同一個人（平台
+     user oid）、同一個代碼在同一張卡片上已經有 API 給過的決定（已允許／已拒絕／已過期／已處理過）時，直接回那張決定後的卡片，
+     不再呼叫 API；其他情況都送 API，並立刻回「處理中」卡片（沒有按鈕、有打字那一行）。沒有 user oid、別人、別的代碼或別張卡片
+     的按下一律送 API。之後由每個第一次按下的一個追蹤中的 task（最多 300 秒，錯誤都在 task 裡記 `FA_RELAY_FOLLOW_UP_FAILED`）用 `continue_conversation` 送回覆、ack，
+     再把卡片改成決定後的樣子。handler 回傳不代表 Teams 已收到 invoke 的回應：Teams 在回應到達用戶端時才套上那張「處理中」，
+     比它早送的卡片更新會被蓋掉（dev 2026-12-04 16:25Z，卡片停在「處理中」）。所以 handler 結束後（含例外或被取消）再等
+     2 秒（`INVOKE_SETTLE_SECONDS`，也是追蹤中的 task，不拖慢 invoke 的回應），task 才會改卡片；只有卡片寫入等這 2 秒，回覆文字
+     在 API 決定後就送。這之前 API 給的決定先記進 relay 記憶，等滿 2 秒時若那次 API 呼叫還沒結束就寫一次（`phase=early`），不必等到 follow-up 結束；
+     這段時間內的結果通知也不補寫這張卡片。決定一記進記憶，排隊中的「處理中」或按鈕寫入就不會再送出。
+     回覆送完、ack 完之後，task 不管卡片是不是已經寫過同一個決定，都再寫一次（確認寫入，同樣的卡片、同樣的重試與 `Retry-After` 規則），
+     成功就在記憶裡把那張卡片記成已確認。invoke 一律回 200 加卡片（群組聊天回一段文字、不改卡片）；handler 內任何例外都記
+     `FA_RELAY_INVOKE_FAILED`，回「暫時無法確認」加打字那一行。API `refused` 時卡片維持「處理中」與打字那一行、不還按鈕；
+     什麼都沒決定或決定失敗時，task 把按鈕寫回去。每次 invoke 記一行 `FA_RELAY_INVOKE_TIMING ms=<handler 毫秒>
+     outcome=<cached|decided|working|failed|refused|text> first=<True|False>`（不含任何 ID）。task 的每次送出與卡片更新
+     都在 callback 裡接住錯誤、出了 `continue_conversation` 再丟出，所以 SDK 的 `on_turn_error` 不會把「Exception caught : …」（含網址）貼進聊天，
+     送失敗會記 `FA_RELAY_SEND_FAILED` 且不 ack，卡片更新照樣看得到 429／503 的 `Retry-After`。共用同一次決定的按下
+     不會因為第一次按下的 task 逾時取消而丟出 `CancelledError`：卡片停在「處理中」、不還按鈕，打字的按下回「暫時無法確認」。
+   - 每個 replica 在記憶體裡記每則被按卡片的狀態（以對話 ID 加訊息 ID 為鍵，最多 2048 則、6 小時，LRU，正在寫的不淘汰）。
+     已允許、已拒絕、已過期會黏住，但只對同一使用者、同一代碼的按下有效：之後的「已處理過」或任何按下都不會蓋掉，invoke
+     再按也回原本的決定；別的使用者或別的代碼只看到 API 給自己的結果。同一則卡片的更新一次一個，排隊中較新的取代較舊的；
+     決定後的卡片優先於「處理中」與還回按鈕，永遠不會被它們蓋掉。同一使用者、同一則卡片、同一代碼與選擇在處理中又按，
+     共用同一次 `/decisions`（不同使用者不共用，授權仍由 API 逐次檢查），只有第一次 ack。API 一給出決定就先記進 relay 記憶，再送回覆和 ack，所以這段期間再按也直接回決定、不會再打 API。處理中的重複按下只回一則短訊息「助理正在處理這則訊息。」、不改卡片（卡片由第一次按下的 follow-up 改，避免晚到的「處理中」蓋掉決定後的卡片）。
+   - 決定後的卡片更新遇到 Teams 429／503 照 `Retry-After` 等（每次 1 到 15 秒、合計最多 45 秒、最多試 8 次、不加抖動；沒有標頭、0、負數或非數字都等 1 秒；
+     預算用完就停，不再立刻重試）；
+     「處理中」卡片只試一次。`FA_RELAY_CARD_UPDATE_FAILED` 記 `error status retry_after attempt`，不記代碼或 ID。
+     每次卡片寫入的結果記一行 `FA_RELAY_CARD_WRITE state=<allowed|denied|handled|expired|working|again>
+     phase=<early|confirm|result_notice> ok=<True|False>`，結果通知補寫遇到意外例外時多一個 `error=<型別>`（不含 ID、代碼或網址）。
+   - API 的背景結果通知（`kind=result`）送出成功（`sent`）後，relay 在背景把同一個對話裡已決定（已允許／已拒絕／已過期）
+     但還沒確認寫入的卡片再寫一次決定後的樣子（最新的最多 5 張、每張試一次、失敗只記錄），成功就記成已確認，所以第二則結果通知不會再寫。
+     這不改變 `/invocations` 的回答；卡片通知（`card_notice`）不做這件事；只寫 API 對那次按下給的決定，不寫「處理中」或按鈕。
+     記憶只在這個 replica，換了 replica 就補不到。
+   - 沒驗：Teams 用戶端怎麼顯示 invoke 回應的卡片、invoke 有沒有 `replyToId`、`continue_conversation` 裡的
+     `update_activity`、Teams 實際的 `Retry-After` 值。這些都只有離線測試。
 5. 用 relay 自己的 managed identity 取 `BEHAVIOR_API_AUDIENCE` 的 token，`POST {BEHAVIOR_API_URL}/teams-relay/v1/turns`。
    同一則訊息每次送一樣的 body。個人聊天（`conversation.conversation_type` 為 `personal`）的每個請求都帶 header `X-FA-Relay-Ack: 1`，
    告訴 API 這個 relay 會 ack（舊 API 會忽略它）。群組、頻道，以及 Copilot 視窗的一對一（線上是 `groupChat`，E1）都不帶，API 就不記錄、
@@ -66,14 +112,22 @@
    「也可以到工作台處理。」。工具名、目標與參數 JSON 裡的控制字元與格式字元（換行、bidi 覆寫等，Unicode 類別 Cc、Cf）寫成
    `\uXXXX`，模型給的值就假造不出一行、也改不了顯示順序；API 算大小時也要照這樣換。這則訊息用 `textFormat: plain` 送，參數不會被當成 Markdown 改掉；Teams 怎麼顯示 plain 在 dev 還沒看過。
    組好的文字以 UTF-16 計超過 24,000 bytes 回 422、不送。
+   文字之後，每張卡另送一則 Adaptive Card 訊息（`execute` 模式 1.5，`submit` 模式 1.4）：「k. 工具：…（約剩 m 分鐘）」「也可以回覆「允許 代碼」或「拒絕 代碼」。」
+   與「允許」「拒絕」兩個按鈕，資料 `{"fa_choice": "allow_once"|"deny", "code": "代碼"}`。`FA_TEAMS_RELAY_BUTTON_MODE`
+   決定按鈕種類：`execute`（預設，`Action.Execute`，verb `fa_decide`）或 `submit`（舊的 `Action.Submit`）；其他值啟動失敗。
+   Universal Actions 需要卡片 1.5；`execute` 模式每個按鈕帶 `fallback`：同標題、同資料的 `Action.Submit`，不支援的舊用戶端按下去就是一則訊息。
+   兩種按下都收，所以切換前送出的卡片照樣能按。通知文字與 API 算大小的模板不變。每張卡自己一則訊息，因為更新被按的卡會換掉整則訊息，文字與別張卡才不受影響。工具名一樣經過
+   `\uXXXX` 轉寫，而且放在 `TextRun`（不渲染 Markdown）。卡片 JSON 以 UTF-16 計超過 24,000 bytes 的那張不送
+   （`FA_RELAY_NOTIFY_BUTTONS_DROPPED`），文字照送，仍可打字批准。
 4. 用 `host.adapter.continue_conversation(<relay app id>, reference 的 continuation activity, …)` 送一則一般訊息（E2 探針的寫法），
-   不用串流：官方寫串流不支援主動送訊。送出的錯誤在 callback 裡接住，再從 `continue_conversation` 外丟出：主動送訊也走 SDK 的
+   不用串流：官方寫串流不支援主動送訊。文字送出後才送按鈕卡片；按鈕卡片送失敗不影響結果（文字已送就回 `sent`）。送出的錯誤在 callback 裡接住，再從 `continue_conversation` 外丟出：主動送訊也走 SDK 的
    `on_turn_error`，預設會把「Exception caught : …」送進同一段聊天、而且正常返回，沒接住的話送失敗也會被當成送出。
-5. Teams 回 429、412、502、504 時在同一次請求內再試，最多 3 次，間隔 0.25、0.5、1 秒各乘 1～2 倍的隨機抖動（合計最多 3.5 秒）。整次送出（含重試）最多 60 秒，超過回 `failed`，所以不會和 API 120 秒租約後的下一次喚醒重疊；API 呼叫 relay 的逾時要大於 60 秒。Teams 已收下訊息、之後 SDK 關連線才出錯時仍回 `sent`，避免 API 重送。
+5. Teams 回 429、412、502、504 時在同一次請求內再試，最多 3 次，間隔 0.25、0.5、1 秒各乘 1～2 倍的隨機抖動（合計最多 3.5 秒）。整次送出（含重試與按鈕卡片）最多 60 秒，文字沒送出就回 `failed`；文字送出後，按鈕卡片另有最多 15 秒（不超過 60 秒上限），遇到 `blocked` 就停，到期或失敗仍回 `sent`，所以不會和 API 120 秒租約後的下一次喚醒重疊；API 呼叫 relay 的逾時要大於 60 秒。Teams 已收下訊息、之後 SDK 關連線才出錯時仍回 `sent`，避免 API 重送。
    回 403 而且錯誤 body 的 `code` 或 `subCode`（頂層或 `error` 底下）是 `MessageWritesBlocked` 或 `ForbiddenOperationException`
    時回 `{"state": "blocked"}`，不重試；Teams 實際把它放在哪個欄位 dev 還沒看過（N6）。送出成功回 `{"state": "sent"}`；其他錯誤
    （含其他 403、重試用完、token 或網路錯誤）回 `{"state": "failed"}`，由 API 的 120 秒租約決定要不要再叫一次。
-6. 送出的呼叫記一行 `FA_RELAY_NOTIFY kind=… state=… attempts=… status=…`（Teams 的 HTTP 狀態碼，成功或沒有狀態碼時是 `-`）；
+6. 送出的呼叫記一行 `FA_RELAY_NOTIFY kind=… state=… attempts=… status=… buttons=送出/要送`（Teams 的 HTTP 狀態碼，成功或沒有狀態碼時是 `-`；
+   `buttons` 是按鈕卡片數）；
    422 記 `FA_RELAY_NOTIFY_INVALID reason=body|too_long`。不記訊息文字、參數、代碼，也不記驗證錯誤的內容（pydantic 的錯誤會引用 body）。
 
 **環境變數。** `BEHAVIOR_API_URL`（FA API 的 HTTPS origin）、`BEHAVIOR_API_AUDIENCE`、`AZURE_CLIENT_ID`（可省略）、

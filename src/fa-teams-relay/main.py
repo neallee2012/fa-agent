@@ -7,13 +7,16 @@ instead, which the reply replaces (a stream, E1). In a one-to-one chat it also t
 lists them in ``confirm``, and the relay acknowledges them once the reply is sent.
 
 ADR-0020: with ``FA_TEAMS_RELAY_NOTIFY_CALLER`` set, ``/invocations`` takes a notice from that caller (the FA API's
-managed identity) and sends it into the owner's one-to-one chat with a proactive message.
+managed identity) and sends it into the owner's one-to-one chat with a proactive message. A card notice is followed by
+one Adaptive Card per card with 「允許」「拒絕」 buttons. A press (an adaptiveCard/action invoke, or a message for an
+Action.Submit card) carries only the choice and the code, and goes to the API exactly like the typed 「允許 123456」.
 """
 
 import asyncio
 import hashlib
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -28,8 +31,8 @@ import httpx
 from azure.ai.agentserver.activity import ActivityAgentServerHost
 from azure.ai.agentserver.core import get_request_context
 from azure.ai.agentserver.invocations import InvocationAgentServerHost
-from microsoft_agents.activity import (Activity, ChannelAccount, ConversationAccount, ConversationReference,
-                                       StreamInfo)
+from microsoft_agents.activity import (Activity, Attachment, ChannelAccount, ConversationAccount,
+                                       ConversationReference, InvokeResponse, StreamInfo)
 from microsoft_agents.hosting.core.app import TypingOptions
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError, model_validator
 from starlette.responses import JSONResponse
@@ -56,12 +59,44 @@ ACK_SECONDS = 5
 # The fixed approval command; anything else (even 「允許他吧」) is a normal message for the model.
 COMMAND = re.compile(r"(允許|拒絕)\s+([0-9]{6})")
 CHOICE = {"允許": "allow_once", "拒絕": "deny"}
+CODE = re.compile(r"[0-9]{6}")
+# ADR-0020 §3 buttons. Its data is the typed command's two values and nothing else the relay reads. "execute"
+# (Action.Execute): a press is an adaptiveCard/action invoke Teams answers in place with the card the relay returns.
+# "submit" (Action.Submit): a press is an ordinary message; cards already sent that way keep working in either mode.
+BUTTON_MODE_ENV = "FA_TEAMS_RELAY_BUTTON_MODE"
+VERB = "fa_decide"
+ACTION_INVOKE = "adaptiveCard/action"
+CARD_TYPE = "application/vnd.microsoft.card.adaptive"
+MESSAGE_TYPE = "application/vnd.microsoft.activity.message"
+FOLLOW_UP_SECONDS = 300
+# Teams applies an invoke's answer card when that answer reaches the client, after the handler returns: a card update
+# sent around then can be applied first and covered by the 處理中 answer (dev 2026-12-04). The follow-up waits this long
+# after the handler before it touches the card.
+INVOKE_SETTLE_SECONDS = 2.0
+# A delivered result notice rewrites at most this many decided cards of its chat that no confirm write reached.
+RESULT_NOTICE_SLOTS = 5
+# Teams' 429/503 name a Retry-After; the relay waits it out, each wait between the default and the cap, within one
+# budget and a bounded number of attempts per card update.
+RETRY_AFTER_CAP, RETRY_AFTER_BUDGET, RETRY_AFTER_DEFAULT, UPDATE_ATTEMPTS = 15, 45, 1, 8
+# What the relay last decided for each pressed card message (in memory, per replica).
+BOARD_SIZE, BOARD_SECONDS = 2048, 6 * 3600
+# Decided states a later 已處理過 never replaces.
+STICKY = frozenset({"allowed", "denied", "expired"})
+BUTTONS = (("允許", "allow_once"), ("拒絕", "deny"))
+CARD_TYPED = "也可以回覆「允許 {code}」或「拒絕 {code}」。"
+CARD_AGAIN = "代碼 {code}：請按「允許」或「拒絕」。"
+CARD_WORKING = "處理中…（代碼 {code}）"
+# The API's ``card`` on a decision reply: what the card now is. Anything else (none: no card, retry, error) gives the
+# pressed card its buttons back.
+CARD_DONE = {"allowed": "✅ 已允許", "denied": "⛔ 已拒絕", "handled": "已處理過", "expired": "已過期"}
 # The Teams command that starts a new conversation. It reaches the relay as text (E1), so the relay asks the API to
 # open a new FA conversation for this chat (Neal 2026-12-02, decision 4).
 NEW_CHAT = "/foundry_new_preview"
 POLL_SECONDS = 3
 # E1: a reply must go out within ~342 s of the message before the relay session stops; Neal 2026-12-02 accepted 280.
 WAIT_SECONDS = 280
+# A card update is cosmetic: the decided card, two tries of 8 s; the 處理中 card before the decision, one try of 5 s.
+UPDATE_SECONDS, WORKING_SECONDS = 8, 5
 FINAL = frozenset({"done", "needs_approval", "busy", "refused", "failed"})
 # Teams sends a typed message's formatted copy as a text/html attachment next to its text.
 TEXT_ATTACHMENTS = frozenset({"text/html"})
@@ -125,29 +160,45 @@ def now_ms():
     return int(time.time() * 1000)
 
 
-async def relay(api, turn, *, path=PATH, ack=False, clock=time.monotonic, sleep=asyncio.sleep):
+def card_state(reply):
+    card = reply.get("card")
+    return card if isinstance(card, str) and card in CARD_DONE else None
+
+
+async def ignore_card(card):
+    pass
+
+
+async def relay(api, turn, *, path=PATH, ack=False, on_card=ignore_card, clock=time.monotonic, sleep=asyncio.sleep):
     """Poll one request body at ``path`` until the API answers with a final state or the wait bound passes.
 
-    Returns the reply text and the request IDs it confirms. ``ack``: this chat takes earlier replies (a one-to-one
-    chat), so the requests say the relay acknowledges them."""
-    deadline, running = clock() + WAIT_SECONDS, None
+    Returns the reply text, the request IDs it confirms, the decided card's state (``CARD_DONE``, else None) and the
+    API's final state (None at the wait bound or without an answer). ``ack``: this chat takes earlier replies (a
+    one-to-one chat), so the requests say the relay acknowledges them. ``on_card`` hears a card's state as soon as a
+    running poll carries one. A confirmed state sticks: a later poll without ``card`` (an older API replica) or a later
+    4xx does not take it back."""
+    deadline, running, card = clock() + WAIT_SECONDS, None, None
     while True:
         try:
             response = await api.post(turn, timeout=max(1.0, deadline - clock()), path=path, ack=ack)
             if response.status_code == 200:
                 reply = response.json()
                 if reply["state"] in FINAL:
-                    return reply["text"], tuple(reply.get("confirm") or ())
+                    return reply["text"], tuple(reply.get("confirm") or ()), card_state(reply) or card, reply["state"]
                 if reply.get("not_dispatched") is not True:  # a poll that took nothing confirms nothing
-                    running = reply["text"]
+                    running, seen = reply["text"], card_state(reply)
+                    if seen and seen != card:
+                        card = seen
+                        await on_card(card)
             elif 400 <= response.status_code < 500:
-                # Refused before any turn (bad identity, conflict, invalid message); sending it again cannot help.
-                return UNCONFIRMED, ()
+                # Refused before any turn (bad identity, conflict, invalid message); sending it again cannot help. After
+                # a poll already confirmed the turn, the owner still gets that confirmation.
+                return (UNCONFIRMED, (), None, None) if running is None else (running, (), card, None)
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             pass
         if clock() + POLL_SECONDS >= deadline:
             # No 2xx ever confirmed receipt: the reply may have been lost, so the owner checks the workbench before resending.
-            return (UNCONFIRMED if running is None else running), ()
+            return (UNCONFIRMED, (), None, None) if running is None else (running, (), card, None)
         await sleep(POLL_SECONDS)
 
 
@@ -181,15 +232,50 @@ def conversation_reference(activity):
         "id": values["conversation_id"], "tenantId": values["tenant_id"], "conversationType": PERSONAL}}
 
 
-async def answer(api, activity, user_oid, *, reference=False, **timing):
-    """The reply text for one Teams message, the request IDs it confirms and the body those belong to.
+def button_mode(environ):
+    value = environ.get(BUTTON_MODE_ENV, "") or "execute"
+    if value not in {"execute", "submit"}:
+        raise ValueError(BUTTON_MODE_ENV + " must be absent, execute or submit")
+    return value
+
+
+def button(activity):
+    """The ``(choice, code)`` of a pressed card button, or None.
+
+    A message (Action.Submit) carries the data as its ``value``; an adaptiveCard/action invoke (Action.Execute) as
+    ``value.action.data`` under the relay's verb. A typed approval command wins over any button data next to it;
+    otherwise valid data decides whatever the text says. Of the data only these two values are read, the same two a
+    typed command carries: never a tool, pending ID or user. Keys Teams adds are ignored."""
+    value = activity.value
+    if activity.type == "invoke":
+        action = value.get("action") if activity.name == ACTION_INVOKE and isinstance(value, dict) else None
+        value = action.get("data") if isinstance(action, dict) and action.get("verb") == VERB else None
+    if COMMAND.fullmatch((activity.text or "").strip()) or not isinstance(value, dict):
+        return None
+    choice, code = value.get("fa_choice"), value.get("code")
+    if isinstance(choice, str) and choice in CHOICE.values() and isinstance(code, str) and CODE.fullmatch(code):
+        return choice, code
+    return None
+
+
+def approval(activity):
+    """The ``(choice, code)`` of a typed approval command or a pressed card button, or None."""
+    command = COMMAND.fullmatch((activity.text or "").strip())
+    return (CHOICE[command[1]], command[2]) if command else button(activity)
+
+
+async def answer(api, activity, user_oid, *, reference=False, on_card=ignore_card, **timing):
+    """The reply text for one Teams message, the request IDs it confirms, the decided card's state, the API's final
+    state and the body those belong to. ``on_card``: as ``relay``, for an approval.
 
     ``reference``: turns and decisions from a one-to-one chat carry its address (``FA_TEAMS_RELAY_SEND_REFERENCE``)."""
     if not user_oid:
-        return NOT_OWNER, (), None
-    text = activity.text or ""
-    if not text.strip() or any(item.content_type not in TEXT_ATTACHMENTS for item in activity.attachments or ()):
-        return TEXT_ONLY, (), None
+        return NOT_OWNER, (), None, None, None
+    text, decision = activity.text or "", approval(activity)
+    # Only a press skips the text check (it has no text); a typed command with a file is refused as before buttons.
+    if button(activity) is None and (not text.strip() or any(
+            item.content_type not in TEXT_ATTACHMENTS for item in activity.attachments or ())):
+        return TEXT_ONLY, (), None, None, None
     turn = {"activity_id": activity.id, "chat_id": activity.conversation.id, "user_oid": user_oid}
     ack = activity.conversation.conversation_type == PERSONAL
     address = conversation_reference(activity) if reference and ack else None
@@ -197,21 +283,251 @@ async def answer(api, activity, user_oid, *, reference=False, **timing):
         # The message still goes; the API just has no address to send a notice to.
         log("FA_RELAY_NO_REFERENCE")
     sent = {**turn, **({"reference": address} if address else {})}
-    command = COMMAND.fullmatch(text.strip())
-    if text.strip() == NEW_CHAT:
+    if decision is not None:
+        # An approval, typed or pressed, never reaches the model: it goes to the decisions route, which polls like a
+        # turn. Both send the same body, so the API's owner, relay, notice, CAS and expiry checks are the same too.
+        reply = await relay(api, {**sent, "choice": decision[0], "code": decision[1]},
+                            path=DECISIONS_PATH, ack=ack, on_card=on_card, **timing)
+    elif text.strip() == NEW_CHAT:
         # Neither the model nor a turn: the API points this chat at a new FA conversation.
         reply = await relay(api, turn, path=RESETS_PATH, ack=ack, **timing)
-    elif command is not None:
-        # An approval command never reaches the model: it goes to the decisions route, which polls like a turn.
-        reply = await relay(api, {**sent, "choice": CHOICE[command[1]], "code": command[2]},
-                            path=DECISIONS_PATH, ack=ack, **timing)
     else:
         reply = await relay(api, {**sent, "text": text}, ack=ack, **timing)
     return *reply, turn
 
 
-async def on_message(api, context, *, reference=False, **timing):
+async def decide(api, board, activity, user_oid, pressed, press, **kwargs):
+    """``answer`` for a press on card message ``pressed``. Presses of the same user, message, code and choice while one
+    is in flight share its outcome instead of each calling the API; only the first acknowledges its replies."""
+    task, first = board.flight((user_oid, pressed, *press), lambda: answer(api, activity, user_oid, **kwargs))
+    try:
+        text, confirm, state, final, turn = await share(task)
+    except Abandoned:
+        return UNCONFIRMED, (), None, None, None
+    return text, confirm if first else (), state, final, turn
+
+
+class Abandoned(Exception):
+    """A shared decision was cancelled by the press that started it (its follow-up ran out of time)."""
+
+
+async def share(task, timeout=None):
+    """``task``'s outcome without cancelling it. Its own cancellation is ``Abandoned`` here, so it cannot pass for the
+    cancellation of the press waiting on it and escape that press's handler."""
+    try:
+        return await asyncio.wait_for(asyncio.shield(task), timeout)
+    except asyncio.CancelledError:
+        if asyncio.current_task().cancelling():
+            raise
+        raise Abandoned() from None
+
+
+def card(lines, code=None, mode="submit"):
+    """An Adaptive Card of plain ``lines`` with, given ``code``, the two buttons. TextRun renders no Markdown, so a tool
+    name cannot add a link or formatting."""
+    execute = code is not None and mode == "execute"
+    # Universal Actions (Action.Execute) need card version 1.5; a client without them falls back to the Action.Submit
+    # of the same data, which reaches the relay as a message press.
+    content = {"type": "AdaptiveCard", "version": "1.5" if execute else "1.4", "body": [
+        {"type": "RichTextBlock", "inlines": [{"type": "TextRun", "text": line}]} for line in lines]}
+    if code is not None:
+        submits = [{"type": "Action.Submit", "title": title, "data": {"fa_choice": choice, "code": code}}
+                   for title, choice in BUTTONS]
+        content["actions"] = [
+            {"type": "Action.Execute", "verb": VERB, "title": submit["title"], "data": dict(submit["data"]),
+             "fallback": submit} for submit in submits] if execute else submits
+    return Attachment(content_type=CARD_TYPE, content=content)
+
+
+def working_card(code):
+    return card([CARD_WORKING.format(code=code), CARD_TYPED.format(code=code)])
+
+
+def again_card(code, mode):
+    return card([CARD_AGAIN.format(code=code), CARD_TYPED.format(code=code)], code, mode)
+
+
+def done_card(state, code):
+    return card([f"{CARD_DONE[state]}（代碼 {code}）"])
+
+
+def retry_after(error):
+    """Seconds Teams asked to wait on a 429/503, between the default and the cap; None for any other failure. A zero,
+    negative or non-numeric value waits the default, so no answer can make the retries spin."""
+    if not isinstance(error, aiohttp.ClientResponseError) or error.status not in (429, 503):
+        return None
+    try:
+        seconds = float((error.headers or {}).get("Retry-After"))
+    except (TypeError, ValueError):
+        seconds = RETRY_AFTER_DEFAULT
+    if not math.isfinite(seconds):
+        seconds = RETRY_AFTER_DEFAULT
+    return min(max(seconds, RETRY_AFTER_DEFAULT), RETRY_AFTER_CAP)
+
+
+async def put(write, message_id, attachment, *, patient, sleep):
+    """Replace the pressed card's message; True once Teams took it. A failure only leaves the card as it was.
+    ``patient``: a decided card, two tries and Teams' Retry-After within the budget and ``UPDATE_ATTEMPTS``; else the
+    處理中 card, one short try. A throttled write the budget cannot wait for stops there."""
+    seconds, tries = (UPDATE_SECONDS, 2) if patient else (WORKING_SECONDS, 1)
+    attempt = failures = 0
+    waited = 0.0
+    while True:
+        attempt += 1
+        try:
+            async with asyncio.timeout(seconds):
+                await write(Activity(type="message", id=message_id, attachments=[attachment]))
+            return True
+        except Exception as error:
+            wait = retry_after(error)
+            log("FA_RELAY_CARD_UPDATE_FAILED", error=type(error).__name__,
+                status=getattr(error, "status", "-") if isinstance(error, aiohttp.ClientResponseError) else "-",
+                retry_after="-" if wait is None else wait, attempt=attempt)
+            if wait is not None:
+                if not patient or attempt >= UPDATE_ATTEMPTS or waited + wait > RETRY_AFTER_BUDGET:
+                    return False
+                waited += wait
+                await sleep(wait)
+                continue
+            failures += 1
+            if failures >= tries:
+                return False
+
+
+class Slot:
+    def __init__(self, at):
+        self.at, self.rank, self.version, self.lock = at, 0, 0, asyncio.Lock()
+        self.state = self.press = None
+        # Whether a decided card was written after the invoke answer settled (a confirm or result-notice write).
+        self.confirmed = False
+        # Until then an invoke answer of 處理中 may still reach Teams and cover a card write; a result notice waits.
+        self.ready_at = 0.0
+
+
+class Board:
+    """The relay's memory of pressed card messages, bounded (LRU, TTL), keyed by (conversation ID, message ID): the
+    decided state each shows and whose press it answered, one card write at a time per message, and the decisions and
+    follow-ups in flight.
+
+    Ranks: 處理中 and buttons-again 0, a decided card (written or only recorded) 1; a write never goes below what the
+    message already holds, checked again once it holds the message's lock. A decided allowed/denied/expired sticks for
+    the press it answered, the same (user, code); 已處理過 only shows on a card with no decided state, and another
+    user's or code's press never reads it."""
+
+    def __init__(self, clock=time.monotonic, sleep=asyncio.sleep):
+        self.clock, self.sleep = clock, sleep
+        self.slots, self.flights, self.tasks = {}, {}, set()
+
+    def slot(self, message):
+        now = self.clock()
+        for key in [key for key, slot in self.slots.items()
+                    if now - slot.at > BOARD_SECONDS and not slot.lock.locked()]:
+            del self.slots[key]
+        slot = self.slots.pop(message, None) or Slot(now)
+        self.slots[message] = slot
+        for key in [key for key, held in self.slots.items() if key != message and not held.lock.locked()]:
+            if len(self.slots) <= BOARD_SIZE:
+                break
+            del self.slots[key]
+        return slot
+
+    def settle(self, message, press, state):
+        """The decided state to show for ``state`` the API gave ``press`` (user, code): a sticky one already recorded
+        for the same press wins; one recorded for another press is neither shown nor replaced."""
+        slot = self.slot(message)
+        if slot.state not in STICKY:
+            slot.state, slot.press = state, press
+        if slot.state in STICKY:
+            slot.rank = 1
+        return slot.state if slot.press == press else state
+
+    def shown(self, message, press):
+        slot = self.slots.get(message)
+        fresh = slot and slot.press == press and self.clock() - slot.at <= BOARD_SECONDS
+        return slot.state if fresh else None
+
+    async def show(self, write, message, attachment, *, rank, state, phase):
+        """Write ``attachment`` (the card of ``state``) on ``message`` (conversation ID, message ID) unless the message
+        already holds something higher; a newer write waiting on the same message replaces this one before it goes out.
+        ``phase``: early, confirm or result_notice, for ``FA_RELAY_CARD_WRITE``; a confirm write of a decided state
+        marks the card confirmed."""
+        slot = self.slot(message)
+        if rank < slot.rank:
+            return False
+        slot.rank, slot.version = rank, slot.version + 1
+        mine = slot.version
+        async with slot.lock:
+            if slot.version != mine:
+                return True
+            if rank < slot.rank:  # a decided state was recorded or written while this one waited
+                return False
+            ok = await put(write, message[1], attachment, patient=rank > 0, sleep=self.sleep)
+            if ok and phase == "confirm" and state in STICKY:
+                slot.confirmed = True
+        log("FA_RELAY_CARD_WRITE", state=state, phase=phase, ok=ok)
+        return ok
+
+    async def refresh(self, write, conversation):
+        """Write the decided card once more on the newest cards of ``conversation`` that hold a decided state no
+        confirm write reached (a follow-up that ran out of time, a confirm write that failed). One short try each,
+        never 處理中 or buttons; only the state the API decided for the press recorded with it, and never while an
+        invoke answer of 處理中 may still land on that card."""
+        now = self.clock()
+        due = [(key, slot) for key, slot in reversed(self.slots.items())
+               if key[0] == conversation and key[1] and slot.state in STICKY and not slot.confirmed
+               and now - slot.at <= BOARD_SECONDS and now >= slot.ready_at][:RESULT_NOTICE_SLOTS]
+        for (_, message_id), slot in due:
+            try:
+                async with slot.lock:
+                    if slot.confirmed:
+                        continue
+                    slot.rank = 1
+                    ok = await put(write, message_id, done_card(slot.state, slot.press[1]), patient=False,
+                                   sleep=self.sleep)
+                    slot.confirmed = ok
+                log("FA_RELAY_CARD_WRITE", state=slot.state, phase="result_notice", ok=ok)
+            except Exception as error:  # the notice is already answered; nothing may escape its task
+                log("FA_RELAY_CARD_WRITE", state=slot.state, phase="result_notice", ok=False,
+                    error=type(error).__name__)
+
+    def hold(self, message):
+        """An invoke answer card for ``message`` was just sent: a result notice must not write the card before it lands."""
+        slot = self.slot(message)
+        slot.ready_at = max(slot.ready_at, self.clock() + INVOKE_SETTLE_SECONDS)
+
+    def flight(self, key, start):
+        """One decision call per key (the platform user, card message, code and choice): a press while it runs shares it."""
+        task = self.flights.get(key)
+        if task is None:
+            task = self.flights[key] = asyncio.ensure_future(start())
+            task.add_done_callback(lambda _: self.flights.pop(key, None))
+            return task, True
+        return task, False
+
+    def track(self, coroutine):
+        task = asyncio.ensure_future(coroutine)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return task
+
+
+async def on_message(api, context, *, board, reference=False, mode="submit", **timing):
     activity, received, stream = context.activity, now_ms(), None
+    user_oid = get_request_context().user_id
+    # Only a press updates a card, and only the message it came from in a one-to-one chat (where the relay sends its
+    # cards); a typed command changes no card.
+    press = button(activity) if user_oid else None
+    pressed = activity.reply_to_id if press and activity.conversation.conversation_type == PERSONAL else None
+    code = press[1] if press else None
+    message, mine = (activity.conversation.id, pressed), (user_oid, code)
+    shown = None
+
+    async def show(state, phase="early"):
+        nonlocal shown
+        state = board.settle(message, mine, state)
+        if await board.show(context.update_activity, message, done_card(state, code), rank=1, state=state,
+                            phase=phase):
+            shown = state
     # E1 saw streaming work only in a Teams one-to-one chat; the SDK says no for direct calls (expectReplies).
     streams = activity.conversation.conversation_type == PERSONAL and context.streaming_response.is_streaming_channel
     try:
@@ -224,7 +540,14 @@ async def on_message(api, context, *, reference=False, **timing):
     except Exception as error:  # the reply still comes; only the indicator is missing
         first_feedback = "-"
         log("FA_RELAY_TYPING_FAILED", error=type(error).__name__)
-    text, confirm, turn = await answer(api, activity, get_request_context().user_id, reference=reference, **timing)
+    if pressed:
+        # No buttons while the API decides, so the same card is not pressed again meanwhile; the typed line stays in
+        # case nothing updates the card again. A card that already shows a decision keeps it.
+        await board.show(context.update_activity, message, working_card(code), rank=0, state="working", phase="early")
+        text, confirm, state, final, turn = await decide(
+            api, board, activity, user_oid, pressed, press, reference=reference, on_card=show, **timing)
+    else:
+        text, confirm, state, final, turn = await answer(api, activity, user_oid, reference=reference, **timing)
     api_final = now_ms()
     reply = Activity(type="message", text=text)
     if stream:
@@ -245,9 +568,192 @@ async def on_message(api, context, *, reference=False, **timing):
     else:
         if confirm:
             await acknowledge(api, turn, confirm)
+    if pressed:
+        if state:
+            if state != shown:
+                await show(state, "confirm")
+        elif final == "refused":
+            # Not the owner's press as the API sees it: the card keeps 處理中 and the typed line, no buttons.
+            log("FA_RELAY_CARD_REFUSED")
+        else:  # nothing was decided on the card: it gets its buttons back
+            await board.show(context.update_activity, message, again_card(code, mode), rank=0, state="again",
+                             phase="confirm")
     log("FA_RELAY_TIMING", activity=hashlib.sha256((activity.id or "").encode()).hexdigest()[:12],
         received_ms=received, first_feedback_ms=first_feedback, api_final_ms=api_final, sent_ms=sent,
         attachments=",".join(item.content_type or "?" for item in activity.attachments or ()) or "-")
+
+
+def invoke_reply(attachment=None, text=None):
+    """The answer to an adaptiveCard/action invoke: a card Teams puts in place of the pressed one, or a short message
+    that edits no card. Always 200: any other status shows the owner a generic error instead."""
+    body = ({"statusCode": 200, "type": CARD_TYPE, "value": attachment.content} if attachment is not None
+            else {"statusCode": 200, "type": MESSAGE_TYPE, "value": text})
+    return Activity(type="invokeResponse", value=InvokeResponse(status=200, body=body))
+
+
+async def on_invoke(api, board, host, context, *, reference=False, mode="execute", sleep=asyncio.sleep, **timing):
+    """A press of an Action.Execute button: the same body to the same decisions route as a typed command (``answer``).
+    Teams gets an answer without waiting on the API: the decided card when this user's press with this code already
+    has one on this card message, else 處理中; one tracked task per first press then sends the reply, acknowledges it
+    and puts the decided card in place, no sooner than ``INVOKE_SETTLE_SECONDS`` after this handler returns. Whatever
+    fails, Teams still gets a 200 with a card (or a short message) and never an error."""
+    entered, answered, code, pressed = time.monotonic(), asyncio.Event(), None, None
+    outcome, first = "failed", False
+    try:
+        try:
+            activity = context.activity
+            user_oid = get_request_context().user_id
+            press = button(activity) if user_oid else None
+            code = press[1] if press else None
+            pressed = activity.reply_to_id if press and activity.conversation.conversation_type == PERSONAL else None
+            reply, outcome, first = await invoke_answer(api, board, host, activity, user_oid, press, answered,
+                                                        reference=reference, mode=mode, sleep=sleep, **timing)
+        except Exception as error:
+            log("FA_RELAY_INVOKE_FAILED", error=type(error).__name__)
+            reply = invoke_reply(card([UNCONFIRMED, CARD_TYPED.format(code=code)])) if pressed else invoke_reply(
+                text=UNCONFIRMED)
+        try:
+            await context.send_activity(reply)
+        except Exception as error:  # an exception past the handler would make the SDK answer 500 and post into the chat
+            log("FA_RELAY_INVOKE_FAILED", error=type(error).__name__)
+        log("FA_RELAY_INVOKE_TIMING", ms=round((time.monotonic() - entered) * 1000), outcome=outcome, first=first)
+    finally:
+        # Even cancelled: the follow-up waits for this before it touches the card. Returning here does not mean Teams
+        # has the answer yet, so the card waits a while longer; the answer itself never waits for it.
+        board.track(settle_invoke(answered, sleep))
+
+
+async def settle_invoke(answered, sleep):
+    try:
+        await sleep(INVOKE_SETTLE_SECONDS)
+    finally:
+        answered.set()
+
+
+async def invoke_answer(api, board, host, activity, user_oid, press, answered, *, reference, mode, **timing):
+    """The invoke reply, its outcome for ``FA_RELAY_INVOKE_TIMING`` and whether this press started the decision."""
+    if press is None:
+        return invoke_reply(text=TEXT_ONLY if user_oid else NOT_OWNER), "text", False
+    code = press[1]
+    pressed = activity.reply_to_id if activity.conversation.conversation_type == PERSONAL else None
+    message, mine = (activity.conversation.id, pressed), (user_oid, code)
+    # Only what the API decided for this same user, code and card message: any other press asks the API.
+    state = board.shown(message, mine) if pressed else None
+    if state in CARD_DONE:
+        board.slot(message).rank = 1
+        return invoke_reply(done_card(state, code)), "cached", False
+    address, app_id = activity.get_conversation_reference().get_continuation_activity(), host.connection_config.get(CLIENT_ID_KEY, "").strip()
+    # The decided state written on the card since, whether the invoke answer left it on 處理中, and whether a decided
+    # state that came before the answer settled has its write waiting.
+    shown = {"state": None, "working": False, "held": False}
+
+    def proactive(act):
+        # The invoke turn's own connector client closes when it returns; a later write needs a turn of its own.
+        return continue_once(host.adapter, app_id, address, act)
+
+    def write(update):
+        return proactive(lambda later: later.update_activity(update))
+
+    async def show(state):
+        # Until the invoke is answered the card's state only goes on the board, where a later press reads it, and one
+        # tracked task writes it once the answer settles; the decision poll never waits on Teams.
+        state = board.settle(message, mine, state)
+        if not answered.is_set():
+            if not shown["held"]:
+                shown["held"] = True
+                board.track(show_when_answered())
+        elif state != shown["state"] and await board.show(
+                write, message, done_card(state, code), rank=1, state=state, phase="early"):
+            shown["state"] = state
+
+    async def show_when_answered():
+        await answered.wait()
+        state = board.shown(message, mine)
+        # A finished decision is the follow-up's to write (its confirm write), not this task's.
+        if state in STICKY and not task.done():
+            await show(state)
+
+    async def decide_now():
+        # The decided state goes on the board the moment the API gives it, before the flight ends and its key is freed:
+        # the follow-up still has to send the reply and acknowledge it, and a press in that window must find it.
+        reply = await answer(api, activity, user_oid, reference=reference, on_card=show if pressed else ignore_card,
+                             **timing)
+        if pressed and reply[2] and reply[3] != "refused":
+            board.settle(message, mine, reply[2])
+        return reply
+
+    task, first = board.flight((user_oid, pressed or activity.conversation.id, *press), decide_now)
+    if first:
+        board.track(follow_up(api, board, task, answered, shown, proactive, write, message, mine, mode))
+    if not task.done():  # the follow-up has it; Teams must not wait on the API
+        if not first:
+            # The first press owns the card and its follow-up. A card of this answer could land after that follow-up
+            # wrote the decided card and leave it on 處理中, so a repeat press only gets a short message.
+            return invoke_reply(text=WORKING), "working", False
+        shown["working"] = True
+        if pressed:
+            board.hold(message)
+        reply = invoke_reply(working_card(code)) if pressed else invoke_reply(text=WORKING)
+        return reply, "working", True
+    failed = None
+    try:
+        done = await share(task)
+    except Exception as error:  # the decision failed outright; a card it already decided still shows that below
+        log("FA_RELAY_INVOKE_FAILED", error=type(error).__name__)
+        done, failed = None, error
+    if pressed is None:
+        return invoke_reply(text=UNCONFIRMED if failed else done[0]), "failed" if failed else "text", first
+    if done and done[3] == "refused":
+        # Before the board: a refused press never shows what another press decided on this message.
+        return invoke_reply(card([done[0], CARD_TYPED.format(code=code)])), "refused", first
+    state = board.settle(message, mine, done[2]) if done and done[2] else board.shown(message, mine)
+    if state in CARD_DONE:
+        # The flight decided: the decision, never 處理中 (and 已處理過 never over a decision).
+        board.slot(message).rank, shown["state"] = 1, state
+        return invoke_reply(done_card(state, code)), "decided", first
+    board.hold(message)  # either card below would cover a decided card a result notice wrote before it landed
+    if isinstance(failed, Abandoned):
+        # The shared decision was given up while it ran: it may still land, so no buttons to press it again.
+        return invoke_reply(card([UNCONFIRMED, CARD_TYPED.format(code=code)])), "failed", first
+    return invoke_reply(again_card(code, mode)), "failed", first
+
+
+async def follow_up(api, board, task, answered, shown, proactive, write, message, mine, mode):
+    """Finish a pressed Action.Execute card after its invoke was answered: bounded, and every failure stays here."""
+    code = mine[1]
+    try:
+        async with asyncio.timeout(FOLLOW_UP_SECONDS):
+            try:
+                text, confirm, state, final, turn = await task
+            except Exception as error:  # nothing to send; a card already decided keeps it, one on 處理中 gets buttons
+                log("FA_RELAY_FOLLOW_UP_FAILED", error=type(error).__name__)
+                text = final = None
+                state = board.shown(message, mine)
+            if text is not None:
+                try:
+                    await proactive(lambda later: later.send_activity(Activity(type="message", text=text)))
+                except Exception as error:  # not sent: nothing is acknowledged, so carried replies stay recorded
+                    log("FA_RELAY_SEND_FAILED", error=type(error).__name__)
+                else:
+                    if confirm:
+                        await acknowledge(api, turn, confirm)
+            if message[1] is None:
+                return
+            # The reply text never covers anything; only the card writes wait for the invoke answer to settle.
+            await answered.wait()
+            if state:
+                # Written again even when an early write already put it: Teams may have applied the invoke's 處理中
+                # answer after that write, and the relay cannot see which one the card shows.
+                state = board.settle(message, mine, state)
+                if await board.show(write, message, done_card(state, code), rank=1, state=state, phase="confirm"):
+                    shown["state"] = state
+            elif final == "refused":
+                log("FA_RELAY_CARD_REFUSED")
+            elif shown["working"] and board.shown(message, mine) not in STICKY:
+                # Only a card the invoke answer left on 處理中: one it already gave buttons back keeps them.
+                await board.show(write, message, again_card(code, mode), rank=0, state="again", phase="confirm")
+    except Exception as error:  # the timeout too: the card keeps its typed line
+        log("FA_RELAY_FOLLOW_UP_FAILED", error=type(error).__name__)
 
 
 class Strict(BaseModel):
@@ -289,9 +795,11 @@ class Card(Strict):
 
 
 def visible(value):
-    """``value`` with control and format characters (newlines, bidi overrides) written as ``\\uXXXX``: a model-chosen
-    target or argument can then neither fake a line of the notice nor reorder what the owner reads."""
-    return "".join(f"\\u{ord(char):04x}" if unicodedata.category(char) in {"Cc", "Cf"} else char for char in value)
+    """``value`` with control, format and line/paragraph separator characters (newlines, bidi overrides, U+2028/9)
+    written as ``\\uXXXX``: a model-chosen target or argument can then neither fake a line of the notice nor reorder
+    what the owner reads."""
+    return "".join(f"\\u{ord(char):04x}" if unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"} else char
+                   for char in value)
 
 
 class CardNotice(Strict):
@@ -325,6 +833,13 @@ class CardNotice(Strict):
         # Plain text: the arguments are shown exactly as the tool gets them, not rendered as Markdown.
         return Activity(type="message", text=self.text(), text_format="plain")
 
+    def buttons(self, mode="execute"):
+        """One message per card with its buttons, sent after the text. Its own message, because updating a pressed
+        card replaces its whole message: the text and the other cards stay as they are."""
+        return [Activity(type="message", attachments=[card(
+            [f"{index}. 工具：{visible(item.tool)}（約剩 {item.minutes_left} 分鐘）", CARD_TYPED.format(code=item.code)],
+            item.code, mode)]) for index, item in enumerate(self.cards, 1)]
+
 
 class Result(Strict):
     """A background turn's result, worded by the API like a reply (ADR-0020 §3); sent as it is."""
@@ -336,11 +851,15 @@ class Result(Strict):
     def activity(self):
         return Activity(type="message", text=self.text)
 
+    def buttons(self, mode="execute"):
+        return []
+
 
 NOTICE = TypeAdapter(Annotated[CardNotice | Result, Field(discriminator="kind")])
 
 
 SEND_TIMEOUT_SECONDS = 60
+BUTTON_SECONDS = 15
 
 
 def notify_caller(environ):
@@ -359,21 +878,23 @@ def teams_codes(body):
     return {value for level in levels for name in ("code", "subCode") if isinstance(value := level.get(name), str)}
 
 
-async def send_once(adapter, app_id, reference, activity):
+async def continue_once(adapter, app_id, continuation, act):
+    """``act(context)`` in a proactive turn of its own, raising what it raised (a ``ClientResponseError`` keeps its
+    status and headers)."""
     failures = []
     delivered = []
 
-    async def send(context):
-        # Caught here: past the callback the SDK's on_turn_error would post "Exception caught : …" into the chat and
-        # return normally, so a failed notice would look sent.
+    async def run(context):
+        # Caught here: past the callback the SDK's on_turn_error would post "Exception caught : …" (with the request
+        # URL) into the chat and return normally, so a failed send or card update would look done.
         try:
-            await context.send_activity(activity)
+            await act(context)
             delivered.append(True)
         except Exception as error:
             failures.append(error)
 
     try:
-        await adapter.continue_conversation(app_id, reference.continuation(), send)
+        await adapter.continue_conversation(app_id, continuation, run)
     except Exception:
         # Teams already accepted it (e.g. the SDK failed closing its clients afterwards): answering failed would
         # make the API send it again. Teams' own refusal (say, blocked) outranks a later cleanup error.
@@ -381,6 +902,10 @@ async def send_once(adapter, app_id, reference, activity):
             raise
     if failures:
         raise failures[0]
+
+
+async def send_once(adapter, app_id, reference, activity):
+    await continue_once(adapter, app_id, reference.continuation(), lambda context: context.send_activity(activity))
 
 
 async def deliver(adapter, app_id, reference, activity, *, sleep):
@@ -401,7 +926,7 @@ async def deliver(adapter, app_id, reference, activity, *, sleep):
         await sleep(BACKOFF_SECONDS * 2 ** (attempt - 1) * (1 + random.random()))
 
 
-async def on_invocation(host, request, caller, *, sleep):
+async def on_invocation(host, request, caller, *, mode="execute", sleep):
     user = get_request_context().user_id
     if user != caller:
         # Hashed: the caller may be a person. N8 compares it with the hash of the expected oid.
@@ -416,32 +941,68 @@ async def on_invocation(host, request, caller, *, sleep):
     if len(activity.text.encode("utf-16-le")) > TEXT_UTF16_BYTES:
         log("FA_RELAY_NOTIFY_INVALID", reason="too_long")
         return JSONResponse({"error": "too_long"}, status_code=422)
+    every = notice.buttons(mode)
+    buttons = [item for item in every
+               if len(json.dumps(item.attachments[0].content).encode("utf-16-le")) <= TEXT_UTF16_BYTES]
+    if len(buttons) < len(every):
+        # The text still carries every typed command.
+        log("FA_RELAY_NOTIFY_BUTTONS_DROPPED", reason="too_long", count=len(every) - len(buttons))
+    app_id = host.connection_config.get(CLIENT_ID_KEY, "").strip()
+    state, attempts, status = "failed", "-", "timeout"
+    pressable = 0
+    # One bound for the text and its buttons: below the API's 65 s read and 120 s lease, so a hung Bot Connector call
+    # (aiohttp's default is 300 s) never overlaps the API's next attempt for the same claim.
+    deadline = asyncio.get_running_loop().time() + SEND_TIMEOUT_SECONDS
     try:
-        # Bounded below the API's 120 s lease, so a hung Bot Connector call (aiohttp's default is 300 s) never
-        # overlaps the API's next attempt for the same claim.
-        async with asyncio.timeout(SEND_TIMEOUT_SECONDS):
-            state, attempts, status = await deliver(host.adapter, host.connection_config.get(CLIENT_ID_KEY, "").strip(),
-                                                    notice.reference, activity, sleep=sleep)
+        async with asyncio.timeout_at(deadline):
+            state, attempts, status = await deliver(host.adapter, app_id, notice.reference, activity, sleep=sleep)
     except TimeoutError:
-        state, attempts, status = "failed", "-", "timeout"
-    log("FA_RELAY_NOTIFY", kind=notice.kind, state=state, attempts=attempts, status=status)
+        pass
+    try:
+        # Best effort: the notice is sent once its text is; a missing button card leaves the typed command. Its own
+        # short budget, so the API hears "sent" soon after the text and the owner's codes work meanwhile.
+        async with asyncio.timeout_at(min(deadline, asyncio.get_running_loop().time() + BUTTON_SECONDS)):
+            for item in buttons if state == "sent" else ():
+                sent = (await deliver(host.adapter, app_id, notice.reference, item, sleep=sleep))[0]
+                if sent == "blocked":
+                    break
+                pressable += sent == "sent"
+    except TimeoutError:
+        pass
+    log("FA_RELAY_NOTIFY", kind=notice.kind, state=state, attempts=attempts, status=status,
+        buttons=f"{pressable}/{len(buttons)}")
+    if notice.kind == "result" and state == "sent":
+        # A background turn's result follows its decision, so by now that card should show it; one that no confirm
+        # write reached is written again. In the background: the API's answer never waits for it.
+        continuation = notice.reference.continuation()
+
+        def write(update):
+            return continue_once(host.adapter, app_id, continuation, lambda context: context.update_activity(update))
+
+        host.board.track(host.board.refresh(write, notice.reference.conversation.id))
     return JSONResponse({"state": state})
 
 
-def build_app(api, *, reference=False, caller=None, clock=time.monotonic, sleep=asyncio.sleep):
-    """``caller``: the identity whose invocations are notices to send (``FA_TEAMS_RELAY_NOTIFY_CALLER``)."""
+def build_app(api, *, reference=False, caller=None, mode="execute", clock=time.monotonic, sleep=asyncio.sleep):
+    """``caller``: the identity whose invocations are notices to send (``FA_TEAMS_RELAY_NOTIFY_CALLER``). ``mode``:
+    the buttons new cards get (``FA_TEAMS_RELAY_BUTTON_MODE``); presses of either kind are always taken."""
     host = Host()
+    host.board = board = Board(clock, sleep)
     app = host.agent_app
     app.options.typing = TypingOptions(interval_ms=POLL_SECONDS * 1000)
 
     @app.activity("message")
     async def message(context, state):
-        await on_message(api, context, reference=reference, clock=clock, sleep=sleep)
+        await on_message(api, context, board=board, reference=reference, mode=mode, clock=clock, sleep=sleep)
+
+    @app.invoke(ACTION_INVOKE)
+    async def action(context, state):
+        await on_invoke(api, board, host, context, reference=reference, mode=mode, clock=clock, sleep=sleep)
 
     if caller:
         @host.invoke_handler
         async def invocation(request):
-            return await on_invocation(host, request, caller, sleep=sleep)
+            return await on_invocation(host, request, caller, mode=mode, sleep=sleep)
 
     return host
 
@@ -452,7 +1013,7 @@ def main():
     reference = send_reference(os.environ)
     credential = ManagedIdentityCredential(client_id=os.environ.get("AZURE_CLIENT_ID") or None)
     build_app(FaApi(os.environ["BEHAVIOR_API_URL"], os.environ["BEHAVIOR_API_AUDIENCE"], credential),
-              reference=reference, caller=notify_caller(os.environ)).run()
+              reference=reference, caller=notify_caller(os.environ), mode=button_mode(os.environ)).run()
 
 
 if __name__ == "__main__":

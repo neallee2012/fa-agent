@@ -1251,8 +1251,10 @@ def install_boundary(app, boundary, console, onboarding):
 
 def install_feature_routes(app, boundary, agents, requested_console):
     from .desktop import install_desktop_routes
+    from .mermaid import install_mermaid_routes
     install_desktop_routes(app, agents=agents, origin=boundary.origin, cookie=boundary.cookie,
                            cookie_name=boundary.cookie_name, remote=boundary.remote)
+    install_mermaid_routes(app)
     install_hitl_routes(app, requested_console)
     install_group_routes(app, requested_console)
     install_question_routes(app, requested_console)

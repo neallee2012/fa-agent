@@ -40,6 +40,7 @@
 - **允許背景卡**：不寫 `TeamsPending`。回合還在跑時回「這一輪還在跑，完成後結果在工作台。」；280 秒內結束時回結果。
 - **又出新卡**：背景回合的卡不印代碼，回「這一輪又有一步需要你批准，內容和代碼會另外送到這裡；也可以到工作台處理。」。代碼只出現在完整顯示過內容的通知裡。
 - Teams 和工作台寫的是同一張卡、同一條 CAS，先寫入的勝出，工具只執行一次（N9）。
+- **卡片按鈕（2026-12-04，CODE/offline，dev 未驗）**：Activity relay 在通知後每張卡另送一則附「允許」「拒絕」按鈕的 Adaptive Card；按下時 relay 送的 `RelayDecision` 和打字「允許／拒絕 代碼」完全相同，所以走同一條 `/decisions`：主人取自平台 header、relay 白名單、只認這個 relay 送出且顯示代碼的背景卡、ETag／CAS 只寫一次、過期照拒。沒有新路由、沒有新旗標。代碼是 pending id 的 6 位摘要，不是秘密，按鈕和打字一樣。`RelayReply` 多一個可省略的 `card`（`allowed`／`denied`／`handled`／`expired`，`None` 時不輸出），relay 據此改被按的卡：已存這個選擇（含同一選擇再送、工作台「依規則允許」對允許）回 `allowed`／`denied`，相反選擇或規則已放行回 `handled`，過期回 `expired`；其他回覆（找不到、重複、到工作台、重送、拒絕身分等）不帶，按鈕保持能按。舊 relay 忽略這個欄位；舊 API 不送，新 relay 就把按鈕還回去。
 - **送出通知的那一片（PR4）合併前**：沒有任何 `CardNotice` 會變成 `sent`，所以旗標開著時，背景卡在 Teams 一律只能到工作台處理。
 - 實際驗證：`tests/shared_context/test_native_teams_relay_background.py`（真 HITL 服務與 CAS、真排程回合的 `NativeHitlRuntime`；Table、Hosted、模型是替身）。沒有在 dev 跑過。
 
@@ -63,7 +64,7 @@
 
 依 ADR-0020 第 3 節「誰觸發」與 1～5 步。旗標 `FA_NATIVE_HITL_RESULT_NOTICE=1`，API 與 Hosted 各讀自己的一份；Hosted 這一份已加進 `behavior_agent_versions._ENVIRONMENT_FLAGS`。關的時候 API 不裝路由，Hosted 不啟動回報，行為和第六片相同。**部署順序**：API 先；Hosted 先開也安全，打到舊 API 收 404，記一行 log 就停。
 
-- **Hosted**：`notify_terminal` 跑完 `finish_turn` 與每個 `provider.on_terminal` 之後，不是 handoff、而且回合不是真人回合（排程、轉交、告警），才啟動自己的 task `fa-native-result-notice-v1`（每個 RID 一個 task ID，重跑只會找到同一個）。task 先查這個回合（接續回合用 `original_chain` 連同原回合）有沒有批准卡，沒有就不送；有就 `POST /native-hitl/v1/result-notices`，body 只有 `NativeHitlTurn`（`agent_id`、`conversation_id`、`request_id`），Agent token，限時 10 秒。回 `inline` 或 `sending`、5xx、逾時時丟 `ResultNoticePending`，只重跑這個 task（15、30、60 秒，之後每 120 秒，合計 10 次，最後一次只記 log 不丟）；4xx（含舊 API 的 404）記 `NATIVE_HITL_RESULT_NOTICE_UNSENT` 就停。這些都不經 `_deliver_notifications` 的通用例外，所以不會記成 `FA_NATIVE_USAGE_PENDING` 或 `NATIVE_POST_TURN_UNKNOWN`，回合回條維持原狀。
+- **Hosted**：`notify_terminal` 跑完 `finish_turn` 與每個 `provider.on_terminal` 之後，不是 handoff、而且回合不是真人回合（排程、轉交、告警），才啟動自己的 task `fa-native-result-notice-v1`（每個 RID 一個 task ID，重跑只會找到同一個）。task 先查這個回合（接續回合用 `original_chain` 連同原回合）有沒有批准卡，沒有就不送；有就 `POST /native-hitl/v1/result-notices`，body 只有 `NativeHitlTurn`（`agent_id`、`conversation_id`、`request_id`），Agent token，限時 10 秒。回 `inline` 或 `sending`、5xx、逾時時丟 `ResultNoticePending`，只重跑這個 task（15、30、60 秒，之後每 120 秒，合計 10 次，最後一次只記 log 不丟）；412、429 和 5xx 一樣稍後再報（API 側每次送出都先搶 `ResultNotice` 的 ETag claim，最多 3 次、claim 還剩 90 秒以上才送，所以同一次 claim 的租約內重報不會重送；relay 結果不明時，租約過後下一次回報會再送，最多 3 次）；404（舊 API 沒有這條路由）與其他 4xx 記 `NATIVE_HITL_RESULT_NOTICE_UNSENT` 就停。這些都不經 `_deliver_notifications` 的通用例外，所以不會記成 `FA_NATIVE_USAGE_PENDING` 或 `NATIVE_POST_TURN_UNKNOWN`，回合回條維持原狀。
 - **API 路由**（`native_result_event.py`，API-only，只裝在主 composition，需要 `FA_NATIVE_HITL_CARD_NOTICE=1`、`FA_NATIVE_HITL_ENABLED=1` 與 Team data Table）：先以呼叫者身分讀這個回合的批准卡頁，別的 Agent、別的 Team 是既有的 403 `NATIVE_HITL_SCOPE_DENIED`，Team 主人呼叫回 403 `NATIVE_HITL_AGENT_ONLY`。再以 Team 主人身分經 native turn gateway 讀回合；還沒結束回 409 `RESULT_NOTICE_NOT_ENDED`，不寫列。
 - **202 的 `state`**：沒有列時，接續鏈裡有一張卡的 `CardNotice` 為 `sent`、而且卡片存的決定是允許（`allow_once` 或 `allow_rule`），才 create-only 建 `sending` 並回 `sending`；否則回 `not_needed`，什麼都不寫（從沒通知過 Teams 的卡、拒絕、沒有決定都是這樣）。有列時照 `ResultNotices.claim`：`inline` 在 `until`＋30 秒內回 `inline`；過了就接手送出；`sending` 租約 120 秒，最多 3 次後 `gave_up`（`failed`）；`sent`／`gave_up` 原樣回。兩個 API 副本同時收到，只有建成或 CAS 成功的那一個呼叫 relay。
 - **送出**：回 202 之後的 background task 重讀回合，用和 `/decisions` 相同的讀法與 `result_text` 組字（`ended_reply`，未完成的回合送「這一輪沒有完成，請到工作台查看。」），經第四片的 `NotifyRelayClient` 呼叫 `FA_TEAMS_NOTIFY_RELAYS` 的 relay，body `{"kind": "result", "reference", "text"}`。map 裡這位 Agent 的 relay 不是列記的 `relay_oid`、或沒有主人的 `TeamsReach`，標 `gave_up`（`no_reference`），不取 token、不呼叫。relay 回 `sent` 才 CAS 成 `sent`（`via = proactive`、`shape`）；`blocked` 標 `gave_up`（`blocked`）；其他情況留給租約，Hosted 下一次回報再接手。只有仍是同一次認領、租約還剩 90 秒以上才呼叫。
@@ -579,7 +580,7 @@ commit 成功後才把 `complete_for` 設成新 SID、`complete_since` 設成這
   - **寫入。** 只在主人核對通過之後，而且呼叫的 relay 正是這個 Agent 在 map 裡登錄的那一個，才寫 Team partition（和 `TeamsChat` 同一個）
     的 `TeamsReach` 列：key＝`tz-`＋sha256(relay oid|agent_id|主人 oid) 前 40 碼，`{schema, key, agent_id, reference, at}`。只用 ETag CAS
     建立或改，不刪；位址相同不寫，`at` 比自己新的列不蓋。寫入失敗只記 `FA_TEAMS_REACH_SKIPPED code=…`，回覆不受影響。
-  - **退版。** relay 開著 `FA_TEAMS_RELAY_SEND_REFERENCE=1` 時，API 不能退回這一片之前的版本（舊 API 對帶 `reference` 的 body 回 422，個人聊天的訊息都送不進去）；要退 API，先關 relay 的旗標。`at` 是最後一次寫入的時間，不是訊息時間。
+  - **退版。** relay 開著 `FA_TEAMS_RELAY_SEND_REFERENCE=1` 時，API 不能退回這一片之前的版本（舊 API 對帶 `reference` 的 body 回 422，個人聊天的訊息都送不進去）；要退 API，先關 relay 的旗標：新建一個沒有 `FA_TEAMS_RELAY_SEND_REFERENCE` 的 relay 版本，確認新 relay 版本已在服務個人聊天訊息（舊版 relay 的暖機工作階段閒置 300 秒才會消失），再把 API 退到第二片（#1403）之前的版本。`at` 是最後一次寫入的時間，不是訊息時間。
 - **補上先前的回覆（2026-10-14）。** relay 等到上限就結束（舊的 Responses 版 110 秒，TA1 的 Activity 版 280 秒），之後完成的回覆原本只在工作台。只有請求帶 header
   `X-FA-Relay-Ack: 1`（會 ack 的 relay，且只在一對一對話帶它，見 [relay README](../fa-teams-relay/README.md)）時才做下面這些；沒有這個 header 時不記錄、不附加，回覆和之前完全一樣
   （舊 relay 永遠不 ack，記了只會每則一直重附）。API 回某個回合 `running`（或 `needs_approval`、或拒絕後回合仍在跑）時，

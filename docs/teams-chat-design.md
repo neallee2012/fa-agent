@@ -174,7 +174,7 @@ sequenceDiagram
   - 每則 Teams 訊息有自己的決定 ID（含 chat_id、activity_id 與當下規則版本），relay 輪詢沿用同一個 ID；輪詢期間主人改了規則時換成新規則版本的 ID，仍只寫同一個選擇；同一個 ID 遇到回應未知只讀原紀錄，不重送。決定寫入時被別的寫入搶先（412 `BEHAVIOR_CONFLICT`，含規則剛換版後的第二次）而卡片仍在等，回「這次沒有送成，請再傳一次同樣的指令。」；Neal 再打一次是新的明確決定，用新的 ID。
   - 成功後回原回合的狀態（`running`／`done`／`failed`，沿用既有文字）；拒絕時回合還在跑就回「已拒絕，這一步沒有執行。」。relay 約每 3 秒重送同一個 body，直到最終狀態或既有的等待上限（Activity 版 280 秒；舊 Responses 版 110 秒），沿用既有的「還在跑」／「暫時無法確認」文字，沒有第二套等待規則。
   - 排程提案（routine）卡的允許會先寫排程定義，仍只能到工作台處理。排程、告警、轉交回合出的工具批准卡（背景卡）不是排程提案卡：原本不在下面信任邊的範圍內（但程式沒有依 `wait` 擋，見 ADR-0020 第 3 節）；第五片之後限通知已在這個 relay 完整顯示過的卡（上面的找卡規則），預設關、dev 未驗。提問「助理有問題要問你，請到工作台回答，結果會在工作台。」與 Connect 卡「需要連線，請到工作台處理，結果會在工作台。」維持只能在工作台。回合照 #751 一直等主人。
-  - Adaptive Card 已探測，被平台擋下：2026-10-11 在 dev，只回 activity 的 hosted agent 一直沒進 Running（"Agent ... is not in Running state yet"），所以 v1 不在 Teams 出卡。
+  - Adaptive Card 已探測，被平台擋下：2026-10-11 在 dev，只回 activity 的 hosted agent 一直沒進 Running（"Agent ... is not in Running state yet"），所以 v1 不在 Teams 出卡。這是舊 Responses relay 的結果。Activity relay（TA1）從 2026-12-04 起，對 [ADR-0020](adr/0020-pending-card-notify.md) 的背景卡通知另送每張卡一則附「允許」「拒絕」按鈕的 Adaptive Card；按下送出和打字完全相同的 `/decisions` body（ADR-0020 第 3 節「按鈕」）。互動回合的批准仍是文字代碼。dev 未驗。
 - **停止。** v1 不支援。Teams 的 Stop 鍵會不會觸發 relay 的 `cancellation_signal` 還沒測（已實測時沒按）。T2 用 echo 探針 `sleep 60` 按一次 Stop（不花模型錢）；如果會觸發，之後一個小切片把它接到既有的 `/work-policy/v1/responses-turns/cancel`，帶同一個 RID。
 
 ### 信任：多出來的一條邊

@@ -1,6 +1,7 @@
 """The relay's real ASGI app (Foundry Activity host) against a fake FA API and a fake Bot Connector; no Azure, Teams or
 model. Run with the relay's pinned packages (src/fa-teams-relay/requirements.txt) plus pytest."""
 
+import asyncio
 import importlib.util
 import json
 from pathlib import Path
@@ -61,11 +62,22 @@ class Clock:
 
 
 class Connector:
-    """Where the adapter hands activities to the Bot Connector; activity types in ``fail`` raise instead, and "final"
-    fails only a message that closes a stream."""
+    """Where the adapter hands activities to the Bot Connector; activity types in ``fail`` raise instead, "final"
+    fails only a message that closes a stream and "update" every card update. ``script`` plays the next card updates:
+    "fail" raises, "hang" never answers. ``at`` is the clock reading of each update Teams took."""
 
-    def __init__(self):
-        self.sent, self.fail = [], set()
+    def __init__(self, clock):
+        self.sent, self.fail, self.updates, self.script, self.at, self.clock = [], set(), [], [], [], clock
+
+    async def update(self, context, activity):
+        step = self.script.pop(0) if self.script else None
+        if "update" in self.fail or step == "fail":
+            raise RuntimeError("synthetic Bot Connector failure")
+        if step == "hang":
+            await asyncio.sleep(30)
+        self.updates.append(activity)
+        self.at.append(self.clock())
+        return ResourceResponse(id=activity.id)
 
     async def __call__(self, context, activities):
         for activity in activities:
@@ -96,21 +108,27 @@ def chat(tmp_path, monkeypatch):
     clients = []
 
     def start(*replies, reference=False):
-        fake, clock, connector = FakeApi(*replies), Clock(), Connector()
+        fake, clock = FakeApi(*replies), Clock()
+        connector = Connector(clock)
         api = relay_main.FaApi(API, AUDIENCE, Credential(), transport=httpx.MockTransport(fake))
         host = relay_main.build_app(api, reference=reference, clock=clock, sleep=clock.sleep)
         host.adapter.send_activities = connector
+        host.adapter.update_activity = connector.update
         client = TestClient(host).__enter__()
         clients.append(client)
 
         def say(text="今天的待辦？", *, activity="act-1", user=OWNER, conversation=CHAT, kind="personal",
-                attachments=None, tenant=TENANT):
+                attachments=None, tenant=TENANT, value=None, reply_to=None):
             connector.sent.clear()
-            body = {"type": "message", "id": activity, "text": text, "channelId": "msteams",
+            connector.updates.clear()
+            connector.at.clear()
+            body = {"type": "message", "id": activity, **({} if text is None else {"text": text}), "channelId": "msteams",
                     "serviceUrl": "https://smba.example.test/teams/", "from": {"id": "29:user"},
                     "recipient": {"id": "28:relay"}, "conversation": {
                         "id": conversation, "conversationType": kind, **({"tenantId": tenant} if tenant else {})},
-                    **({} if attachments is None else {"attachments": attachments})}
+                    **({} if attachments is None else {"attachments": attachments}),
+                    **({} if value is None else {"value": value}),
+                    **({} if reply_to is None else {"replyToId": reply_to})}
             response = client.post("/activity/messages", json=body,
                                    headers={} if user is None else {"x-agent-user-id": user})
             assert response.status_code == 202, response.text
@@ -479,3 +497,211 @@ def test_the_flag_is_off_unless_set_to_1(value, expected):
 def test_any_other_flag_value_stops_startup(value):
     with pytest.raises(ValueError, match=relay_main.SEND_REFERENCE_ENV):
         relay_main.send_reference({relay_main.SEND_REFERENCE_ENV: value})
+
+
+# ADR-0020 §3: a card button press (Action.Submit) arrives as a message whose value is the button's data, with no text.
+CARD_MESSAGE = "card-msg-1"
+
+
+def press(choice="allow_once", code="123456", **extra):
+    return {"fa_choice": choice, "code": code, **extra}
+
+
+TYPED = "也可以回覆「允許 123456」或「拒絕 123456」。"
+
+
+def card_lines(update):
+    [attachment] = update.attachments
+    assert attachment.content_type == "application/vnd.microsoft.card.adaptive"
+    return [run["text"] for block in attachment.content["body"] for run in block["inlines"]]
+
+
+def card_buttons(update):
+    return [(action["title"], action["data"]) for action in update.attachments[0].content.get("actions", ())]
+
+
+def decided(card, text="已拒絕，這一步沒有執行。", state="done"):
+    return 200, {"state": state, "text": text, **({} if card is None else {"card": card})}
+
+
+@pytest.mark.parametrize("choice,typed", [("allow_once", "允許 123456"), ("deny", "拒絕 123456")])
+@pytest.mark.parametrize("reference", [False, True])
+def test_a_press_sends_exactly_the_body_the_typed_command_sends(chat, choice, typed, reference):
+    typing = chat((200, {"state": "done", "text": "好。"}), reference=reference)
+    typing.say(typed)
+    pressing = chat((200, {"state": "done", "text": "好。"}), reference=reference)
+    assert pressing.say(None, value=press(choice), reply_to=CARD_MESSAGE) == "好。"
+    assert pressing.fake.paths == typing.fake.paths == ["/teams-relay/v1/decisions"]
+    assert pressing.fake.posts == typing.fake.posts
+    assert pressing.fake.acks == typing.fake.acks == [["1"]]
+
+
+def test_only_the_choice_and_code_of_the_button_data_are_read(chat):
+    case = chat((200, {"state": "done", "text": "好。"}))
+    value = {**press(), "user_oid": "0e0e0e0e-0000-4000-8000-0000000000cc", "tool": "shell", "pending_id": "a" * 64,
+             "chat_id": "a:other", "choice": "deny", "activity_id": "act-9"}
+    case.say(None, value=value, reply_to=CARD_MESSAGE)
+    assert case.fake.posts == [("Bearer synthetic-relay-token", {
+        "activity_id": "act-1", "chat_id": CHAT, "user_oid": OWNER, "choice": "allow_once", "code": "123456"})]
+
+
+@pytest.mark.parametrize("value", [
+    press(code=123456), press(code="12345"), press(code="1234567"), press(code="１２３４５６"), press(code="1" * 100_000),
+    press(code=None), press(choice="allow_rule"), press(choice="允許"), press(choice=["allow_once"]),
+    press(choice={"allow_once": 1}), {"code": "123456"}, {"fa_choice": "deny"}, [press()], "允許 123456", 123456,
+    {"action": press()}],
+    ids=["int-code", "5-digits", "7-digits", "fullwidth", "oversized", "null-code", "rule", "chinese-choice",
+         "list-choice", "dict-choice", "no-choice", "no-code", "list", "string", "number", "nested"])
+def test_any_other_button_data_sends_nothing(chat, value):
+    case = chat((200, {"state": "done", "text": "unused"}))
+    assert case.say(None, value=value, reply_to=CARD_MESSAGE) == "v1 只收文字。"
+    assert case.fake.posts == [] and case.connector.updates == []
+    assert case.say("今天的待辦？", value=value, reply_to=CARD_MESSAGE) == "unused"
+    assert case.fake.paths == ["/teams-relay/v1/turns"] and case.connector.updates == []
+
+
+def test_a_press_without_the_platforms_user_is_refused_without_calling_the_api(chat):
+    case = chat((200, {"state": "done", "text": "unused"}))
+    value = press(user_oid=OWNER)
+    assert case.say(None, value=value, reply_to=CARD_MESSAGE, user=None) == "這個助理只回應它的主人。"
+    assert case.fake.posts == [] and case.connector.updates == []
+
+
+def test_a_typed_command_wins_over_button_data_and_other_text_does_not(chat):
+    case = chat((200, {"state": "done", "text": "好。"}))
+    case.say("拒絕 654321", value=press(), reply_to=CARD_MESSAGE)
+    assert case.fake.posts[-1][1]["choice"] == "deny" and case.fake.posts[-1][1]["code"] == "654321"
+    assert case.connector.updates == []
+    for text in ("好", "/foundry_new_preview"):
+        case.say(text, value=press(), reply_to=CARD_MESSAGE)
+        assert case.fake.paths[-1] == "/teams-relay/v1/decisions"
+        assert case.fake.posts[-1][1]["choice"] == "allow_once" and case.fake.posts[-1][1]["code"] == "123456"
+
+
+@pytest.mark.parametrize("card,line", [("allowed", "✅ 已允許（代碼 123456）"), ("denied", "⛔ 已拒絕（代碼 123456）"),
+                                       ("handled", "已處理過（代碼 123456）"), ("expired", "已過期（代碼 123456）")])
+def test_the_pressed_card_loses_its_buttons_at_once_and_then_shows_what_the_api_decided(chat, card, line):
+    case = chat(running(), decided(card))
+    assert case.say(None, value=press(), reply_to=CARD_MESSAGE) == "已拒絕，這一步沒有執行。"
+    working, final = case.connector.updates
+    assert working.id == final.id == CARD_MESSAGE
+    assert card_lines(working) == ["處理中…（代碼 123456）", TYPED] and card_buttons(working) == []
+    assert card_lines(final) == [line] and card_buttons(final) == []
+
+
+@pytest.mark.parametrize("replies", [
+    [decided(None, "這次沒有送成，請再傳一次同樣的指令。", "failed")],
+    [decided(None, "這個代碼沒有對應的待批准項目（可能已處理或過期）。", "failed")],
+    [(403, {"error": {"code": "TEAMS_RELAY_DENIED"}})],
+    [None],
+    [decided("bogus", "好。")],
+], ids=["retry", "no-card", "403", "unreachable", "unknown-card"])
+def test_a_press_that_decided_nothing_gives_the_card_its_buttons_back(chat, replies):
+    case = chat(*replies)
+    case.say(None, value=press("deny"), reply_to=CARD_MESSAGE)
+    final = case.connector.updates[-1]
+    assert final.id == CARD_MESSAGE
+    assert card_buttons(final) == [("允許", press("allow_once")), ("拒絕", press("deny"))]
+    assert TYPED in card_lines(final)
+
+
+def test_a_card_decided_while_its_turn_still_runs_shows_decided_at_the_first_poll_and_only_once(chat):
+    case = chat((200, {"state": "running", "text": STILL_RUNNING, "card": "allowed"}))
+    assert case.say(None, value=press(), reply_to=CARD_MESSAGE) == STILL_RUNNING
+    assert len(case.fake.posts) == POLLS
+    assert [card_lines(update) for update in case.connector.updates] == [
+        ["處理中…（代碼 123456）", TYPED], ["✅ 已允許（代碼 123456）"]]
+    assert case.connector.at == [1000.0, 1000.0]
+
+
+def test_a_decided_card_that_failed_to_show_while_running_is_shown_again_at_the_end(chat):
+    case = chat((200, {"state": "running", "text": STILL_RUNNING, "card": "allowed"}),
+                decided(None, "好。"))
+    case.connector.script = [None, "fail", "fail"]
+    assert case.say(None, value=press(), reply_to=CARD_MESSAGE) == "好。"
+    assert [card_lines(update) for update in case.connector.updates] == [
+        ["處理中…（代碼 123456）", TYPED], ["✅ 已允許（代碼 123456）"]]
+
+
+@pytest.mark.parametrize("later", [
+    [running()],
+    [running(), (409, {"error": "conflict"})],
+    [decided(None, "好。")],
+], ids=["poll-without-card", "4xx-after-confirmed", "final-without-card"])
+def test_a_confirmed_card_state_sticks_through_later_polls_without_it(chat, later):
+    case = chat((200, {"state": "running", "text": STILL_RUNNING, "card": "allowed"}), *later)
+    text = case.say(None, value=press(), reply_to=CARD_MESSAGE)
+    assert text != UNCONFIRMED
+    assert [card_lines(update) for update in case.connector.updates] == [
+        ["處理中…（代碼 123456）", TYPED], ["✅ 已允許（代碼 123456）"]]
+    assert all(card_buttons(update) == [] for update in case.connector.updates)
+
+
+def test_a_hung_card_update_never_holds_back_the_decision_and_is_tried_twice(chat, monkeypatch, capsys):
+    monkeypatch.setattr(relay_main, "WORKING_SECONDS", 0.05)
+    monkeypatch.setattr(relay_main, "UPDATE_SECONDS", 0.05)
+    case = chat(decided("denied"))
+    case.connector.script = ["hang", "hang", None]
+    assert case.say(None, value=press("deny"), reply_to=CARD_MESSAGE) == "已拒絕，這一步沒有執行。"
+    assert case.fake.paths == ["/teams-relay/v1/decisions"]
+    assert [card_lines(update) for update in case.connector.updates] == [["⛔ 已拒絕（代碼 123456）"]]
+    assert capsys.readouterr().out.count("FA_RELAY_CARD_UPDATE_FAILED error=TimeoutError") == 2
+
+
+def test_the_processing_card_bound_is_short_and_the_decided_card_bound_is_short_too():
+    assert relay_main.WORKING_SECONDS <= 5 and relay_main.UPDATE_SECONDS <= 10
+
+
+def test_a_press_the_api_refused_leaves_the_card_at_processing_with_its_typed_line(chat, capsys):
+    case = chat(decided(None, "這個助理只回應它的主人。", "refused"))
+    assert case.say(None, value=press("deny"), reply_to=CARD_MESSAGE) == "這個助理只回應它的主人。"
+    [working] = case.connector.updates
+    assert card_lines(working) == ["處理中…（代碼 123456）", TYPED] and card_buttons(working) == []
+    assert "FA_RELAY_CARD_REFUSED" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("kind", ["groupChat", "channel"])
+def test_a_press_outside_a_one_to_one_chat_decides_as_typed_but_edits_no_message(chat, kind):
+    case = chat(decided("allowed", "好。"))
+    assert case.say(None, value=press(), reply_to=CARD_MESSAGE, kind=kind, conversation=GROUP) == "好。"
+    assert case.fake.paths == ["/teams-relay/v1/decisions"] and case.connector.updates == []
+
+
+def test_a_typed_command_with_a_file_gets_the_text_only_answer_as_before_buttons(chat):
+    case = chat(decided("allowed", "unused"))
+    assert case.say("允許 123456", attachments=[IMAGE], reply_to=CARD_MESSAGE) == "v1 只收文字。"
+    assert case.fake.posts == [] and case.connector.updates == []
+    assert case.say("允許 123456", attachments=[HTML]) == "unused"
+    assert case.fake.paths == ["/teams-relay/v1/decisions"]
+
+
+def test_a_second_press_goes_to_the_api_with_its_own_activity_and_shows_the_same_result(chat):
+    case = chat(decided("allowed", "三件事。"))
+    first = case.say(None, value=press(), reply_to=CARD_MESSAGE, activity="act-1")
+    first_card = card_lines(case.connector.updates[-1])
+    second = case.say(None, value=press(), reply_to=CARD_MESSAGE, activity="act-2")
+    assert first == second == "三件事。"
+    assert [body["activity_id"] for _, body in case.fake.posts] == ["act-1", "act-2"]
+    assert first_card == card_lines(case.connector.updates[-1]) == ["✅ 已允許（代碼 123456）"]
+
+
+def test_a_failed_card_update_never_holds_back_the_reply_or_its_acknowledgement(chat, capsys):
+    case = chat((200, {"state": "done", "text": CAUGHT_UP, "confirm": RIDS, "card": "allowed"}), (200, {"cleared": 2}))
+    case.connector.fail = {"update"}
+    assert case.say(None, value=press(), reply_to=CARD_MESSAGE) == CAUGHT_UP
+    assert case.fake.paths == ["/teams-relay/v1/decisions", "/teams-relay/v1/acks"]
+    out = capsys.readouterr().out
+    # One try for 處理中, two for the decided card.
+    assert out.count("FA_RELAY_CARD_UPDATE_FAILED error=RuntimeError") == 3 and "123456" not in out
+
+
+def test_a_press_without_the_card_message_id_still_decides_and_updates_nothing(chat):
+    case = chat(decided("denied"))
+    assert case.say(None, value=press("deny")) == "已拒絕，這一步沒有執行。"
+    assert case.fake.paths == ["/teams-relay/v1/decisions"] and case.connector.updates == []
+
+
+def test_a_typed_command_updates_no_card(chat):
+    case = chat(decided("allowed", "好。"))
+    assert case.say("允許 123456", reply_to=CARD_MESSAGE) == "好。"
+    assert case.connector.updates == []

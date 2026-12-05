@@ -142,8 +142,10 @@ NOTICE_WORKBENCH_NO_URL = "也可以到工作台處理。"
 
 
 def visible(value):
-    """The relay's escaping: control and format characters written as ``\\uXXXX`` (each grows to six characters)."""
-    return "".join(f"\\u{ord(char):04x}" if unicodedata.category(char) in {"Cc", "Cf"} else char for char in value)
+    """The relay's escaping: control, format and line/paragraph separator characters written as ``\\uXXXX`` (each
+    grows to six characters)."""
+    return "".join(f"\\u{ord(char):04x}" if unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"} else char
+                   for char in value)
 
 
 def notice_text(cards, more, workbench_url):

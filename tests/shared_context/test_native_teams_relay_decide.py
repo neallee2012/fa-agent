@@ -46,7 +46,7 @@ def test_the_same_choice_again_is_the_same_turn_and_the_other_choice_is_already_
     again, _ = relay._decide(c.owner, "native-a", "cid-one", decision(code, "deny"), personal=True)
     assert first == again and first.request_id == "rid-a"
     opposite, _ = relay._decide(c.owner, "native-a", "cid-one", decision(code, "allow_once"), personal=True)
-    assert opposite == RelayReply(state="failed", text="這個項目已處理過。")
+    assert opposite == RelayReply(state="failed", text="這個項目已處理過。", card="denied")
     assert read(c, a["pending_id"]).json()["status"] == "deny"
 
 
@@ -57,7 +57,7 @@ def test_an_expired_card_and_a_card_of_another_conversation_are_refused(attentio
     assert relay._decide(c.owner, "native-a", "cid-other", decision(code), personal=True) == (NO_CARD, False)
     c.now += timedelta(minutes=11)
     assert relay._decide(c.owner, "native-a", "cid-one", decision(code), personal=True) == (RelayReply(
-        state="failed", text="這個項目已過期。"), False)
+        state="failed", text="這個項目已過期。", card="expired"), False)
     assert read(c, a["pending_id"]).json()["status"] == "pending"
 
 

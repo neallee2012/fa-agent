@@ -498,6 +498,7 @@ def test_the_api_measures_the_exact_wording_and_escaping_the_relay_sends():
     [api_visible] = [node for node in api.body if isinstance(node, ast.FunctionDef) and node.name == "visible"]
     assert ast.unparse(relay_visible.body[-1]) == ast.unparse(api_visible.body[-1])
     assert native_card_notice.visible("a\nb\u202e") == "a\\u000ab\\u202e"
+    assert native_card_notice.visible("a\u2028b\u2029") == "a\\u2028b\\u2029"
 
 
 def test_one_row_failing_to_settle_still_settles_the_other_cards_in_the_notice(notify):

@@ -128,7 +128,7 @@ def test_a_notified_background_deny_is_recorded_once(attention):
 
 @pytest.mark.parametrize("workbench,answer", [
     ("allow_once", "turn"),
-    ("deny", RelayReply(state="failed", text=HANDLED)),
+    ("deny", RelayReply(state="failed", text=HANDLED, card="denied")),
     (None, RelayReply(state="failed", text=RETRY)),  # an unrelated write wins the commit; the card still waits
 ])
 def test_a_teams_allow_racing_a_workbench_decision_on_a_notified_card_runs_the_tool_at_most_once(
@@ -220,7 +220,7 @@ def test_with_card_notices_off_a_background_card_in_this_chat_is_decided_as_toda
     running_turn(relay)
     relay.hitl.card("a" * 64, rid("act-1"), wait="background")
     assert relay.decide("301355", chat="conv_teams_never_seen").json() == {"state": "failed", "text": NO_CHAT}
-    assert relay.decide("301355").json() == {"state": "running", "text": RUNNING_CATCH_UP}
+    assert relay.decide("301355").json() == {"state": "running", "text": RUNNING_CATCH_UP, "card": "allowed"}
     assert relay.hitl.cards["a" * 64].status == "allow"
     assert [[entry["rid"] for entry in entries] for entries in tp_rows(relay.records).values()] == [[rid("act-1")]]
 
@@ -245,7 +245,7 @@ def test_an_alert_card_is_found_when_notified_even_from_a_chat_never_seen(notice
     assert c.decide("000000", chat="conv_teams_c").json() == {"state": "failed", "text": NO_CHAT}
     assert c.hitl.submitted == []
     notify_route(c, "c" * 64)
-    assert c.decide("698122", chat="conv_teams_c", activity="act-3").json() == {"state": "running", "text": RUNNING}
+    assert c.decide("698122", chat="conv_teams_c", activity="act-3").json() == {"state": "running", "text": RUNNING, "card": "allowed"}
     [(_, decided)] = c.hitl.submitted
     assert decided.pending_id == "c" * 64 and decided.choice == "allow_once"
     assert tp_rows(c.records) == {}
@@ -256,35 +256,35 @@ def test_an_interactive_card_with_card_notices_on_is_decided_as_today(notices_on
     running_turn(c)
     c.hitl.card("a" * 64, rid("act-1"))
     assert c.decide("301355", chat="conv_teams_never_seen").json() == {"state": "failed", "text": NO_CHAT}
-    assert c.decide("301355").json() == {"state": "running", "text": RUNNING_CATCH_UP}
+    assert c.decide("301355").json() == {"state": "running", "text": RUNNING_CATCH_UP, "card": "allowed"}
     assert [[entry["rid"] for entry in entries] for entries in tp_rows(c.records).values()] == [[rid("act-1")]]
 
 
 def test_a_notified_background_deny_never_carries_the_result(notified):
     c = notified
-    assert c.decide("301355", "deny").json() == {"state": "done", "text": DENIED}
+    assert c.decide("301355", "deny").json() == {"state": "done", "text": DENIED, "card": "denied"}
     complete(c.env, rid("act-1"), "好，我沒有做。")
-    assert c.decide("301355", "deny").json() == {"state": "done", "text": DENIED}
-    assert c.decide("301355", "deny", activity="act-3").json() == {"state": "done", "text": DENIED}
+    assert c.decide("301355", "deny").json() == {"state": "done", "text": DENIED, "card": "denied"}
+    assert c.decide("301355", "deny", activity="act-3").json() == {"state": "done", "text": DENIED, "card": "denied"}
     assert len(c.hitl.submitted) == 1 and c.hitl.cards["a" * 64].status == "deny"
     assert tp_rows(c.records) == {}
 
 
 def test_a_notified_background_allow_is_never_recorded_for_the_next_message(notified):
     c = notified
-    assert c.decide("301355").json() == {"state": "running", "text": RUNNING}
+    assert c.decide("301355").json() == {"state": "running", "text": RUNNING, "card": "allowed"}
     assert tp_rows(c.records) == {}
     complete(c.env, rid("act-1"), "三件事。")
-    assert c.decide("301355").json() == {"state": "done", "text": "三件事。"}
+    assert c.decide("301355").json() == {"state": "done", "text": "三件事。", "card": "allowed"}
     assert len(c.hitl.submitted) == 1 and tp_rows(c.records) == {}
 
 
 def test_a_new_background_card_after_the_allow_is_announced_without_its_code(notified):
     c = notified
-    assert c.decide("301355").json() == {"state": "running", "text": RUNNING}
+    assert c.decide("301355").json() == {"state": "running", "text": RUNNING, "card": "allowed"}
     c.hitl.card("b" * 64, rid("act-1"), wait="background")
     reply = c.decide("301355").json()
-    assert reply == {"state": "needs_approval", "text": AGAIN}
+    assert reply == {"state": "needs_approval", "text": AGAIN, "card": "allowed"}
     assert not re.search(r"[0-9]{6}", reply["text"])
     assert tp_rows(c.records) == {}
 
@@ -302,5 +302,5 @@ def test_a_notified_background_card_is_decided_only_from_the_one_to_one_chat(not
     assert c.decide("301355").json() == {"state": "failed", "text": WORKBENCH}
     assert c.hitl.submitted == [] and c.hitl.cards["a" * 64].status == "pending"
     c.acks = True
-    assert c.decide("301355", activity="act-3").json() == {"state": "running", "text": RUNNING}
+    assert c.decide("301355", activity="act-3").json() == {"state": "running", "text": RUNNING, "card": "allowed"}
     assert len(c.hitl.submitted) == 1

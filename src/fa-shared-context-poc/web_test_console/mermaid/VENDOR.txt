@@ -1,0 +1,7 @@
+Vendored mermaid 12.3.0 for the workbench chat UI.
+
+- Package: mermaid@12.3.0 (published 2026-11-03; npm 7-day isolation observed).
+- npm integrity: sha512-4113TdXeLAsMruJ79OpFL5O8+LTFXhQqZ260rF3tgUmiNAtRm4Uume04I+65PRN6yZ69J4f8rVYWW8zRk65UYw==
+- Files: dist/mermaid.esm.min.mjs and dist/chunks/mermaid.esm.min/*.mjs (no source maps), plus LICENSE (MIT). Unmodified.
+- Served same-origin at /mermaid/* as text/javascript. The page loads this only when a closed ```mermaid fence is present.
+- mermaid 12's default layout is elk, which constructs a Worker. The workbench initializes mermaid with layout: dagre so flowcharts do not start that Worker, and suppressErrorRendering so a failed parse does not leave an error graphic on the page. A mermaid.render that does not finish in 8 seconds falls back to the code block. The ELK chunk may still be requested by other diagram types; a Worker on a blob URL is blocked by CSP and those diagrams fall back to the code block.

@@ -30,25 +30,44 @@ def stage_module(filename="ci_deploy.py"):
 
 def test_stage_a_b_and_api_enable_the_approved_hitl_groups_and_reader_catalog():
     stage = json.loads((ROOT / "deploy" / "stage" / "stage.json").read_text(encoding="utf-8"))
-    wanted = {"FA_NATIVE_HITL_ENABLED": "1", "FA_NATIVE_HITL_TTL_SECONDS": "600", "FA_NATIVE_GROUPS_ENABLED": "1"}
+    shared = {"FA_NATIVE_HITL_ENABLED": "1", "FA_NATIVE_GROUPS_ENABLED": "1"}
     # ADR-0006: Neal 2026-10-01 chose the longest idle timeout so fewer turns pay a compute restart.
     assert stage["hosted_idle_timeout_seconds"] == 3600
-    for key, value in wanted.items():
+    # API TTL is the effective card deadline (1800 as on dev); the workbench overlay stays 600.
+    assert stage["api_environment"]["FA_NATIVE_HITL_TTL_SECONDS"] == "1800"
+    assert stage["console_environment"]["FA_NATIVE_HITL_TTL_SECONDS"] == "600"
+    for key, value in shared.items():
         assert stage["api_environment"][key] == value
         assert stage["console_environment"][key] == value
+    assert stage["api_environment"]["FA_NATIVE_HITL_CARD_NOTICE"] == "1"
+    assert stage["api_environment"]["FA_NATIVE_HITL_RESULT_NOTICE"] == "1"
+    assert stage["api_environment"]["FA_TEAMS_RELAY_ENABLED"] == "1"
     # Only the Hosted process reads the Responses flag; the API and the console ask the served definition.
     assert "FA_RESPONSES_ENABLED" not in stage["api_environment"] and "FA_RESPONSES_ENABLED" not in stage["console_environment"]
     # README#typing-prewarm-stage: only the workbench reads FA_CONSOLE_PREWARM (the Hosted ENVs are pinned below).
     assert stage["console_environment"]["FA_CONSOLE_PREWARM"] == "1" and "FA_CONSOLE_PREWARM" not in stage["api_environment"]
+    hosted = {**shared, "FA_NATIVE_HITL_TTL_SECONDS": "600", "FA_RESPONSES_ENABLED": "1",
+              "FA_NATIVE_ROUTINES_ENABLED": "1", "FA_NATIVE_ROUTINE_PROPOSALS": "1",
+              "FA_NATIVE_MODEL_SWITCH": "1"}
     for agent in stage["agents"]:
-        if agent["name"] in {"fa-stage-a", "fa-stage-b"}:
+        if agent["name"] == "fa-stage-a":
             # README#native-routines-stage: A and B offer propose_routine; the API owns the clock and the approvals.
             # README#native-model-switch: Neal 2026-10-14 turned mid-conversation model switching on for stage A and B.
-            assert agent["hosted_environment"] == {**wanted, "FA_RESPONSES_ENABLED": "1",
-                                                   "FA_NATIVE_ROUTINES_ENABLED": "1", "FA_NATIVE_ROUTINE_PROPOSALS": "1",
-                                                   "FA_NATIVE_MODEL_SWITCH": "1"}
+            # v68: only A gets ADR-0020 card/result notices (one Teams relay).
+            assert agent["hosted_environment"] == {**hosted, "FA_NATIVE_HITL_CARD_NOTICE": "1",
+                                                   "FA_NATIVE_HITL_RESULT_NOTICE": "1"}
+        elif agent["name"] == "fa-stage-b":
+            assert agent["hosted_environment"] == hosted
         else:
             assert not agent.get("hosted_environment")
+    agents = json.loads(stage["api_environment"]["FA_TEAMS_RELAY_AGENTS"])
+    relays = json.loads(stage["api_environment"]["FA_TEAMS_NOTIFY_RELAYS"])
+    assert agents == {"00000000-0000-0000-0000-000000000064": "00000000-0000-0000-0000-000000000021"}
+    entry = relays["00000000-0000-0000-0000-000000000021"]
+    assert entry["relay_oid"] == "00000000-0000-0000-0000-000000000064"
+    assert entry["invocations_url"] == (
+        "https://cog-fasample-memory-demo.services.ai.azure.com/api/projects/faexample-stage"
+        "/agents/fa-teams-relay-stage-a/endpoint/protocols/invocations")
     builtins = stage["api_environment"]["FA_CAPABILITY_BUILTINS"].split(",")
     assert "fa-delegate-reader-v1" in builtins and "fa-skill-resources-v1" in builtins
 

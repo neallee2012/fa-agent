@@ -12007,6 +12007,128 @@ test("code spans bind before emphasis and may end with a space",async()=>{
     "an escaped backtick does not open a code span that would hide *b*");
 });
 
+test("closed mermaid fences become a wrap with a code fallback; other fences stay code",async()=>{
+  const source=["說明","","```mermaid","flowchart TB","A[中文<label>]","```","","```bash","echo mermaid","```",""].join("\n");
+  const ui=await open(markdownChat(source)),reply=turnNode(ui).children[3];
+  const wraps=treeOf(reply).filter(node=>node.className==="mermaid-wrap");
+  assert.equal(wraps.length,1);
+  assert.equal(wraps[0].mermaidSource,"flowchart TB\nA[中文<label>]");
+  assert.equal(wraps[0].children[0].tagName,"PRE");
+  assert.equal(wraps[0].children[0].children[0].textContent,"flowchart TB\nA[中文<label>]");
+  const pres=treeOf(reply).filter(node=>node.tagName==="PRE");
+  assert.equal(pres.length,2);
+  assert.equal(pres[1].children[0].textContent,"echo mermaid");
+  assert.equal(ui.text("answer"),source,"the saved answer text itself is unchanged");
+});
+
+test("an unclosed mermaid fence stays a code block and does not load mermaid",async()=>{
+  const ui=await open(markdownChat("ok"));let loads=0;
+  ui.context.importMermaid=async()=>{loads+=1;return {default:{initialize(){},run:async()=>{}}};};
+  ui.render(markdownChat(["```mermaid","flowchart TB","A[未結束]"].join("\n")));
+  await ui.tick();await ui.tick();
+  const reply=turnNode(ui).children[3];
+  assert.equal(treeOf(reply).some(node=>node.className==="mermaid-wrap"),false);
+  assert.equal(treeOf(reply).find(node=>node.tagName==="PRE").children[0].textContent,"flowchart TB\nA[未結束]");
+  assert.equal(loads,0);
+});
+
+test("mermaid is loaded only when a closed mermaid fence is present",async()=>{
+  const ui=await open(markdownChat("ok"));let loads=0;
+  ui.context.importMermaid=async()=>{loads+=1;return {default:{initialize(){},run:async()=>{}}};};
+  ui.render(markdownChat("```bash\nflowchart TB\n```"));
+  await ui.tick();await ui.tick();
+  assert.equal(loads,0);
+  assert.equal(treeOf(turnNode(ui).children[3]).some(node=>node.className==="mermaid-wrap"),false);
+});
+
+test("a successful mermaid parse replaces the fallback with a diagram, including Chinese labels and br",async()=>{
+  const source=["```MERMAID","flowchart TB","subgraph RG[資源群組]","VM[虛擬機<br/>已停止]","end","```"].join("\n");
+  const ui=await open(markdownChat("ok"));let initialized=null,rendered=null;
+  ui.context.importMermaid=async()=>({default:{
+    initialize(options){initialized=options},
+    async render(id,text){
+      rendered=text;
+      return {svg:'<svg xmlns="http://www.w3.org/2000/svg"><title>資源群組</title></svg>'};
+    }}});
+  ui.render(markdownChat(source));
+  await ui.tick();await ui.tick();
+  assert.equal(initialized.securityLevel,"strict");
+  assert.equal(initialized.htmlLabels,false);
+  assert.equal(initialized.startOnLoad,false);
+  assert.equal(initialized.layout,"dagre");
+  assert.equal(initialized.suppressErrorRendering,true);
+  assert.equal(initialized.flowchart.htmlLabels,false);
+  assert.ok(initialized.secure.includes("htmlLabels")&&initialized.secure.includes("layout")&&initialized.secure.includes("dompurifyConfig"));
+  assert.equal(rendered,"flowchart TB\nsubgraph RG[資源群組]\nVM[虛擬機<br/>已停止]\nend");
+  const wrap=treeOf(turnNode(ui).children[3]).find(node=>node.className==="mermaid-wrap");
+  assert.equal(wrap.children[0].tagName,"IMG");
+  assert.equal(wrap.children[0].alt,"圖表");
+  assert.match(wrap.children[0].src,/^data:image\/svg\+xml;charset=utf-8,/);
+  assert.match(decodeURIComponent(wrap.children[0].src.split(",",2)[1]),/<title>資源群組<\/title>/);
+  assert.equal(treeOf(wrap).some(node=>node.tagName==="PRE"),false);
+});
+
+test("a mermaid parse failure keeps the original code block",async()=>{
+  const source="```mermaid\nflowchart TB\nA[壞掉\n```";
+  const ui=await open(markdownChat("ok"));
+  ui.context.importMermaid=async()=>({default:{initialize(){},async render(){throw new Error("parse")}}});
+  ui.render(markdownChat(source));
+  await ui.tick();await ui.tick();
+  const wrap=treeOf(turnNode(ui).children[3]).find(node=>node.className==="mermaid-wrap");
+  assert.equal(wrap.children[0].tagName,"PRE");
+  assert.equal(wrap.children[0].children[0].textContent,"flowchart TB\nA[壞掉");
+});
+
+test("a streamed mermaid update renders only the latest closed diagram",async()=>{
+  const ui=await open(markdownChat("ok"));const seen=[];
+  ui.context.importMermaid=async()=>({default:{
+    initialize(){},
+    async render(id,text){
+      seen.push(text);
+      return {svg:'<svg xmlns="http://www.w3.org/2000/svg"><title>'+text+'</title></svg>'};
+    }}});
+  ui.render(markdownChat("```mermaid\nflowchart TB\nA[一]"));
+  await ui.tick();
+  assert.deepEqual(seen,[]);
+  ui.render(markdownChat("```mermaid\nflowchart TB\nA[二]\n```"));
+  await ui.tick();await ui.tick();
+  assert.deepEqual(seen,["flowchart TB\nA[二]"]);
+  const wrap=treeOf(turnNode(ui).children[3]).find(node=>node.className==="mermaid-wrap");
+  assert.equal(wrap.children[0].tagName,"IMG");
+});
+
+test("a closed mermaid diagram is reused when later stream text arrives",async()=>{
+  const ui=await open(markdownChat("ok"));const seen=[];
+  ui.context.importMermaid=async()=>({default:{
+    initialize(){},
+    async render(id,text){
+      seen.push(text);
+      return {svg:'<svg xmlns="http://www.w3.org/2000/svg"><title>'+text+'</title></svg>'};
+    }}});
+  const closed="```mermaid\nflowchart TB\nA[二]\n```";
+  ui.render(markdownChat(closed));
+  await ui.tick();await ui.tick();
+  assert.deepEqual(seen,["flowchart TB\nA[二]"]);
+  ui.render(markdownChat(closed+"\n\n補充說明"));
+  await ui.tick();await ui.tick();
+  assert.deepEqual(seen,["flowchart TB\nA[二]"],"later text must reuse the cached diagram");
+  const wrap=treeOf(turnNode(ui).children[3]).find(node=>node.className==="mermaid-wrap");
+  assert.equal(wrap.children[0].tagName,"IMG");
+});
+
+test("mermaid output with a script or foreignObject keeps the code fallback",async()=>{
+  const ui=await open(markdownChat("ok"));
+  ui.context.importMermaid=async()=>({default:{
+    initialize(){},
+    async render(){return {svg:'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'}}
+  }});
+  ui.render(markdownChat("```mermaid\nflowchart TB\nA[x]\n```"));
+  await ui.tick();await ui.tick();
+  const wrap=treeOf(turnNode(ui).children[3]).find(node=>node.className==="mermaid-wrap");
+  assert.equal(wrap.children[0].tagName,"PRE");
+  assert.equal(treeOf(wrap).some(node=>node.tagName==="SCRIPT"||node.tagName==="IMG"),false);
+});
+
 test("each saved message shows its saved Taiwan time and copies its original text",async()=>{
   const data=nativeChat("completed"),task=data.tasks[0];
   task.instruction="請整理 **重點**";

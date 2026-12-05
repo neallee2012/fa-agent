@@ -153,16 +153,16 @@ def hr_rows(c):
 def test_a_teams_allow_holds_the_result_as_its_final_reply_and_the_ack_marks_it_sent(results, caplog):
     c = results
     caplog.set_level(logging.DEBUG)
-    assert allow(c) == {"state": "running", "text": LATER}
+    assert allow(c) == {"state": "running", "text": LATER, "card": "allowed"}
     held = row(c)
     assert (held.state, held.by, held.until, held.relay_oid, held.agent_id) == (
         "inline", rid("act-2"), c.at() + timedelta(seconds=280), RELAY, c.env.case.remote.target.agent_id)
     c.now[0] += 30
-    assert allow(c) == {"state": "running", "text": LATER}
+    assert allow(c) == {"state": "running", "text": LATER, "card": "allowed"}
     assert row(c) == held  # a later poll of the same message never moves until
     complete(c.env, TURN, "機密的三件事。")
     reply = allow(c)
-    assert reply == {"state": "done", "text": HEADING + "\n機密的三件事。", "confirm": [TURN]}
+    assert reply == {"state": "done", "text": HEADING + "\n機密的三件事。", "confirm": [TURN], "card": "allowed"}
     # Only the relay that holds the row acknowledges it (an old and a new relay may speak for one Agent).
     assert not c.results.acknowledge(TURN, STRANGER, c.at()) and row(c).state == "inline"
     assert c.ack([TURN]).json() == {"cleared": 1}
@@ -228,12 +228,12 @@ def test_an_ack_racing_the_event_leaves_exactly_one_owner(results):
 def test_running_past_the_relays_wait_says_where_the_result_will_come(results, reference, text):
     c = results
     assert c.decide(CODE_A, activity="act-2", **({"reference": reference} if reference else {})).json() == {
-        "state": "running", "text": text}
+        "state": "running", "text": text, "card": "allowed"}
 
 
 def test_a_relay_not_registered_to_notify_promises_only_the_workbench(responses_api, signing_key, monkeypatch):
     c = notified_case(responses_api, signing_key, monkeypatch, **{NOTIFY_RELAYS_ENV: None})
-    assert allow(c) == {"state": "running", "text": LATER_WORKBENCH}
+    assert allow(c) == {"state": "running", "text": LATER_WORKBENCH, "card": "allowed"}
 
 
 def test_another_card_releases_the_row_at_once_and_its_own_allow_holds_it_again(results):
@@ -241,12 +241,12 @@ def test_another_card_releases_the_row_at_once_and_its_own_allow_holds_it_again(
     allow(c)
     c.hitl.card("b" * 64, TURN, wait="background")
     c.now[0] += 20
-    assert allow(c) == {"state": "needs_approval", "text": AGAIN}
+    assert allow(c) == {"state": "needs_approval", "text": AGAIN, "card": "allowed"}
     released = row(c)
     assert (released.state, released.by, released.until) == ("inline", rid("act-2"), c.at() - timedelta(seconds=30))
     notify_route(c, "b" * 64)
     c.now[0] += 70
-    assert allow(c, CODE_B, "act-3") == {"state": "running", "text": LATER}
+    assert allow(c, CODE_B, "act-3") == {"state": "running", "text": LATER, "card": "allowed"}
     moved = row(c)
     assert (moved.state, moved.by, moved.until) == ("inline", rid("act-3"), c.at() + timedelta(seconds=280))
 
@@ -265,9 +265,9 @@ def test_a_row_the_event_took_answers_that_the_result_comes_on_its_own(results):
     allow(c)
     c.now[0] += 311
     assert c.results.claim(TURN, c.at())[1] == 1
-    assert allow(c) == {"state": "running", "text": LATER}
+    assert allow(c) == {"state": "running", "text": LATER, "card": "allowed"}
     complete(c.env, TURN, "三件事。")
-    assert allow(c) == {"state": "done", "text": ELSEWHERE}
+    assert allow(c) == {"state": "done", "text": ELSEWHERE, "card": "allowed"}
     assert c.ack([TURN]).json() == {"cleared": 0} and row(c).state == "sending"
 
 
@@ -285,25 +285,25 @@ def test_a_long_result_reply_is_the_same_paragraph_the_proactive_send_will_use(r
 
 def test_n17_a_deny_in_teams_or_the_workbench_never_creates_a_result_notice(results):
     c = results
-    assert c.decide(CODE_A, "deny", reference=REFERENCE).json() == {"state": "done", "text": DENIED}
+    assert c.decide(CODE_A, "deny", reference=REFERENCE).json() == {"state": "done", "text": DENIED, "card": "denied"}
     complete(c.env, TURN, "好，我沒有做。")
-    assert c.decide(CODE_A, "deny", reference=REFERENCE).json() == {"state": "done", "text": DENIED}
+    assert c.decide(CODE_A, "deny", reference=REFERENCE).json() == {"state": "done", "text": DENIED, "card": "denied"}
     assert hr_rows(c) == [] and c.results.claim(TURN, c.at()) == (None, 0)
     # The workbench denies card b of another turn first; Teams' allow and deny only read that back.
     c.hitl.card("b" * 64, rid("act-9"), wait="background", status="deny")
     c.hitl.cards["b" * 64].decision = "deny"
     notify_route(c, "b" * 64)
-    assert allow(c, CODE_B, "act-3") == {"state": "failed", "text": HANDLED}
-    assert c.decide(CODE_B, "deny", activity="act-4", reference=REFERENCE).json() == {"state": "done", "text": DENIED}
+    assert allow(c, CODE_B, "act-3") == {"state": "failed", "text": HANDLED, "card": "denied"}
+    assert c.decide(CODE_B, "deny", activity="act-4", reference=REFERENCE).json() == {"state": "done", "text": DENIED, "card": "denied"}
     assert hr_rows(c) == [] and c.results.claim(rid("act-9"), c.at()) == (None, 0)
 
 
 @pytest.mark.parametrize("flag", [None, "0"])
 def test_with_the_result_flag_off_decisions_and_acks_are_pr5s(responses_api, signing_key, monkeypatch, flag):
     c = notified_case(responses_api, signing_key, monkeypatch, **{RESULT_NOTICE_ENV: flag})
-    assert allow(c) == {"state": "running", "text": RUNNING}
+    assert allow(c) == {"state": "running", "text": RUNNING, "card": "allowed"}
     complete(c.env, TURN, "三件事。")
-    assert allow(c) == {"state": "done", "text": "三件事。"}
+    assert allow(c) == {"state": "done", "text": "三件事。", "card": "allowed"}
     assert c.ack([TURN]).json() == {"cleared": 0}
     assert hr_rows(c) == [] and tp_rows(c.records) == {}
 
@@ -433,15 +433,15 @@ def handed_off(c):
 
 def test_n18_a_turn_handed_off_during_the_poll_keeps_the_hold_and_its_continuation_sends_once(results):
     c = results
-    assert allow(c) == {"state": "running", "text": LATER}
+    assert allow(c) == {"state": "running", "text": LATER, "card": "allowed"}
     held = row(c)
     continuation = handed_off(c)
     c.now[0] += 30
     # Not the root's own failure: no reply carries anything and no acknowledgement marks the row.
-    assert allow(c) == {"state": "running", "text": LATER}
+    assert allow(c) == {"state": "running", "text": LATER, "card": "allowed"}
     assert row(c) == held and c.ack([TURN]).json() == {"cleared": 0}
     complete(c.env, continuation, "三件事。")
-    assert allow(c) == {"state": "running", "text": LATER} and row(c) == held
+    assert allow(c) == {"state": "running", "text": LATER, "card": "allowed"} and row(c) == held
 
     agent_id = c.env.case.remote.target.agent_id
     scope = resolve_agent_scope(c.env.case.composition.runtime.store, c.env.case.composition.config, agent_id)

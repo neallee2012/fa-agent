@@ -71,7 +71,11 @@ def test_defaults_only_use_keys_and_values_the_stage_profile_already_has(azd_pro
     base = azd_profile.defaults()
     for section in ("api_environment", "assistant_environment", "console_environment"):
         assert set(base[section]) <= set(stage[section]), section
-        assert all(stage[section][key] == value for key, value in base[section].items()), section
+        # Stage's API may use a longer HITL TTL than the azd default (600); other shared keys stay equal.
+        skip = {"FA_NATIVE_HITL_TTL_SECONDS"} if section == "api_environment" else set()
+        assert all(stage[section][key] == value for key, value in base[section].items() if key not in skip), section
+    assert base["api_environment"]["FA_NATIVE_HITL_TTL_SECONDS"] == "600"
+    assert stage["api_environment"]["FA_NATIVE_HITL_TTL_SECONDS"] == "1800"
     # ADR-0009 2d-ii: like stage, a new environment starts with 2d-i on (the API sends foundry-native-v2 only).
     assert base["api_environment"]["FA_NATIVE_SESSION_GUARD_ENFORCE"] == "1"
     assert base["conversation_defaults"] == stage["conversation_defaults"]

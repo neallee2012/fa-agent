@@ -1,1 +1,1 @@
-{"version":"2026.12.04-67","milestone":"第 67 版：stage 開啟 Azure Monitor 告警入口（獨立 audience app、退避上限 3900 秒，#1413）；告警綁定、action group 與規則之後另批；ADR-0020 旗標與 Teams relay 在 stage 維持關閉"}
+{"version":"2026.12.05-68","milestone":"第 68 版：stage 開啟 ADR-0020 卡片通知與結果通知，以及 Teams relay（fa-teams-relay-stage-a）；HITL 期限 1800 秒"}

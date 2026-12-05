@@ -274,7 +274,7 @@ def test_a_recorded_turn_that_waits_for_approval_shows_its_codes_until_handled(c
     assert again["text"] == f"先前的訊息還在等你處理：\n「寄信給 Neal？」\n{APPROVAL}\n\n——\n沒有了。"
     chat.ack(again["confirm"])
     # 「允許 301355」 handles the card; the turn still runs, so its reply comes with a later message.
-    assert chat.decide("301355", activity="act-4").json() == {"state": "running", "text": RUNNING}
+    assert chat.decide("301355", activity="act-4").json() == {"state": "running", "text": RUNNING, "card": "allowed"}
     chat.finish("act-1", "寄好了。")
     chat.later()
     last = ask(chat, "act-5", "好了嗎？", "好了。")
@@ -306,7 +306,7 @@ def test_approval_codes_and_a_decision_result_come_before_earlier_replies(chat):
     chat.finish("act-3", "另一件好了。")
     denied = chat.decide("301355", "deny", activity="act-4").json()
     assert denied == {"state": "done", "text": f"已拒絕，這一步沒有執行。\n\n——\n{HEADING}\n「另一件？」\n另一件好了。",
-                      "confirm": [rid("act-3")]}
+                      "confirm": [rid("act-3")], "card": "denied"}
 
 
 def test_an_approval_code_carried_into_a_new_conversation_works_there(chat):
@@ -316,7 +316,7 @@ def test_an_approval_code_carried_into_a_new_conversation_works_there(chat):
     shown = ask(chat, "act-2", "新對話", "這裡是 B。", chat="conv_teams_b")
     assert shown["text"] == f"先前的訊息還在等你處理：\n「寄信給 Neal？」\n{APPROVAL}\n\n——\n這裡是 B。"
     # 「允許 301355」 typed where the code was shown decides that card, not 「這個代碼沒有對應的待批准項目」.
-    assert chat.decide("301355", activity="act-3", chat="conv_teams_b").json() == {"state": "running", "text": RUNNING}
+    assert chat.decide("301355", activity="act-3", chat="conv_teams_b").json() == {"state": "running", "text": RUNNING, "card": "allowed"}
     [(_, command)] = chat.hitl.submitted
     assert command.pending_id == "a" * 64 and command.choice == "allow_once"
 
@@ -328,7 +328,7 @@ def test_an_approval_code_as_the_first_message_of_a_new_conversation_works(chat)
     rows = sorted(chat.records.data)
     # /foundry_new_preview, then the code at once: no TeamsChat row for this chat yet, still not 「找不到這段對話」.
     denied = chat.decide("301355", "deny", activity="act-2", chat="conv_teams_c").json()
-    assert denied == {"state": "done", "text": "已拒絕，這一步沒有執行。"}
+    assert denied == {"state": "done", "text": "已拒絕，這一步沒有執行。", "card": "denied"}
     assert len(chat.hitl.submitted) == 1 and sorted(chat.records.data) == rows
 
 

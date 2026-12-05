@@ -769,23 +769,23 @@ def test_allow_approves_the_one_matching_card_and_returns_the_original_turns_rep
     relay = waiting
     first = relay.decide("301355")
     assert first.status_code == 200, first.text
-    assert first.json() == {"state": "running", "text": "這一輪還在跑，完成後結果在工作台。"}
+    assert first.json() == {"state": "running", "text": "這一輪還在跑，完成後結果在工作台。", "card": "allowed"}
     [(principal, command)] = relay.hitl.submitted
     assert isinstance(command, NativeHitlDecision) and command.choice == "allow_once" and command.rule is None
     assert command.pending_id == "a" * 64 and command.pending_digest == "d" * 64
     assert (principal.oid, principal.kind, principal.actor_id) == (relay.owner, "human", None)
     assert "approve" in principal.actions
     complete(relay.env, rid("act-1"), "三件事。")
-    assert relay.decide("301355").json() == {"state": "done", "text": "三件事。"}
+    assert relay.decide("301355").json() == {"state": "done", "text": "三件事。", "card": "allowed"}
     assert len(relay.hitl.submitted) == 1 and len(submits(relay.env)) == 1
 
 
 def test_deny_records_the_choice_and_says_so_while_the_turn_still_runs(waiting):
     relay = waiting
-    assert relay.decide("301355", "deny").json() == {"state": "done", "text": "已拒絕，這一步沒有執行。"}
+    assert relay.decide("301355", "deny").json() == {"state": "done", "text": "已拒絕，這一步沒有執行。", "card": "denied"}
     assert relay.hitl.submitted[0][1].choice == "deny" and relay.hitl.cards["a" * 64].status == "deny"
     complete(relay.env, rid("act-1"), "好，我沒有做。")
-    assert relay.decide("301355", "deny").json() == {"state": "done", "text": "好，我沒有做。"}
+    assert relay.decide("301355", "deny").json() == {"state": "done", "text": "好，我沒有做。", "card": "denied"}
     assert len(relay.hitl.submitted) == 1
 
 
@@ -793,7 +793,7 @@ def test_the_same_decision_twice_is_the_same_success_not_a_conflict(waiting):
     relay = waiting
     answers = [relay.decide("301355") for _ in range(3)]
     assert [answer.status_code for answer in answers] == [200, 200, 200]
-    assert [answer.json() for answer in answers] == [{"state": "running", "text": "這一輪還在跑，完成後結果在工作台。"}] * 3
+    assert [answer.json() for answer in answers] == [{"state": "running", "text": "這一輪還在跑，完成後結果在工作台。", "card": "allowed"}] * 3
     assert len(relay.hitl.submitted) == 1
 
 
@@ -801,8 +801,8 @@ def test_the_same_decision_twice_is_the_same_success_not_a_conflict(waiting):
     Problem(412, "BEHAVIOR_CONFLICT", "synthetic: lost the write"),
     Problem(409, "NATIVE_HITL_ALREADY_AUTHORIZED", "synthetic: already crossed its authorization point")])
 @pytest.mark.parametrize("winner,reply", [
-    ("allow_once", {"state": "running", "text": "這一輪還在跑，完成後結果在工作台。"}),
-    ("deny", {"state": "failed", "text": "這個項目已處理過。"})])
+    ("allow_once", {"state": "running", "text": "這一輪還在跑，完成後結果在工作台。", "card": "allowed"}),
+    ("deny", {"state": "failed", "text": "這個項目已處理過。", "card": "denied"})])
 def test_a_lost_write_race_answers_from_the_saved_state(waiting, monkeypatch, error, winner, reply):
     relay, card = waiting, waiting.hitl.cards["a" * 64]
 
@@ -837,42 +837,43 @@ def test_a_decided_card_that_hosted_later_closed_keeps_answering_its_saved_choic
     relay, card = waiting, waiting.hitl.cards["a" * 64]
     assert relay.decide("301355").status_code == 200
     card.status = closed
-    assert relay.decide("301355").json() == {"state": "running", "text": "這一輪還在跑，完成後結果在工作台。"}
-    assert relay.decide("301355", "deny").json() == {"state": "failed", "text": "這個項目已處理過。"}
+    assert relay.decide("301355").json() == {"state": "running", "text": "這一輪還在跑，完成後結果在工作台。", "card": "allowed"}
+    assert relay.decide("301355", "deny").json() == {"state": "failed", "text": "這個項目已處理過。", "card": "allowed"}
     assert len(relay.hitl.submitted) == 1
 
 
-@pytest.mark.parametrize("closed,text", [
-    ("interrupted", "這個項目已過期。"),
-    ("effect_unknown", "這個項目已處理過。")])
-def test_an_undecided_closed_card_is_expired_unless_a_rule_already_ran_it(waiting, closed, text):
+@pytest.mark.parametrize("closed,text,card", [
+    ("interrupted", "這個項目已過期。", "expired"),
+    ("effect_unknown", "這個項目已處理過。", "handled")])
+def test_an_undecided_closed_card_is_expired_unless_a_rule_already_ran_it(waiting, closed, text, card):
     waiting.hitl.cards["a" * 64].status = closed
-    assert waiting.decide("301355").json() == {"state": "failed", "text": text}
+    assert waiting.decide("301355").json() == {"state": "failed", "text": text, "card": card}
     assert waiting.hitl.submitted == []
 
 
 def test_a_workbench_allow_by_rule_answers_a_teams_allow_with_the_original_turn(waiting):
     card = waiting.hitl.cards["a" * 64]
     card.status, card.decision = "allow", "allow_rule"
-    assert waiting.decide("301355").json() == {"state": "running", "text": "這一輪還在跑，完成後結果在工作台。"}
-    assert waiting.decide("301355", "deny").json() == {"state": "failed", "text": "這個項目已處理過。"}
+    assert waiting.decide("301355").json() == {"state": "running", "text": "這一輪還在跑，完成後結果在工作台。", "card": "allowed"}
+    assert waiting.decide("301355", "deny").json() == {"state": "failed", "text": "這個項目已處理過。", "card": "allowed"}
     assert waiting.hitl.submitted == []
 
 
 @pytest.mark.parametrize("first,second", [("allow_once", "deny"), ("deny", "allow_once")])
-def test_the_opposite_choice_on_a_decided_card_is_already_handled(waiting, first, second):
+def test_the_opposite_choice_on_a_decided_card_is_handled_and_shows_the_saved_choice(waiting, first, second):
     relay = waiting
     assert relay.decide("301355", first).status_code == 200
-    assert relay.decide("301355", second).json() == {"state": "failed", "text": "這個項目已處理過。"}
+    saved = "allowed" if first == "allow_once" else "denied"
+    assert relay.decide("301355", second).json() == {"state": "failed", "text": "這個項目已處理過。", "card": saved}
     assert len(relay.hitl.submitted) == 1
 
 
 def test_an_expired_card_cannot_be_decided(waiting):
     card = waiting.hitl.cards["a" * 64]
     card.expired = True
-    assert waiting.decide("301355").json() == {"state": "failed", "text": "這個項目已過期。"}
+    assert waiting.decide("301355").json() == {"state": "failed", "text": "這個項目已過期。", "card": "expired"}
     card.expired, card.status = False, "expired"
-    assert waiting.decide("301355").json() == {"state": "failed", "text": "這個項目已過期。"}
+    assert waiting.decide("301355").json() == {"state": "failed", "text": "這個項目已過期。", "card": "expired"}
     assert waiting.hitl.submitted == []
 
 
@@ -885,7 +886,7 @@ def test_a_decision_that_loses_the_race_reads_the_saved_state_instead_of_failing
         return submit(principal, command)
 
     monkeypatch.setattr(relay.hitl, "submit", other_choice_first)
-    assert relay.decide("301355").json() == {"state": "failed", "text": "這個項目已處理過。"}
+    assert relay.decide("301355").json() == {"state": "failed", "text": "這個項目已處理過。", "card": "handled"}
 
 
 def test_a_wrong_code_finds_nothing_and_decides_nothing(waiting):

@@ -250,7 +250,9 @@ button.deny:hover:not(:disabled){background:color-mix(in srgb,var(--cp-danger) 1
 .message-meta .copy-message:hover{color:var(--cp-text);background:var(--cp-surface)}
 .turn .markdown,.turn .markdown p{white-space:normal}
 .turn .markdown>*:first-child{margin-top:0}
-.turn .markdown p,.markdown ul,.markdown ol,.markdown blockquote,.markdown pre,.markdown .table-wrap{margin:0 0 .6em}
+.turn .markdown p,.markdown ul,.markdown ol,.markdown blockquote,.markdown pre,.markdown .table-wrap,.markdown .mermaid-wrap{margin:0 0 .6em}
+.markdown .mermaid-wrap{overflow-x:auto}
+.markdown .mermaid-wrap>svg,.markdown .mermaid-wrap>img{display:block;max-width:100%;height:auto}
 .markdown h1,.markdown h2,.markdown h3,.markdown h4,.markdown h5,.markdown h6{margin:.9em 0 .4em;line-height:1.35;font-weight:600;white-space:normal;overflow:visible;text-overflow:clip}
 .markdown h1{font-size:1.3em}.markdown h2{font-size:1.18em}.markdown h3{font-size:1.06em}.markdown h4,.markdown h5,.markdown h6{font-size:1em}
 .markdown ul,.markdown ol{padding-left:1.5em}
@@ -7230,9 +7232,9 @@ function mdBlocks(lines,depth,tight){
     if(fence){
       const close=new RegExp("^ {0,3}"+(fence[2][0]==="`"?"`":"~")+"{"+fence[2].length+",}[ \\t]*$"),body=[];
       for(i++;i<lines.length&&!close.test(lines[i]);i++)body.push(lines[i].slice(Math.min(fence[1].length,mdSpaces(lines[i]))));
-      i++;
-      const code=document.createElement("code");code.textContent=body.join("\n");
-      out.push(mdNode("pre",[code]));continue;
+      const closed=i<lines.length;i++;
+      const text=body.join("\n");
+      out.push(closed&&mdFenceLanguage(fence[3])==="mermaid"?mdMermaid(text):mdCodeBlock(text));continue;
     }
     const heading=mdHeading(line);
     if(heading){out.push(mdNode("h"+heading.level,mdInline(heading.text,depth)));i++;continue}
@@ -7463,10 +7465,99 @@ function messageMeta(raw,at,label){
   copy.addEventListener("click",()=>copyMessage(copy,raw));
   meta.append(copy);return meta;
 }
+function mdFenceLanguage(info){
+  return info.trim().split(/[^A-Za-z0-9_-]/,1)[0].toLowerCase();
+}
+function mdCodeBlock(text){
+  const code=document.createElement("code");code.textContent=text;
+  return mdNode("pre",[code]);
+}
+const mermaidCache=new Map(),mermaidPending=new Map(),MERMAID_CACHE=64;
+function mermaidImage(url){
+  const image=document.createElement("img");image.alt="圖表";image.src=url;return image;
+}
+function rememberMermaid(source,url){
+  mermaidCache.delete(source);mermaidCache.set(source,url);
+  while(mermaidCache.size>MERMAID_CACHE)mermaidCache.delete(mermaidCache.keys().next().value);
+}
+function mdMermaid(text){
+  const wrap=document.createElement("div");wrap.className="mermaid-wrap";
+  wrap.mermaidSource=text;
+  wrap.append(mermaidCache.get(text)?mermaidImage(mermaidCache.get(text)):mdCodeBlock(text));
+  return wrap;
+}
+function collectMermaid(nodes){
+  const found=[];
+  (function walk(list){
+    for(const node of list){
+      if(node.className==="mermaid-wrap")found.push(node);
+      if(node.children?.length)walk(node.children);
+    }
+  })(nodes);
+  return found;
+}
+function importMermaid(){
+  return import("/mermaid/mermaid.esm.min.mjs");
+}
+let mermaidReady=null;
+function loadMermaid(){
+  mermaidReady||=importMermaid().then(mod=>{
+    const mermaid=mod.default?.initialize?mod.default:mod;
+    mermaid.initialize({startOnLoad:false,securityLevel:"strict",htmlLabels:false,layout:"dagre",suppressErrorRendering:true,
+      flowchart:{htmlLabels:false},
+      secure:["secure","securityLevel","startOnLoad","maxTextSize","suppressErrorRendering","maxEdges",
+        "htmlLabels","layout","flowchart","state","themeCSS","dompurifyConfig"],
+      theme:document.documentElement.getAttribute?.("data-theme")==="dark"?"dark":"neutral"});
+    return mermaid;
+  },error=>{mermaidReady=null;throw error});
+  return mermaidReady;
+}
+function mermaidSvgUnsafe(svg){
+  return /<\s*(script|iframe|object|embed|foreignObject)\b/i.test(svg);
+}
+function showMermaid(wrap,url){
+  if(!url||wrap.children[0]?.tagName==="IMG"&&wrap.children[0].src===url)return;
+  wrap.replaceChildren();wrap.append(mermaidImage(url));
+}
+async function mermaidDataUrl(source){
+  const mermaid=await loadMermaid();
+  const id="fa-mermaid-"+Math.random().toString(36).slice(2,10);
+  let timer=0,result;
+  try{
+    result=await Promise.race([
+      mermaid.render(id,source),
+      new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error("mermaid timeout")),8000)})
+    ]);
+  }finally{clearTimeout(timer);document.getElementById?.("d"+id)?.remove?.()}
+  if(typeof result?.svg!=="string"||!result.svg||mermaidSvgUnsafe(result.svg))return null;
+  let svg=result.svg;
+  if(/\bxlink:/i.test(svg)&&!/\bxmlns:xlink=/i.test(svg))
+    svg=svg.replace(/<svg\b/i,'<svg xmlns:xlink="http://www.w3.org/1999/xlink"');
+  const url="data:image/svg+xml;charset=utf-8,"+encodeURIComponent(svg);
+  const probe=mermaidImage(url);
+  if(probe.decode)await probe.decode();
+  rememberMermaid(source,url);
+  return url;
+}
+async function renderMermaid(wrap){
+  const source=wrap.mermaidSource,cached=mermaidCache.get(source);
+  if(cached){showMermaid(wrap,cached);return}
+  if(mermaidPending.has(source)){showMermaid(wrap,await mermaidPending.get(source));return}
+  const work=mermaidDataUrl(source).catch(()=>null);
+  mermaidPending.set(source,work);
+  try{showMermaid(wrap,await work)}
+  finally{if(mermaidPending.get(source)===work)mermaidPending.delete(source)}
+}
+function startMermaid(nodes){
+  const wraps=collectMermaid(nodes);
+  if(!wraps.length)return;
+  for(const wrap of wraps)renderMermaid(wrap);
+}
 function fillMarkdown(node,raw){
   const nodes=markdownNodes(raw);
   if(nodes===null){node.textContent=raw;return}
   node.className+=" markdown";node.replaceChildren();mdAppend(node,nodes);
+  startMermaid(nodes);
 }
 function turnEndedAt(task,turn){
   const events=publicProcessingEvents(turn?.progress||task.progress?.data?.progress);

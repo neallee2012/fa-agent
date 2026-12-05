@@ -13,6 +13,7 @@ from test_web_test_console_native import first, native_console, post, send
 ROUTES = [
     ("GET", "/novnc/{path:path}"),
     ("WEBSOCKET", "/api/agents/{agent_id}/desktop"),
+    ("GET", "/mermaid/{path:path}"),
     ("GET", "/api/native-hitl/team/attention"),
     ("GET", "/api/native-hitl/team/rules"),
     ("GET", "/api/native-hitl/team/allowed"),

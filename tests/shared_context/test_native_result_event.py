@@ -148,13 +148,13 @@ def test_n15_without_the_owners_chat_address_the_result_gives_up_and_nothing_is_
 @pytest.mark.parametrize("event_first", [True, False])
 def test_n13_a_turn_ending_within_the_relays_wait_is_answered_once_by_the_allow_message(results, event_first):
     c = results
-    assert allow(c) == {"state": "running", "text": LATER}
+    assert allow(c) == {"state": "running", "text": LATER, "card": "allowed"}
     complete(c.env, TURN, RESULT)
     c.now[0] += 5
     if event_first:
         assert report(c).json() == {"state": "inline"}
     reply = allow(c)
-    assert reply == {"state": "done", "text": SENT_TEXT, "confirm": [TURN]}
+    assert reply == {"state": "done", "text": SENT_TEXT, "confirm": [TURN], "card": "allowed"}
     if not event_first:
         assert report(c).json() == {"state": "inline"}
     assert c.ack([TURN]).json() == {"cleared": 1}
@@ -178,15 +178,15 @@ def test_n13_a_lost_ack_sends_the_result_once_more_after_the_hold(results):
 
 def test_n14_a_turn_running_past_the_relays_wait_sends_its_result_on_its_own(results):
     c = results
-    assert allow(c) == {"state": "running", "text": LATER}
+    assert allow(c) == {"state": "running", "text": LATER, "card": "allowed"}
     c.now[0] += 280
-    assert allow(c) == {"state": "running", "text": LATER}
+    assert allow(c) == {"state": "running", "text": LATER, "card": "allowed"}
     complete(c.env, TURN, RESULT)
     c.now[0] += 30
     assert report(c).json() == {"state": "sending"}
     assert sent_texts(c) == [SENT_TEXT]
     # The relay stopped polling long ago; any later poll of that message only says where the result went.
-    assert allow(c) == {"state": "done", "text": ELSEWHERE}
+    assert allow(c) == {"state": "done", "text": ELSEWHERE, "card": "allowed"}
     assert c.ack([TURN]).json() == {"cleared": 0}
     assert (row(c).state, row(c).via) == ("sent", "proactive") and len(c.calls) == 1
 
@@ -196,7 +196,7 @@ def test_n14_another_card_releases_the_hold_and_its_workbench_allow_sends_the_re
     allow(c)
     c.hitl.card("b" * 64, TURN, wait="background")
     c.now[0] += 20
-    assert allow(c) == {"state": "needs_approval", "text": AGAIN}
+    assert allow(c) == {"state": "needs_approval", "text": AGAIN, "card": "allowed"}
     notify_route(c, "b" * 64)
     workbench_allow(c, "b" * 64)
     complete(c.env, TURN, RESULT)
