@@ -7,9 +7,13 @@ message's final reply carries the result) and ``/acks`` marks it ``sent`` with `
 ``settle`` are the result event's side of the same row (``native_result_event``), which sends it on its own.
 
 The result text never goes into a log line or into the row: the row keeps only the ``shape`` the text was sent in.
+
+With ``FA_ALERT_SUGGESTION_CARD=1`` an alert result's closing 「建議下一步」 items (``suggestions``) also go to the relay as
+one button card; that card's press continues the alert's conversation (``native_teams_relay``).
 """
 
 import hashlib
+import re
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
 
@@ -18,6 +22,7 @@ from pydantic import Field, model_validator
 from .behavior_operations import _parse
 from .behavior_wire import Identifier, WireModel
 from .errors import Problem
+from .native_hitl_wire import _switch
 
 # The Activity relay polls one Teams message for at most 280 s from when it received it (src/fa-teams-relay WAIT_SECONDS),
 # which is before the API first sees it, so past ``until`` that message no longer polls.
@@ -40,6 +45,23 @@ ALERT_UNNAMED = "未命名規則"
 ALERT_CONDITION = {"Fired": "觸發", "Resolved": "已解除"}
 ALERT_OPENING = "（以上是開頭，完整內容在工作台）"
 ALERT_TOO_LONG = "（結果太長，完整內容在工作台）"
+ALERT_OMITTED = "（部分內容省略，完整內容在工作台）"
+# A long alert reply keeps its closing 「建議下一步」 section, cut at a line to at most this much.
+SUGGESTIONS_BYTES = 1_200
+# Markdown marks or numbering such as 「## 」「**」「3. 」「三、」.
+_MARKS = r"(?:[ \t　#*>+\-]|\d+[.)、．]|[一二三四五六七八九十]+[、.．])*"
+# A line that starts, after such marks, with 「建議下一步」.
+SUGGESTIONS = re.compile(r"^" + _MARKS + "建議下一步", re.M)
+# One 「建議下一步」 item: a tag, then what to do and why on the same line. Any dot between 可直接做 and 唯讀 is the same tag;
+# bold marks around the item are not its text.
+SUGGESTION = re.compile(_MARKS + r"【(可直接做[・·‧•]唯讀|需主人批准)】\**[ \t　]*([^\s*].*?)\**\s*")
+TAGS = ("可直接做・唯讀", "需主人批准")
+NOTHING_TO_DO = "目前不需要動作"
+MAX_SUGGESTIONS = 3
+# One button's instruction, in characters: a one-line item is far shorter; a longer one is not a button.
+SUGGESTION_CHARS = 300
+ALERT_RESULT_NOTICE_ENV = "FA_ALERT_RESULT_NOTICE"
+SUGGESTION_CARD_ENV = "FA_ALERT_SUGGESTION_CARD"
 ALERT_FAILED = "這次處理沒有完成，請到工作台查看。"
 ALERT_BUSY = "助理當時正忙，這次告警沒有處理。"
 ALERT_WORKBENCH = "工作台："
@@ -107,10 +129,12 @@ def _pointer(lead, workbench_url):
     return "（" + lead + "完整內容在工作台" + ("：" + workbench_url if workbench_url else "") + "）"
 
 
-def _cut(result):
-    """The longest opening within ``OPENING_BYTES`` that ends at a blank line, else a line break, else a 「。」; never
-    inside a line or a sentence, so "" when there is none."""
-    room = result.encode("utf-16-le")[:OPENING_BYTES].decode("utf-16-le", errors="ignore")
+def _cut(result, limit=OPENING_BYTES):
+    """The whole ``result`` when it fits ``limit``, else its longest opening within it that ends at a blank line, else a
+    line break, else a 「。」; never inside a line or a sentence, so "" when there is none."""
+    if _size(result) <= limit:
+        return result.rstrip()
+    room = result.encode("utf-16-le")[:limit].decode("utf-16-le", errors="ignore")
     for mark, keep in (("\n\n", 0), ("\n", 0), ("。", 1)):
         head = room[:room.rfind(mark) + keep] if mark in room else ""
         if head.strip():
@@ -132,6 +156,31 @@ def result_text(message, result, workbench_url):
     return heading + "\n" + head + "\n\n" + _pointer("以上是開頭；", workbench_url), "summary"
 
 
+def _lines(text, limit):
+    """``text``'s first whole lines within ``limit``; "" when even the first does not fit."""
+    kept = ""
+    for line in text.splitlines(keepends=True):
+        if _size((kept + line).rstrip()) > limit:
+            break
+        kept += line
+    return kept.rstrip()
+
+
+def _alert_summary(reply):
+    """A reply over ``OPENING_BYTES``: its opening, and when a line starts its closing 「建議下一步」 section, that section
+    at the end (the last such line onward, at most ``SUGGESTIONS_BYTES``); the whole stays within ``OPENING_BYTES``."""
+    found = [*SUGGESTIONS.finditer(reply)]
+    section = _lines(reply[found[-1].start():], SUGGESTIONS_BYTES) if found else ""
+    if "\n" not in section:
+        section = ""  # a title with no item under it says nothing; keep the old opening
+    if not section:
+        head = _cut(reply)
+        return head + "\n\n" + ALERT_OPENING if head else ALERT_TOO_LONG
+    tail = "\n\n" + section
+    head = _cut(reply[:found[-1].start()].rstrip(), OPENING_BYTES - _size("\n\n" + ALERT_OMITTED + tail))
+    return (head + "\n\n" + ALERT_OMITTED if head else ALERT_TOO_LONG) + tail
+
+
 def alert_text(essentials, monitor_condition, reply, workbench_url):
     """``(text, shape)``: an alert turn's result as its own Teams message. ``essentials`` is the alert's saved
     ``trigger_data["essentials"]``; ``reply`` is the ended turn as Teams shows it (``ended_reply``)."""
@@ -143,10 +192,48 @@ def alert_text(essentials, monitor_condition, reply, workbench_url):
     elif _size(reply.text) <= OPENING_BYTES:
         body, shape = reply.text, "full"
     else:
-        head = _cut(reply.text)
-        body, shape = (head + "\n\n" + ALERT_OPENING if head else ALERT_TOO_LONG), "summary"
+        body, shape = _alert_summary(reply.text), "summary"
     text = heading + "\n" + body
     return (text + "\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else text), shape
+
+
+class Suggestion(WireModel):
+    """One 「建議下一步」 item of an alert turn's reply, as its card button shows it and sends it back."""
+
+    tag: Literal[TAGS]
+    text: Annotated[str, Field(min_length=1, max_length=SUGGESTION_CHARS)]
+
+
+def suggestions(reply):
+    """The items of ``reply``'s closing 「建議下一步」 section, or () unless every line under it (and any text after the
+    heading) is one tagged item, there are one to ``MAX_SUGGESTIONS``, each within ``SUGGESTION_CHARS``, and it does not
+    say 目前不需要動作. Anything else keeps the text notice alone."""
+    found = [*SUGGESTIONS.finditer(reply)]
+    if not found:
+        return ()
+    heading, _, rest = reply[found[-1].end():].partition("\n")
+    heading = heading.strip(" \t　*#:：")
+    if NOTHING_TO_DO in heading:
+        return ()
+    items = []
+    for line in [heading, *rest.splitlines()]:
+        if not line.strip():
+            continue
+        item = SUGGESTION.fullmatch(line)
+        if item is None or len(item[2]) > SUGGESTION_CHARS or len(items) == MAX_SUGGESTIONS:
+            return ()
+        items.append(Suggestion(tag=TAGS[0] if item[1].startswith("可直接做") else TAGS[1], text=item[2]))
+    return tuple(items)
+
+
+def suggestion_card_enabled(environ):
+    """``FA_ALERT_SUGGESTION_CARD=1`` (default off, API only): an alert result notice's suggestions also go out as a
+    button card, and ``/teams-relay/v1/suggestions`` takes its presses. Only on top of ``FA_ALERT_RESULT_NOTICE=1``."""
+    if not _switch(SUGGESTION_CARD_ENV, environ):
+        return False
+    if not _switch(ALERT_RESULT_NOTICE_ENV, environ):
+        raise ValueError(SUGGESTION_CARD_ENV + "=1 requires " + ALERT_RESULT_NOTICE_ENV + "=1")
+    return True
 
 
 class ResultNotices:
@@ -156,14 +243,18 @@ class ResultNotices:
         self.records, self.partition = records, partition
 
     def load(self, request_id):
+        return self.read(result_key(request_id))
+
+    def read(self, key):
+        """``(row, etag)`` under ``key`` (``hr-``), or Nones."""
         try:
-            record = self.records.get(self.partition, result_key(request_id))
+            record = self.records.get(self.partition, key)
         except Problem as error:
             if error.body["error"]["code"] != "NOT_FOUND":
                 raise
             return None, None
         notice = _parse(record.payload, ResultNotice)
-        if notice.request_id != request_id:
+        if result_key(notice.request_id) != key:
             raise Problem(502, "RESULT_NOTICE_INVALID", "the stored result notice does not match its key")
         return notice, record.etag
 

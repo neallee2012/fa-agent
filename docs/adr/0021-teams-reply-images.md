@@ -70,9 +70,31 @@ PNG 本身已經在預算內、兩邊都不超過 1024 px 時原樣送出。其�
 
 ## 這一版不做
 
-- 先前回覆的 catch-up（附在下一則訊息前面的回覆）、`/decisions` 的回覆、ADR-0020 的背景結果通知，都不帶圖。這些文字如果說「已附上截圖」，Teams 上仍然看不到圖，也沒有補充那一行。回合超過 relay 的 280 秒等待時，回覆會走 catch-up，所以也不帶圖。
+- 先前回覆的 catch-up（附在下一則訊息前面的回覆）、ADR-0020 的背景結果通知（API 主動送出的那一則），都不帶圖。這些文字如果說「已附上截圖」，Teams 上仍然看不到圖，也沒有補充那一行。回合超過 relay 的 280 秒等待時，回覆會走 catch-up，所以也不帶圖。`/decisions` 的回覆原本也不帶圖，已由下面的「補充」改為帶圖。
 - 群組與頻道不送圖（第 2 節）。
 - 不做檔案同意卡或 OneDrive 上傳（做法 C）。
+
+## 補充（2026-12-05）：核准決定的回覆也帶圖，按 request_id 讀圖
+
+**起因。** Neal 2026-12-05 18:20–18:33 在 stage 重測：agent 要核准才能點擊（核准碼 278947），他核准後，回覆寫「已附上截圖」，但 Teams 沒有圖。根因 [原始碼＋stage log]：`deliver_image` 成功（446,526 B PNG、回條 OK），但那則回覆走 `/decisions`（API log `FA_TEAMS_RELAY_DECISION state=done`）。`/decisions` 的 API 不附 `images`，relay 對 `/decisions` 的回覆也一律忽略圖；而且 `/images` 用「這則 Teams 訊息的 `activity_id`」算 RID，核准那則訊息沒有自己的回合，算出來的 RID 讀不到圖。13:40 那次沒有核准，回覆走 `/turns`，所以有圖。
+
+**決定（Neal 2026-12-05 18:42：「用 request_id 修圖片」）。**
+
+1. API 在 `/decisions` 的最終 `done` 回覆（含背景卡的 `_inline` 結果）也帶 `images`，仍由 `FA_TEAMS_RELAY_IMAGES` 控制；旗標關時回覆逐字不變。這類回覆的每張圖多一個 `request_id`，是被核准的那個回合的 RID。`/turns` 回覆不帶 `request_id`，JSON 和原本逐字相同。
+2. `/images` 的 body 多一個選填的 `request_id`。有帶時，API 讀那個回合，不用 `activity_id` 推 RID；沒帶時行為不變。
+3. relay 接受 `/decisions` 回覆裡的圖（原本只收 `/turns`），取圖時把圖上的 `request_id` 原樣帶回。typed 命令、`Action.Submit` 按鈕（`on_message`）與 `Action.Execute` 按鈕（`follow_up`）三條路都送圖。
+4. 不重送：同一個決定被多個按下共用時（`decide` 的 flight），文字每個按下各回一次（原本如此），圖片只跟第一個按下送一次。一則回覆的圖片只在文字送出後送一次；重試 `/images` 是同一批 `version_id`，Hosted 讀取是冪等的。已知的邊界：主人在沒開按鈕時對同一張卡再打一次「允許 代碼」，是另一則訊息，會依原本的設計再收到一次回合回覆，圖片跟著文字一起來；共用決定的第一個按下若被取消，後來加入的按下只有文字（文字照到，圖在工作台）。Execute 按鈕的圖片在 follow-up 的 300 秒上限之外、用自己的 45 秒上限送。
+
+**讀取範圍變寬（要記下來的取捨）。** 本文第 2 節原本的保證是：API 不收 body 裡的 RID，只用呼叫者自己的 relay oid、`chat_id`、`activity_id` 算出 `tr-` RID，所以別的 relay 或別的 chat 讀不到這則訊息的回合。有了 `request_id`，RID 來自 body，核准那則訊息沒有自己的回合，沒有其他東西可以推出被核准的回合。所以範圍變成：同一位 owner 的這個 Agent 的任何已完成回合，只要知道 `request_id` 就能按 `version_id` 讀它的圖。為什麼可以接受：
+
+- 沒有新增能看到圖的人。呼叫者仍必須是 `FA_TEAMS_RELAY_AGENTS` 裡的 app-only relay 身分，`user_oid` 仍必須等於這個 Agent 的 Team 主人（否則 403 `TEAMS_RELAY_NOT_OWNER`）；relay 對應的 Agent 由 relay oid 決定，不是 body。主人本來就能在工作台看同一批圖 [推論]。
+- 讀取仍只在這個 Agent 的記錄裡：Hosted 只有自己的記錄（每個 Agent 一份），API 另外在讀完回合後比對 `agent_id`（不一致回 404 `NATIVE_RID_MISSING`），因為 RID 現在來自 body。
+- 回合必須已完成（否則 409），`version_id` 必須在那個回合的清單裡（否則 404）。`request_id` 要符合 `ID_PATTERN`，否則 422，不會到 Hosted。
+- 代價：同一個 Agent 的另一個 relay（同一位 owner）如果拿到 `request_id`，也能讀圖。`request_id` 只出現在 relay 收到的回覆裡，不在 Teams 上。這是 relay 本來就被信任代表 owner 的範圍，不是新的信任。若之後要收窄，可改成 API 記下「這則決定 → 這個回合」再驗證，這版不做（多一份要保持一致的狀態）。
+
+告警結果的建議卡（[ADR-0020 補充](0020-pending-card-notify.md)）按下後走 `/suggestions`，那則按下的訊息同樣沒有自己的回合（回合 RID 由通知決定），所以用同一個機制：`/suggestions` 的 `done` 回覆每張圖帶那個回合的 `request_id`，relay 原樣帶回 `/images`；不另加欄位，讀取範圍與上面相同。圖片同樣只跟第一個按下送一次。
+
+部署順序和退版：同本文第 4 節。舊 relay 遇到有 `request_id` 的 `/decisions` 回覆：不認得的欄位照舊只讀 `state`、`text`、`confirm`、`card` 等，圖被忽略。舊 API 不會在 `/decisions` 回覆帶圖，新 relay 不呼叫 `/images`。兩邊先後都可以；開旗標前兩邊都要是新版，核准後的回覆才看得到圖。
 
 ## 待驗（dev，各自要另外批准）
 

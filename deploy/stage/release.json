@@ -1,1 +1,1 @@
-{"version":"2026.12.05-70","milestone":"第 70 版：Playwright 動作逾時由 5 秒改 20 秒（#1427，截圖與點擊在重的頁面不再 5 秒就失敗）；需要 API image 更新，已選 playwright 的助理要重存設定；另含文件狀態對齊（#1426）"}
+{"version":"2026.12.05-71","milestone":"第 71 版：stage 開啟告警結果的建議下一步按鈕卡（FA_ALERT_SUGGESTION_CARD，#1431）與 Teams 1:1 自己回合的批准按鈕（FA_TEAMS_RELAY_APPROVAL_BUTTONS，#1429）；保留過長告警通知的建議下一步段（#1430）；批准回合的圖片（#1432）；relay 已另外換成第 3 版"}

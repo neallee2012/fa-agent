@@ -14,6 +14,8 @@ from PIL import Image
 from starlette.testclient import TestClient
 
 from test_teams_relay import API, AUDIENCE, CHAT, GROUP, OWNER, TENANT, Clock, Connector, Credential, relay_main
+from test_teams_relay_approval_buttons import Logged, submit_press
+from test_teams_relay_invoke import Bot, SlowApi, direct, drain, invoke_body, start
 
 TEXT = "已附上截圖。"
 TURNS, IMAGES, ACKS = relay_main.PATH, relay_main.IMAGES_PATH, relay_main.ACKS_PATH
@@ -244,11 +246,128 @@ def test_only_a_done_reply_sends_images(chat, state):
     assert [message.text for message in case.say()] == [TEXT] and case.fake.paths == [TURNS]
 
 
-def test_a_decision_reply_never_sends_images(chat):
+TURN_RID = "tr-" + "2" * 40
+
+
+def decided_with(images, url=None, state="done"):
+    """A decision's reply: each image names the turn it belongs to."""
+    reply = listed(images, url, state)
+    return {**reply, "card": "allowed", "images": [{**ref, "request_id": TURN_RID} for ref in reply["images"]]}
+
+
+def test_a_decision_reply_sends_its_images_naming_the_decided_turn(chat, capsys):
+    data = png(320, 200)
+    case = chat(decided_with({A: data}), {A: data})
+    text, image = case.say("允許 123456")
+    assert text.text == TEXT and picture(image).data == data
+    assert case.fake.paths == [relay_main.DECISIONS_PATH, IMAGES]
+    # The decision's own activity is sent too, and the turn it decided is named by request_id.
+    assert case.fake.bodies[1] == {"activity_id": "act-1", "chat_id": CHAT, "user_oid": OWNER, "version_id": A,
+                                   "request_id": TURN_RID}
+    assert summary(capsys.readouterr().out) == "FA_RELAY_IMAGES count=1 sent=1 resized=0 failed=0"
+
+
+def test_a_decision_reply_whose_image_cannot_be_fetched_still_ends_with_the_workbench_line(chat):
+    data = png(320, 200)
+    case = chat(decided_with({A: data}, WORKBENCH), {A: 503})
+    assert [message.text for message in case.say("允許 123456")] == [TEXT, fallback(1, WORKBENCH)]
+
+
+def test_a_decision_reply_in_a_group_chat_sends_only_the_line(chat):
+    data = png(320, 200)
+    case = chat(decided_with({A: data}, WORKBENCH), {A: data})
+    assert [message.text for message in case.say("允許 123456", conversation=GROUP, kind="groupChat")] == [
+        TEXT, fallback(1, WORKBENCH)]
+    assert case.fake.paths == [relay_main.DECISIONS_PATH]
+
+
+@pytest.mark.parametrize("bad", ["a b", "", "x" * 65, 5])
+def test_a_decision_reply_with_a_malformed_request_id_is_only_its_text(chat, capsys, bad):
     data = png(64, 64)
-    case = chat(listed({A: data}), {A: data})
+    reply = decided_with({A: data})
+    reply["images"][0]["request_id"] = bad
+    case = chat(reply, {A: data})
     assert [message.text for message in case.say("允許 123456")] == [TEXT]
     assert case.fake.paths == [relay_main.DECISIONS_PATH]
+    assert "FA_RELAY_IMAGES_INVALID" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("state", ["needs_approval", "failed"])
+def test_only_a_done_decision_reply_sends_images(chat, state):
+    data = png(64, 64)
+    case = chat(decided_with({A: data}, state=state), {A: data})
+    assert [message.text for message in case.say("允許 123456")] == [TEXT] and case.fake.paths == [
+        relay_main.DECISIONS_PATH]
+
+
+def test_a_decision_reply_without_images_sends_none(chat):
+    case = chat({"state": "done", "text": TEXT, "card": "allowed"})
+    assert [message.text for message in case.say("允許 123456")] == [TEXT]
+    assert case.fake.paths == [relay_main.DECISIONS_PATH]
+
+
+def test_a_turn_reply_names_no_request_id_when_fetching(chat):
+    data = png(64, 64)
+    case = chat(listed({A: data}), {A: data})
+    case.say()
+    assert "request_id" not in case.fake.bodies[1]
+
+
+class ImageSlowApi(SlowApi):
+    """SlowApi: the decision waits for the gate; ``/images`` answers at once with the PNG."""
+
+    def __init__(self, reply, data):
+        super().__init__((200, reply))
+        self.data = data
+
+    async def __call__(self, request):
+        if request.url.path == IMAGES:
+            self.posts.append(json.loads(request.content))
+            return httpx.Response(200, json={"version_id": A, "media_type": "image/png",
+                                             "png_base64": base64.b64encode(self.data).decode()})
+        return await super().__call__(request)
+
+
+def image_messages(log):
+    return [item for kind, item in log if kind == "send" and item.type == "message" and item.attachments]
+
+
+def test_two_joined_submit_presses_send_the_images_once(direct):
+    data = png(64, 64)
+
+    async def scenario():
+        api, board, log = ImageSlowApi(decided_with({A: data}), data), relay_main.Board(), []
+        presses = [submit_press(api, board, activity, log) for activity in ("inv-1", "inv-2")]
+        await asyncio.sleep(0.05)
+        api.gate.set()
+        await asyncio.gather(*presses)
+        assert [body for body in api.posts if "version_id" in body] == [
+            {"activity_id": "inv-1", "chat_id": CHAT, "user_oid": OWNER, "version_id": A, "request_id": TURN_RID}]
+        assert len(image_messages(log)) == 1
+
+    direct(scenario)
+
+
+def test_an_execute_press_sends_the_images_after_its_reply_and_a_joined_submit_press_adds_none(direct):
+    data = png(64, 64)
+
+    async def scenario():
+        api, board, log = ImageSlowApi(decided_with({A: data}), data), relay_main.Board(), []
+        bot = Bot()
+        bot.sent, bot.updates = Logged("send", log), Logged("update", log)
+        executed, _ = start(api, board, bot, invoke_body(activity="inv-1"))
+        await executed
+        submitted = submit_press(api, board, "inv-2", log)
+        await asyncio.sleep(0.05)
+        api.gate.set()
+        await submitted
+        await drain(board)
+        assert len(image_messages(log)) == 1
+        sends = [item for kind, item in log if kind == "send" and item.type == "message"]
+        first_image = next(index for index, item in enumerate(sends) if item.attachments)
+        assert sends[0].text == TEXT and first_image > 0  # the reply text goes before the image
+
+    direct(scenario)
 
 
 def test_when_every_image_fails_the_text_still_goes_and_its_confirm_is_acknowledged(chat):
@@ -287,3 +406,25 @@ def test_fit_refuses_noise_that_fits_no_size_and_an_image_too_large_to_decode():
     out = io.BytesIO()
     Image.new("1", (8000, 6000)).save(out, "PNG")  # 48 million pixels in a few kilobytes
     assert relay_main.fit_image(out.getvalue()) is None
+
+
+def test_a_failed_execute_follow_up_text_sends_no_images(direct, monkeypatch, capsys):
+    data = png(64, 64)
+
+    async def scenario():
+        api, board, log = ImageSlowApi(decided_with({A: data}), data), relay_main.Board(), []
+        bot = Bot()
+        bot.sent, bot.updates = Logged("send", log), Logged("update", log)
+
+        async def refuse(self, activity):
+            raise RuntimeError("synthetic Teams refusal")
+
+        monkeypatch.setattr(type(bot).continue_conversation.__globals__["Later"], "send_activity", refuse)
+        executed, _ = start(api, board, bot, invoke_body(activity="inv-1"))
+        await executed
+        api.gate.set()
+        await drain(board)
+        assert image_messages(log) == [] and [body for body in api.posts if "version_id" in body] == []
+
+    direct(scenario)
+    assert "FA_RELAY_SEND_FAILED" in capsys.readouterr().out

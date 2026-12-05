@@ -377,7 +377,7 @@ def test_a_tool_name_can_neither_add_markdown_nor_fake_a_line_on_the_card(relay)
 
 
 def test_an_oversized_button_card_is_dropped_and_the_text_still_goes(relay, monkeypatch, capsys):
-    monkeypatch.setattr(relay_main, "TEXT_UTF16_BYTES", 3000)
+    monkeypatch.setattr(relay_main, "TEXT_UTF16_BYTES", 1700)
     chat = relay()
     long = {**CARD, "code": "111111", "tool": "工" * 256}
     assert chat.invoke({**NOTICE, "cards": [long, OTHER_CARD]}).json() == {"state": "sent"}

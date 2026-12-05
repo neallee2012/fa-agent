@@ -9,7 +9,7 @@ from shared_context.errors import Problem
 from shared_context.native_hitl_attention import approval_code, find_approval_ids
 from shared_context.native_teams_relay import RelayDecision, RelayReply, TeamsRelay
 from test_m3_auth import jwk_client, signing_key
-from test_native_hitl import hitl, read
+from test_native_hitl import change, hitl, post, read
 from test_native_hitl_attention import attention, pending
 
 NO_CARD = RelayReply(state="failed", text="這個代碼沒有對應的待批准項目（可能已處理或過期）。")
@@ -86,6 +86,34 @@ def test_a_lost_commit_on_a_still_pending_card_asks_for_the_message_again(attent
     assert (outcome.agent_id, outcome.conversation_id, outcome.request_id) == ("native-a", "cid-one", "rid-a")
     assert read(c, a["pending_id"]).json()["status"] == "allow"
 
+
+def test_with_buttons_on_only_the_deciding_message_keeps_the_turn_across_rules_changes(attention):
+    c = attention
+    assert post(c, "/rules", change(c, "rule-add")).status_code == 200
+    rules = c.service.rules(c.owner)
+    assert rules.revision > 0 and rules.etag is not None
+    _, a = pending(c, "native-a", c.agent, "rid-a")
+    code = approval_code(a["pending_id"])
+    relay = TeamsRelay(c.composition, {}, None, hitl=c.service, approval_buttons=True)
+    first, _ = relay._decide(c.owner, "native-a", "cid-one", decision(code), personal=True)
+    assert first.request_id == "rid-a"
+    assert post(c, "/rules", change(c, "rule-add-2", text="Ask before deleting a file.")).status_code == 200
+    assert c.service.rules(c.owner).revision > rules.revision
+    again, _ = relay._decide(c.owner, "native-a", "cid-one", decision(code), personal=True)
+    assert again == first
+    other, _ = relay._decide(c.owner, "native-a", "cid-one", decision(code, activity_id="act-3"), personal=True)
+    assert other == RelayReply(state="failed", text="這個項目已處理過。", card="allowed")
+    assert read(c, a["pending_id"]).json()["status"] == "allow"
+
+
+def test_with_buttons_on_a_group_chat_still_answers_another_message_with_the_turn(attention):
+    c = attention
+    _, a = pending(c, "native-a", c.agent, "rid-a")
+    code = approval_code(a["pending_id"])
+    relay = TeamsRelay(c.composition, {}, None, hitl=c.service, approval_buttons=True)
+    first, _ = relay._decide(c.owner, "native-a", "cid-one", decision(code), personal=False)
+    other, _ = relay._decide(c.owner, "native-a", "cid-one", decision(code, activity_id="act-3"), personal=False)
+    assert first.request_id == "rid-a" and other == first
 
 def test_the_commands_cannot_express_a_rule_change():
     with pytest.raises(ValidationError):

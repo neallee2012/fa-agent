@@ -92,11 +92,11 @@
    查 `traces | where cloud_RoleName == "<relay agent 名稱>" and message startswith "FA_RELAY_TIMING"`（記得加 `--offset`）。relay 不知道自己的 oid，所以記 activity 的雜湊，不記 `tr-` RID。
 
 **回覆裡的圖片（[ADR-0021](../../docs/adr/0021-teams-reply-images.md)）。** relay 沒有自己的旗標：API 開了
-`FA_TEAMS_RELAY_IMAGES=1`，`/turns` 的 `done` 回覆才會帶 `images`（依序的 `{"version_id"（32 位小寫 hex）, "media_type": "image/png",
-"byte_length"}`）與選填的 `workbench_url`（`https://`）；舊 API 不帶，relay 就只送文字。`/decisions`、`/resets` 與 invoke 的回覆帶了也不理。
+`FA_TEAMS_RELAY_IMAGES=1`，`/turns`、`/decisions` 與 `/suggestions` 的 `done` 回覆才會帶 `images`（依序的 `{"version_id"（32 位小寫 hex）, "media_type": "image/png",
+"byte_length"}`）與選填的 `workbench_url`（`https://`）；舊 API 不帶，relay 就只送文字。`/resets` 的回覆帶了不理。`/decisions` 與 `/suggestions` 的每張圖多帶 `request_id`（被核准的那個回合、按下建議卡開始的回合），取圖時原樣放進 `/images` 的 body，API 就讀那個回合；typed 命令、兩種按鈕的回覆都送圖，按鈕決定或建議卡被多個按下共用時，圖只跟第一個按下送一次。
 `images` 形狀不對時記 `FA_RELAY_IMAGES_INVALID`（不記內容），當作沒有圖片。文字照原本的流程送出、ack 完之後才處理圖片，
 文字送不出就不送圖片；圖片的任何失敗都不影響文字與 ack。只有個人聊天送圖片：前 4 張依序打
-`POST {BEHAVIOR_API_URL}/teams-relay/v1/images`（body 是這則訊息 `/turns` 的 `activity_id`、`chat_id`、`user_oid` 加 `version_id`，
+`POST {BEHAVIOR_API_URL}/teams-relay/v1/images`（body 是這則訊息的 `activity_id`、`chat_id`、`user_oid` 加 `version_id`（`/decisions`、`/suggestions` 的圖再加 `request_id`），
 同一個 token，每張最多 10 秒，整段最多 45 秒），解出的位元組數要等於 `byte_length`。PNG 的 base64 不超過 200,000 bytes、長寬都不超過 1024 px
 就原樣送；否則用 Pillow 轉成白底 JPEG，最長邊縮到 1024（再試 800、640），品質 85、70，直到 base64 不超過 200,000 bytes；
 寬乘高超過 1,600 萬像素的先從檔頭拒絕，不解碼。每張圖自己一則訊息（`image/png` 或 `image/jpeg` 的 data URI 附件），送一次，因為 Teams
@@ -104,6 +104,31 @@
 最後補一行「這則回覆有 N 張圖片，請到工作台查看。」（N 是回覆裡的全部張數；有 `workbench_url` 時是「…請到工作台查看：<網址>」）。
 每則記一行 `FA_RELAY_IMAGES count=… sent=… resized=… failed=…`（不含 ID 或內容）。需要 Pillow（`requirements.txt`，沒有相依套件）。
 stage 2026-12-05 在個人聊天送出一張縮過的圖，主人看得到（[ADR-0021 紀錄](../../docs/adr/0021-teams-reply-images.md#deploy-1205)）；單則多大會被拒、多張、桌面版與手機版的顯示都還沒看過。離線測試在 `tests/fa_teams_relay/test_teams_relay_images.py`。
+
+**自己回合的批准按鈕（ADR-0020 補充）。** relay 沒有自己的旗標：API 開了 `FA_TEAMS_RELAY_APPROVAL_BUTTONS=1`，
+`needs_approval` 回覆才會帶 `approvals`（`[{"code": "六位數字", "summary": "…"}]`）；舊 API 不帶，relay 就只送文字。只有個人聊天
+（會帶 `X-FA-Relay-Ack` 的聊天）理會它：文字照原本流程送出、ack 完之後，前 3 張（`MAX_APPROVAL_CARDS`）各送一則 Adaptive Card，
+內容「這一步需要你批准（…）（代碼 …）。」與「允許」「拒絕」兩個按鈕，用和卡片通知同一個 `card()`、同一個
+`FA_TEAMS_RELAY_BUTTON_MODE`、同一份資料 `{fa_choice, code}`；打字的指令只在文字裡出現一次，超過 3 張的也在文字裡。
+群組與頻道只送文字。`approvals` 形狀不對記 `FA_RELAY_APPROVALS_INVALID`，當作沒有。卡片最多 15 秒，任何一張送失敗只記
+`FA_RELAY_APPROVAL_CARD_FAILED`，不影響文字與 ack；每則記一行 `FA_RELAY_APPROVAL_CARDS count=… sent=…`。文字送不出就不送卡片。
+按下去走既有的按鈕流程（`/decisions`，body 和打字完全相同）；`Action.Execute` 按下後的 follow-up 送出回覆文字時，
+回覆若又在等新的批准卡，也照樣跟著送那張卡。新卡在被按的卡寫成已允許／已拒絕之後才送；同一張卡在決定進行中又被按
+（連按，或 `Action.Execute` 和它的 `Action.Submit` 備援）共用一次決定，新卡只由第一下送一次。
+
+**告警結果的建議下一步按鈕卡（ADR-0020 補充）。** relay 沒有自己的旗標：API 開了 `FA_ALERT_SUGGESTION_CARD=1`，告警結果通知
+（`kind=result`）送出之後才會另送一則 `{"kind": "suggestions", "reference", "notice", "suggestions"}`（見下方第 2 點）。relay 把它送成一則
+Adaptive Card（`execute` 模式 1.5，`submit` 模式 1.4）：開頭一行說明，每項一行「k. 【標籤】說明」（控制字元照 `visible()` 轉寫），一個
+「其他」輸入框（`fa_other`，必填，最多 2,000 字），每項一個按鈕（標題最多 40 字，太長以「…」結尾；資料
+`{fa_suggest: notice, pick: "k", text: "【標籤】說明"}`、`associatedInputs: "none"`，空的輸入框不會擋住它）與「送出我的指示」
+（資料 `{fa_suggest: notice, pick: "other"}`，帶輸入框的值）。`Action.Execute` 的 verb 是 `fa_suggest`，`submit` 模式同樣資料改用 `Action.Submit`。
+按下（invoke 或 Submit 訊息）只讀 `fa_suggest`（要像 `hr-`＋40 位十六進位）、`pick` 與那段文字，格式不對或不是在個人聊天按的就當沒按（回「v1 只收文字。」、不呼叫 API）；
+合格就輪詢 `POST /teams-relay/v1/suggestions`，body 是 `activity_id`、`chat_id`、`user_oid`、`notice`、`pick`、`text`（和 `/turns` 一樣在個人聊天帶 `reference` 與
+`X-FA-Relay-Ack`）。回覆照訊息的方式送出：文字、ack、圖片（抓圖照 `/decisions` 的圖帶回 `request_id`；`Action.Execute` 的 follow-up 也送圖）、`approvals` 按鈕卡。
+卡片在 API 回 `card: "sent"` 時改成「✅ 已送出，助理的回覆會出現在這段聊天。」，`used` 時改成「這張卡已經用過（每張只能選一次）。」，兩者都拿掉按鈕；
+其他結果（沒有主人、找不到、排隊沒送出、API 沒回）卡片原樣保留，按下時也不先改成「處理中」。同一張卡在送出中又被按（任何按鈕），共用第一次，
+只呼叫 API 一次；回覆與圖片只由第一次送出，後來的按下只回「助理正在處理這則訊息。」。送出後同一位使用者再按，直接回已送出的卡、不呼叫 API。
+真正的「只能用一次」由 API 決定。
 
 **主動送訊（ADR-0020 第三片，`/invocations`）。** 沒設 `FA_TEAMS_RELAY_NOTIFY_CALLER` 時不掛 handler，`/invocations` 照舊回 501。
 設了以後：
@@ -116,6 +141,9 @@ stage 2026-12-05 在個人聊天送出一張縮過的圖，主人看得到（[AD
      `{"code"（6 位數字）, "tool", "target", "arguments"（JSON 物件）, "minutes_left"（0～10）}`；`more` 是這則訊息放不下、
      要到工作台看的張數。`cards` 空而 `more` 是 0 也回 422。`workbench_url` 只收 `https://`。
    - `{"kind": "result", "reference", "text"}`：API 組好的回合結果，原樣送出（和回覆一樣的格式）。
+   - `{"kind": "suggestions", "reference", "notice", "suggestions"}`：告警結果的建議下一步；`notice` 是 `hr-`＋40 位十六進位，
+     `suggestions` 1～3 項，每項 `{"tag": "可直接做・唯讀"|"需主人批准", "text"（1～300 字）}`。送成上面那張按鈕卡；卡片 JSON（中文照原字，不轉成
+     `\uXXXX`）以 UTF-16 計超過 24,000 bytes 回 422、不送。
    - `reference` 是第二片送給 API 的形狀，一個欄位都不能多：
      `{"serviceUrl", "bot": {"id"}, "conversation": {"id", "tenantId", "conversationType": "personal"}}`。relay 補上
      `channelId: "msteams"`，組成 SDK 的 conversation reference。

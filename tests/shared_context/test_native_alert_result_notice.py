@@ -20,7 +20,7 @@ from shared_context.native_card_notice import WORKBENCH_URL_ENV
 from shared_context.native_continuation_wire import NativeContinuation, NativeContinuationView
 from shared_context.native_hitl_wire import CARD_NOTICE_ENV, RESULT_NOTICE_ENV
 from shared_context.native_result_event import ALERT_RESULT_NOTICE_ENV, install_alert_result_notice
-from shared_context.native_result_notice import OPENING_BYTES, ResultNotices
+from shared_context.native_result_notice import OPENING_BYTES, ResultNotices, _size, alert_text
 from shared_context.native_teams_reach import RelayReference, TeamsReach, reach_key
 from shared_context.native_teams_relay import CHAT_PARTITION
 from test_native_alert_ingress import alert, bind, post, view_of
@@ -44,6 +44,8 @@ TOO_LONG = "（結果太長，完整內容在工作台）"
 FAILED = "這次處理沒有完成，請到工作台查看。"
 BUSY = "助理當時正忙，這次告警沒有處理。"
 START = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
+OMITTED = "（部分內容省略，完整內容在工作台）"
+ESSENTIALS = {"alertRule": RULE, "severity": "Sev3"}
 
 
 def settings(agent_id, flag="1", **extra):
@@ -394,3 +396,62 @@ def test_the_result_and_the_rule_name_never_reach_a_log_line(alerts, caplog):
     messages = [record.getMessage() for record in caplog.records]
     assert any(message.startswith("FA_ALERT_RESULT_NOTICE_WOKE") for message in messages)
     assert not any(RESULT in message or "CPU 升高" in message or RULE in message for message in messages)
+
+
+# A long reply keeps its closing 「建議下一步」 section.
+
+FIRST, SECOND, THIRD = "甲" * 900, "乙" * 900, "丙" * 900
+SUGGESTIONS = "1. 【可直接做・唯讀】查批次工作的排程\n2. 【需主人批准】把批次移到離峰時段"
+
+
+def composed(reply):
+    """``(body, shape)``: the alert notice for a completed turn whose reply is ``reply``, without its heading and
+    workbench lines, which every body sits between."""
+    text, shape = alert_text(ESSENTIALS, "Fired", SimpleNamespace(state="done", text=reply), WORKBENCH)
+    assert text.startswith(HEADING + "\n") and text.endswith("\n\n工作台：" + WORKBENCH)
+    body = text[len(HEADING + "\n"):-len("\n\n工作台：" + WORKBENCH)]
+    assert _size(body) <= OPENING_BYTES
+    return body, shape
+
+
+def test_a_reply_that_fits_is_sent_whole_with_its_suggestions():
+    reply = "CPU 升高來自批次工作。\n\n## 建議下一步\n" + SUGGESTIONS
+    assert composed(reply) == (reply, "full")
+
+
+@pytest.mark.parametrize("title", ["建議下一步", "## 建議下一步", "**建議下一步**", "三、建議下一步", "3. 建議下一步",
+                                   "- 建議下一步：", "  ### 4) 建議下一步"])
+def test_a_long_reply_sends_its_opening_and_then_its_last_suggestions_section_as_written(title):
+    section = title + "\n" + SUGGESTIONS
+    early = "建議下一步（初判）：先觀察。" + FIRST
+    reply = early + "\n\n" + SECOND + "\n\n" + THIRD + "\n\n" + section + "\n"
+    assert composed(reply) == (early + "\n\n" + SECOND + "\n\n" + OMITTED + "\n\n" + section, "summary")
+
+
+def test_a_long_suggestions_section_keeps_its_first_whole_lines_within_1200_bytes():
+    title, items = "## 建議下一步", ["%d. 【需主人批准】%s" % (n, "做" * 250) for n in (1, 2, 3)]
+    reply = FIRST + "\n\n" + SECOND + "\n\n" + title + "\n" + "\n".join(items)
+    kept = title + "\n" + items[0] + "\n" + items[1]
+    assert _size(kept) <= 1_200 < _size(kept + "\n" + items[2])
+    assert composed(reply) == (FIRST + "\n\n" + OMITTED + "\n\n" + kept, "summary")
+
+
+def test_a_first_suggestion_longer_than_1200_bytes_is_cut_as_before_not_a_bare_title():
+    reply = FIRST + "\n\n" + SECOND + "\n\n建議下一步\n1. " + "做" * 700
+    assert composed(reply) == (FIRST + "\n\n" + SECOND + "\n\n" + OPENING, "summary")
+
+
+def test_a_long_reply_whose_opening_has_no_break_says_it_is_too_long_and_keeps_the_section():
+    reply = "字" * 3000 + "\n建議下一步\n" + SUGGESTIONS
+    assert composed(reply) == (TOO_LONG + "\n\n建議下一步\n" + SUGGESTIONS, "summary")
+
+
+def test_a_line_that_starts_with_other_text_before_the_title_is_not_a_section():
+    reply = FIRST + "\n\n" + SECOND + "\n\n" + THIRD + "\n我的建議下一步是先看排程。\n" + SUGGESTIONS
+    assert composed(reply) == (FIRST + "\n\n" + SECOND + "\n\n" + OPENING, "summary")
+
+
+@pytest.mark.parametrize("mention", ["", "我的建議下一步是先看排程。", "（建議下一步：先看排程）"])
+def test_a_long_reply_without_a_line_starting_with_the_title_is_cut_as_before(mention):
+    reply = FIRST + "\n\n" + SECOND + "\n\n" + THIRD + mention + "\n" + SUGGESTIONS
+    assert composed(reply) == (FIRST + "\n\n" + SECOND + "\n\n" + OPENING, "summary")

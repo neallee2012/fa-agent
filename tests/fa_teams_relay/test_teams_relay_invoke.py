@@ -658,7 +658,7 @@ def test_a_follow_up_timeout_leaves_every_press_sharing_the_decision_without_but
         USER.set(OWNER)
         typed = relay_main.decide(relay_main.FaApi(API, AUDIENCE, Credential(), transport=httpx.MockTransport(api)),
                                   board, Activity.model_validate(invoke_body()), OWNER, CARD_MESSAGE,
-                                  ("allow_once", "123456"))
+                                  relay_main.Decision("allow_once", "123456"))
         outcomes = await asyncio.gather(first[0], second[0], typed, return_exceptions=True)
         await drain(board)
         assert outcomes[:2] == [None, None] and outcomes[2][0] == relay_main.UNCONFIRMED

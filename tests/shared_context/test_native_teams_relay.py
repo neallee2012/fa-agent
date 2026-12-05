@@ -39,7 +39,7 @@ class FakeHitl:
              expired=False, wait="interactive"):
         call = SimpleNamespace(agent_id=self.agent_id, conversation_id=conversation_id, request_id=request_id)
         self.cards[pid] = SimpleNamespace(pid=pid, call=call, category=category, status=status, expired=expired,
-                                          turn_closed=False, decision=None, wait=wait)
+                                          turn_closed=False, decision=None, wait=wait, command=None)
 
     def pending(self, principal, query):
         self.seen.append(("approval", principal.oid, principal.kind, query.turn.request_id))
@@ -64,7 +64,7 @@ class FakeHitl:
             pending=SimpleNamespace(command=SimpleNamespace(wait=card.wait, action=SimpleNamespace(
                 category=card.category, tool="shell", arguments={}))),
             status=card.status, expired=card.expired, turn_closed=card.turn_closed,
-            decision=None if card.decision is None else SimpleNamespace(choice=card.decision))
+            decision=None if card.decision is None else card.command or SimpleNamespace(choice=card.decision))
 
     def rules(self, principal):
         return SimpleNamespace(revision=0, etag=None)
@@ -75,6 +75,7 @@ class FakeHitl:
         if card.status != "pending":
             raise Problem(409, "NATIVE_HITL_STATE_CONFLICT", "synthetic: already decided")
         card.status, card.decision = "allow" if command.choice == "allow_once" else "deny", command.choice
+        card.command = command
 
 
 @pytest.fixture

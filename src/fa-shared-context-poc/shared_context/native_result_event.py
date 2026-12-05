@@ -6,7 +6,9 @@ body names the ended turn only. The API reads the turn, its cards and their noti
 ``/teams-relay/v1/decisions`` does. A continuation's result is the root turn's row. The send wakes the notify relay the
 card notice uses (``kind: result``) through the same ``NotifyRelayClient``.
 
-The result text never goes into a log line or into a row.
+The result text never goes into a log line or into a row. With ``FA_ALERT_SUGGESTION_CARD=1`` an alert result whose reply
+ends with 「建議下一步」 items is followed by one more invocation (``kind: suggestions``) the relay shows as a button card;
+an older relay refuses that body, and the result itself was already sent.
 """
 
 import logging
@@ -33,13 +35,15 @@ from .native_hitl_wire import (
     CARD_NOTICE_ENV, NATIVE_HITL_ERRORS, NATIVE_HITL_PREFIX, RESULT_NOTICE_ENV, RESULT_NOTICE_PATH,
     NativeHitlPendingQuery, NativeHitlTurn, _switch, card_notice_enabled, result_notice_enabled,
 )
-from .native_result_notice import ResultNotices, alert_text, result_root, result_text
+from .native_result_notice import (
+    ALERT_RESULT_NOTICE_ENV, ResultNotices, Suggestion, alert_text, result_key, result_root, result_text, suggestions,
+    suggestion_card_enabled,
+)
 from .native_teams_reach import NOTIFY_RELAYS_ENV, TeamsReach, notify_relays, reach_key
 from .native_teams_relay import CHAT_PARTITION, TERMINAL, ended_reply, teams_relay_agents
 
 # A workbench "allow by rule" is the owner's allow too.
 ALLOWED = frozenset({"allow_once", "allow_rule"})
-ALERT_RESULT_NOTICE_ENV = "FA_ALERT_RESULT_NOTICE"
 log = logging.getLogger(__name__)
 
 
@@ -55,6 +59,16 @@ class RelayResult(WireModel):
     kind: Literal["result"] = "result"
     reference: dict[str, JsonValue]
     text: str
+
+
+class RelaySuggestions(WireModel):
+    """The ``invocations`` body after an alert result was sent: its 「建議下一步」 items for one button card. ``notice``
+    is the result's ``hr-`` key, which a press sends back."""
+
+    kind: Literal["suggestions"] = "suggestions"
+    reference: dict[str, JsonValue]
+    notice: str
+    suggestions: tuple[Suggestion, ...]
 
 
 def _partition(principal):
@@ -96,9 +110,11 @@ def _outcome(gateway, owner, receipt):
 
 
 class ResultEvents:
-    def __init__(self, hitl, records, turns, clock, *, relays=None, sender=None, workbench=None):
+    def __init__(self, hitl, records, turns, clock, *, relays=None, sender=None, workbench=None,
+                 suggestion_card=False):
         self.hitl, self.records, self.turns, self.clock = hitl, records, turns, clock
         self.relays, self.sender, self.workbench = relays or {}, sender, workbench
+        self.suggestion_card = suggestion_card
 
     def _ended(self, turn):
         gateway, owner = self.turns(turn.agent_id)
@@ -164,10 +180,11 @@ class ResultEvents:
         confirms; ``blocked`` and a missing relay or address are final; anything else leaves the claim to its lease,
         so Hosted's next report claims it again."""
         self._send(_partition(principal), turn, attempt,
-                   lambda ended, reply: result_text(ended.command.content, reply.text, self.workbench))
+                   lambda ended, reply: (*result_text(ended.command.content, reply.text, self.workbench), ()))
 
     def _send(self, partition, turn, attempt, compose, label="FA_RESULT_NOTICE"):
-        """Claim ``attempt``'s send: ``compose(ended, reply) -> (text, shape)`` words it. Never raises."""
+        """Claim ``attempt``'s send: ``compose(ended, reply) -> (text, shape, suggestions)`` words it; the suggestions
+        follow as a card once the text is sent. Never raises."""
         notices = ResultNotices(self.records, partition)
         try:
             gateway, owner, ended = self._ended(turn)
@@ -181,7 +198,7 @@ class ResultEvents:
             if reference is None:
                 self._give_up(notices, root, attempt, "no_reference", label)
                 return
-            text, shape = compose(ended, ended_reply(gateway, owner, ended))
+            text, shape, items = compose(ended, ended_reply(gateway, owner, ended))
             token = self.sender.token(label=label + "_RELAY")
             if token is None:
                 return
@@ -193,7 +210,10 @@ class ResultEvents:
             log.warning("%s_WOKE agent_id=%s attempt=%d shape=%s state=%s", label, notice.agent_id, attempt,
                         shape, state)
             if state == "sent":
-                notices.settle(root, attempt, self.clock(), shape=shape)
+                if notices.settle(root, attempt, self.clock(), shape=shape) and items:
+                    card = self.sender.send(relay.invocations_url, RelaySuggestions(
+                        reference=reference, notice=result_key(root), suggestions=items), token, label=label + "_CARD")
+                    log.warning("%s_CARD agent_id=%s count=%d state=%s", label, notice.agent_id, len(items), card)
             elif state == "blocked":
                 self._give_up(notices, root, attempt, "blocked", label)
         except Problem as error:
@@ -230,8 +250,9 @@ class ResultEvents:
         if attempt:
             turn = NativeHitlTurn(agent_id=agent_id, conversation_id=last.conversation_id,
                                   request_id=last.request_id)
-            self._send(partition, turn, attempt, lambda ended, reply: alert_text(
+            self._send(partition, turn, attempt, lambda ended, reply: (*alert_text(
                 intent.trigger_data["essentials"], intent.monitor_condition, reply, self.workbench),
+                suggestions(reply.text) if self.suggestion_card and reply.state == "done" else ()),
                 label="FA_ALERT_RESULT_NOTICE")
             notice, _ = notices.load(rid)
         return notice.state in {"sent", "gave_up"}
@@ -254,6 +275,7 @@ def install_alert_result_notice(service, app, composition, *, environ=None, reco
     """``FA_ALERT_RESULT_NOTICE=1`` (default off, API only): an alert turn's end sends its result to the owner's Teams
     chat through the Agent's notify relay. Off, or no notify relay registered, ``service.result_notice`` stays None."""
     environ = os.environ if environ is None else environ
+    suggestion_card = suggestion_card_enabled(environ)
     if not _switch(ALERT_RESULT_NOTICE_ENV, environ):
         return
     if card_notice_enabled(environ) and not result_notice_enabled(environ):
@@ -272,7 +294,8 @@ def install_alert_result_notice(service, app, composition, *, environ=None, reco
         raise ValueError(NOTIFY_RELAYS_ENV + " requires the API managed identity")
     service.result_notice = ResultEvents(
         None, records, turns or _turns(composition), clock or (lambda: datetime.now(timezone.utc)), relays=relays,
-        sender=NotifyRelayClient(credential, relay_transport), workbench=workbench_url(environ))
+        sender=NotifyRelayClient(credential, relay_transport), workbench=workbench_url(environ),
+        suggestion_card=suggestion_card)
 
 
 def install_result_notice_routes(app, composition, *, environ=None, records=None, credential=None,

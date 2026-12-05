@@ -79,9 +79,22 @@
 - **旗標**：`FA_ALERT_RESULT_NOTICE=1`，只有 API 讀，預設關；只收空值、`0`、`1`，其他值 API 起不來。在 `install_alert_routes` 裡安裝，所以也要 `FA_ALERT_INGRESS=1`；另要 Team data Table（沒有就起不來），以及 `FA_TEAMS_NOTIFY_RELAYS` 有值（沒有就什麼都不裝）。不需要 `FA_NATIVE_HITL_*`；但 `FA_NATIVE_HITL_CARD_NOTICE=1` 時必須同時 `FA_NATIVE_HITL_RESULT_NOTICE=1`，否則 API 起不來（Teams 允許卡片時結果會當那則回覆送出而不建列，告警這一側會再送一次）。Hosted 不讀這個旗標，image 不用改；relay 也不用改。
 - **觸發**：`NativeAlertService.dispatch` 讀到告警回合的最終回條（`completed`、`unknown`、`busy_refused`）時，先呼叫 `ResultEvents.alert_ended`，回 True 才釋放綁定（`_settle`）。根回合是 `unknown` 但 Hosted 的續跑意圖 `owns_outcome` 時回 False、不建列，沿續跑鏈（最多 2 層）等最後一個續跑結束，再用它的結果送在根回合那一列；意圖 `blocked` 或不存在照 `unknown` 處理。這個 Agent 沒登錄 relay 就直接 True、不建列。否則以告警 RID 照 `ResultNotices.claim` 建或認領 `ResultNotice`（和卡片結果同一列），認領到就在同一個呼叫裡送；列是 `sent` 或 `gave_up` 才回 True。`inline`（Teams 允許卡片、結果當那則的回覆）或 `sending` 還在租約內時回 False，綁定保留 `in_flight`，下一個 tick 再來；120 秒租約、最多 3 次後 `gave_up`（`failed`）。讀寫列時 Table 出錯會往外丟，照 ADR-0018 的退避重試。
 - **送出**：和卡片結果同一段 `ResultEvents._send`，body `{"kind": "result", "reference", "text"}`。沒有主人的 `TeamsReach` 標 `gave_up`（`no_reference`），不取 token、不呼叫；relay 回 `blocked` 標 `gave_up`（`blocked`）。
-- **組字**（`native_result_notice.alert_text`）：「告警「規則名稱」（嚴重度，觸發）處理結果：」接結果；結果超過 `OPENING_BYTES`（4,000 UTF-16 bytes）就取開頭（和 `result_text` 同一個切點規則）並接「（以上是開頭，完整內容在工作台）」；沒完成「這次處理沒有完成，請到工作台查看。」；忙碌「助理當時正忙，這次告警沒有處理。」；有 `FA_WORKBENCH_URL` 時最後一行「工作台：網址」。規則名稱與嚴重度取自告警意圖的 `trigger_data.essentials`。
+- **組字**（`native_result_notice.alert_text`）：「告警「規則名稱」（嚴重度，觸發）處理結果：」接結果；結果超過 `OPENING_BYTES`（4,000 UTF-16 bytes）就取開頭（和 `result_text` 同一個切點規則）並接「（以上是開頭，完整內容在工作台）」；結果裡若有一行以「建議下一步」開頭（可帶 markdown 標記或「三、」這類編號），超過時改送開頭＋「（部分內容省略，完整內容在工作台）」＋從最後這一行到結尾的建議段（切在整行，不超過 `SUGGESTIONS_BYTES` 1,200 bytes），整段仍不超過 `OPENING_BYTES`；沒完成「這次處理沒有完成，請到工作台查看。」；忙碌「助理當時正忙，這次告警沒有處理。」；有 `FA_WORKBENCH_URL` 時最後一行「工作台：網址」。規則名稱與嚴重度取自告警意圖的 `trigger_data.essentials`。
 - **log**：`FA_ALERT_RESULT_NOTICE_WOKE agent_id attempt shape state`、`FA_ALERT_RESULT_NOTICE_RELAY status state`、`FA_ALERT_RESULT_NOTICE_GAVE_UP`、`FA_ALERT_RESULT_NOTICE_UNSETTLED code`、`FA_ALERT_RESULT_NOTICE_LEASE_SPENT`、`FA_ALERT_RESULT_NOTICE_SCOPE`。不記結果文字、規則名稱與對話位址。
 - 實際驗證：`tests/shared_context/test_native_alert_result_notice.py`（真 API app、告警路由與排程時鐘；替身只有 Table、Hosted、relay 的 HTTP 與 token）。沒有在 dev 跑過。
+
+<a id="alert-suggestion-card"></a>
+### 告警結果的「建議下一步」按鈕卡（ADR-0020 補充，2026-12-05，CODE/offline，預設關閉、dev 未驗）
+
+依 [ADR-0020 補充：建議下一步按鈕卡](../../docs/adr/0020-pending-card-notify.md#alert-suggestion-card)。
+
+- **旗標**：`FA_ALERT_SUGGESTION_CARD=1`，只有 API 讀，預設關；只收空值、`0`、`1`，其他值 API 起不來；開的時候必須同時 `FA_ALERT_RESULT_NOTICE=1`，否則 API 起不來（`native_result_notice.suggestion_card_enabled`，relay 路由與告警結果兩處都檢查）。關的時候不裝 `/teams-relay/v1/suggestions`，送給 relay 的結果通知逐字不變。
+- **解析**（`native_result_notice.suggestions`，純函式）：回覆裡最後一個「建議下一步」標題（同 `SUGGESTIONS` 的標記規則），標題同一行與底下每個非空行都必須是一項：可帶 markdown 標記或編號，接著「【可直接做・唯讀】」或「【需主人批准】」（中間的點可以是 `・·‧•`），再接一行說明。1～3 項、每項說明不超過 300 字（`SUGGESTION_CHARS`）才有卡；寫「目前不需要動作」、有一行不是這種項目、超過 3 項、有一項太長、只有標題，都沒有卡，只送原本的文字通知。
+- **送出**：`ResultEvents._send` 在結果通知送出、`ResultNotice` 標 `sent` 之後，另呼叫 relay 一次：`{"kind": "suggestions", "reference", "notice": "<hr- key>", "suggestions": [{"tag", "text"}]}`，記 `FA_ALERT_RESULT_NOTICE_CARD agent_id count state`。只送一次、不重試；舊 relay 回 422 只記 log，結果通知已經送出。卡片的文字不存進任何列、不進 log。
+- **按下**（`POST /teams-relay/v1/suggestions`，body `RelayPick`：`activity_id`、`chat_id`、`user_oid`、`notice`、`pick`（`1`～`3` 或 `other`）、`text`、可選 `reference`；多一個欄位就 422）：relay 身分照其他路由；`user_oid` 要等於 Agent 的 Team 主人，否則回 `refused`、不送任何東西。API 從 `notice` 讀 `ResultNotice` 列，列要是這個 Agent、這個 relay 的、而且是 `sent`，否則回「找不到這張卡對應的告警結果，請到工作台處理。」；對話從列的 RID 讀回條取得，**不收 body 裡的對話**。送出的是主人的普通回合（`InstructionSubmit`，Responses lane），文字是「我選擇建議：【…】…」或「我不採用上面的建議，我的指示：…」。之後的輪詢、還在跑、等批准（`approvals`）、圖片（每張多帶這個回合的 `request_id`，`/images` 按它讀，和 `/decisions` 的圖同一條路）、`TeamsPending` 補上與環境通知，都和 `/turns` 一樣；回覆多帶 `card: "sent"`。Hosted 回 `busy_refused` 時回覆改說「Agent 正在忙，這次沒有處理；這張卡已經用過，要再交代，請到工作台的這段告警對話。」並帶 `card: "used"`。選定版本還沒有 session（`NATIVE_SESSION_CHANGED`）時回 `running`／`not_dispatched`、不寫列，relay 照常再輪詢。「其他」的文字在寫 `SuggestionUse` 前先檢查，`InstructionSubmit` 不收就回 422、卡片還能再用。
+- **只能用一次**：回合 RID 是 `tr-`＋sha256(relay oid｜notice)，每次按下都指向同一個回合。第一個送出的按下先 create-only 寫 `SuggestionUse`（`hs-`＋sha256(notice)，`{schema, key, agent_id, by}`，`by` 是那次按下的 `tr-` 值，之後不改）；別次按下讀到不是自己就回「這張卡已經用過（每張只能選一次）；要再交代，請到工作台的這段告警對話。」與 `card: "used"`，不送。同一次按下的後續輪詢讀到是自己，就沿用同一個 RID：寫列後、送出前當掉，下一次輪詢照樣送出同一個回合。對話裡還有回合在跑時，和訊息一樣先等（`_held`），等的時候不寫列。
+- **log**：`FA_TEAMS_RELAY_SUGGESTION agent_id pick state card`；不記文字。
+- 實際驗證：`tests/shared_context/test_native_alert_suggestion_card.py`（解析；真告警時鐘與 `ResultNotice` CAS 送卡；真 `/teams-relay` 路由對 Responses 替身按下）。沒有在 dev 跑過。
 
 <a id="alert-ingress"></a>
 ## Azure Monitor 告警入口（ADR-0018 第一版，2026-12-03，CODE/offline，預設關閉、dev 未驗）
@@ -626,14 +639,23 @@ commit 成功後才把 `complete_for` 設成新 SID、`complete_since` 設成這
   `FA_TEAMS_RELAY_IMAGES` 沒設、空或 `0` 是關，`1` 是開，其他值啟動失敗；只在 relay 路由開著時解析。關的時候沒有新路由，每個回覆和之前一模一樣。
   開了時，`/turns` 回這則訊息**自己的**回合、回合 `completed`（`done`）且模型用 `deliver_image` 交了圖時，回覆多帶
   `images`（依回合裡的順序，最多 4 張，每張 `{version_id, media_type: "image/png", byte_length}`），有設 `FA_WORKBENCH_URL` 時再帶
-  `workbench_url`；`running`、`needs_approval`、`busy`、`failed`、`refused`、`/decisions`、`/resets`、排隊擋下的回覆和附上的先前回覆都不帶，
+  `workbench_url`；`running`、`needs_approval`、`busy`、`failed`、`refused`、`/resets`、排隊擋下的回覆和附上的先前回覆都不帶；`/decisions` 與 `/suggestions` 的 `done` 回覆帶（每張再多一個 `request_id`，ADR-0021 補充），
   也不多讀 Hosted。讀圖清單失敗只記 `FA_TEAMS_RELAY_IMAGES_SKIPPED code=…`，文字回覆照常。另裝 `POST /teams-relay/v1/images`
-  （`RelayImageRead`：`activity_id`、`chat_id`＝送 `/turns` 時的同一組值、`user_oid`、`version_id`；欄位嚴格），身分白名單同其他路由，
-  非主人 403；RID 由呼叫者自己的 relay oid 與 `chat_id`、`activity_id` 算出，body 不收 RID 或 CID，所以只拿得到**這個 relay 在這段聊天
-  這則訊息**的回合圖片，別的聊天、別的 relay、別的 Agent 都拿不到。回合還沒 `completed` 回 409，沒有這個版本回 404，成功回
+  （`RelayImageRead`：`activity_id`、`chat_id`＝送 `/turns` 時的同一組值、`user_oid`、`version_id`、選填 `request_id`（核准決定或建議卡按下的回覆的圖才帶，讀那個已完成的回合，只限這位主人的這個 Agent）；欄位嚴格），身分白名單同其他路由，
+  非主人 403；沒帶 `request_id` 時，RID 由呼叫者自己的 relay oid 與 `chat_id`、`activity_id` 算出，只拿得到**這個 relay 在這段聊天
+  這則訊息**的回合圖片；帶了 `request_id`（核准決定或建議卡按下的回覆）就讀它指的回合，範圍是這位主人的這個 Agent 的任一已完成回合（ADR-0021 補充），
+  別的 Agent、別人都拿不到。回合還沒 `completed` 回 409，沒有這個版本回 404，成功回
   `{version_id, media_type, png_base64}` 並記 `FA_TEAMS_RELAY_IMAGE agent_id=…`（不記訊息 ID 或圖片內容）。對外錯誤碼和其他路由一樣是通用碼
   （`BEHAVIOR_ACCESS_DENIED`／`BEHAVIOR_CONFLICT`／`BEHAVIOR_NOT_FOUND`），細節只在 log。需要新版 relay 才會把圖送到 Teams；
   舊 relay 忽略新欄位，照常只送文字。測試在 `test_native_teams_relay_images.py`。
+- **自己回合的批准按鈕（ADR-0020 補充，CODE/offline，預設關閉、dev 未驗）。** `FA_TEAMS_RELAY_APPROVAL_BUTTONS` 沒設、空或 `0` 是關，
+  `1` 是開，其他值啟動失敗；只在 relay 路由開著時解析，不需要 `FA_NATIVE_HITL_CARD_NOTICE`。關的時候每個回覆和之前一模一樣。
+  開了時，`/turns` 或 `/decisions` 回這則訊息自己回合的 `needs_approval`、而回合有互動批准卡時，回覆多帶
+  `approvals`（依 `text` 的順序，每張 `{code, summary}`，`summary` 就是文字行裡括號那段）；`text` 不變。排程（routine）卡、
+  背景卡（開卡片通知時）、提問與 Connect 卡、附上的先前訊息都不帶。在個人聊天，同一張互動卡只有**做出決定的那則 Teams 訊息**拿到回合的回覆（群組與頻道沒有按鈕，照舊同一個選擇回同一個成功）：
+  別則訊息（按鈕或打字，body 相同）或工作台已決定的卡，同一個選擇也回「這個項目已處理過。」並帶已存的 `card`。
+  比對的是卡上存的決定 `request_id` 是否等於這則訊息的 `td-` 值（用決定當時記下的規則版本算）。測試在
+  `test_native_teams_relay_approval_buttons.py`。
 - **測試。** `tests/shared_context/test_native_teams_relay.py`（沿用 `responses_api` fixture，只換掉 Hosted／平台 HTTP；
   HITL 以替身回答）；`test_native_teams_relay_decide.py` 用真的 `NativeHitlService`（假 Table）測代碼查找與決定；
   `test_native_teams_relay_catch_up.py` 測補上先前的回覆（沒有 header 的舊 relay 回覆不變也不記錄、ack 後不再附、依序、
