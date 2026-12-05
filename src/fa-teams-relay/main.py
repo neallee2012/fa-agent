@@ -6,6 +6,9 @@ that answer into the chat. Teams shows the typing indicator meanwhile; a Teams o
 instead, which the reply replaces (a stream, E1). In a one-to-one chat it also tells the API it acknowledges replies (``X-FA-Relay-Ack: 1``); an API that then adds earlier replies the relay had stopped waiting for
 lists them in ``confirm``, and the relay acknowledges them once the reply is sent.
 
+ADR-0021: a done reply that lists screenshots (``images``) is followed, in a one-to-one chat, by one message per image
+fetched from the API, and by one line pointing to the workbench when any of them did not arrive.
+
 ADR-0020: with ``FA_TEAMS_RELAY_NOTIFY_CALLER`` set, ``/invocations`` takes a notice from that caller (the FA API's
 managed identity) and sends it into the owner's one-to-one chat with a proactive message. A card notice is followed by
 one Adaptive Card per card with 「允許」「拒絕」 buttons. A press (an adaptiveCard/action invoke, or a message for an
@@ -13,7 +16,9 @@ Action.Submit card) carries only the choice and the code, and goes to the API ex
 """
 
 import asyncio
+import base64
 import hashlib
+import io
 import json
 import logging
 import math
@@ -34,6 +39,7 @@ from azure.ai.agentserver.invocations import InvocationAgentServerHost
 from microsoft_agents.activity import (Activity, Attachment, ChannelAccount, ConversationAccount,
                                        ConversationReference, InvokeResponse, StreamInfo)
 from microsoft_agents.hosting.core.app import TypingOptions
+from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter, ValidationError, model_validator
 from starlette.responses import JSONResponse
 
@@ -41,6 +47,18 @@ PATH = "/teams-relay/v1/turns"
 DECISIONS_PATH = "/teams-relay/v1/decisions"
 ACKS_PATH = "/teams-relay/v1/acks"
 RESETS_PATH = "/teams-relay/v1/resets"
+IMAGES_PATH = "/teams-relay/v1/images"
+# ADR-0021: Teams' size limit for one activity is unverified, so each image goes as its own message within one image's
+# budget; images past MAX_IMAGES, or past the phase's bound, are left to the workbench.
+MAX_IMAGES, IMAGE_FETCH_SECONDS, IMAGES_SECONDS = 4, 10, 45
+IMAGE_BASE64_BYTES, IMAGE_MAX_SIDE = 200_000, 1024
+# Tried in order until the JPEG fits the budget.
+IMAGE_SIDES, IMAGE_QUALITIES = (IMAGE_MAX_SIDE, 800, 640), (85, 70)
+# Decoding allocates the whole bitmap (4 bytes a pixel as RGBA, 64 MB at this bound): a larger image is refused from its
+# header (a decompression bomb). A 1280 x 12,000 full-page screenshot still fits.
+IMAGE_MAX_PIXELS = 16_000_000
+IMAGES_FALLBACK = "這則回覆有 {count} 張圖片，請到工作台查看。"
+IMAGES_FALLBACK_URL = "這則回覆有 {count} 張圖片，請到工作台查看：{url}"
 # A header, not a body field: the API's bodies are strict (an older API would refuse a new field) and it ignores headers
 # it does not know, so either deploy order works. Only an API that sees it records late replies for this relay to ack.
 ACK_HEADER = "X-FA-Relay-Ack"
@@ -165,6 +183,17 @@ def card_state(reply):
     return card if isinstance(card, str) and card in CARD_DONE else None
 
 
+def reply_images(reply):
+    """The screenshots a done turn reply lists, or None. A malformed list counts as none; the text goes as it is."""
+    if reply["state"] != "done" or not reply.get("images"):
+        return None
+    try:
+        return Images.model_validate({"images": reply["images"], "workbench_url": reply.get("workbench_url")})
+    except ValidationError:  # its text quotes the reply, so it is never logged
+        log("FA_RELAY_IMAGES_INVALID")
+        return None
+
+
 async def ignore_card(card):
     pass
 
@@ -172,8 +201,9 @@ async def ignore_card(card):
 async def relay(api, turn, *, path=PATH, ack=False, on_card=ignore_card, clock=time.monotonic, sleep=asyncio.sleep):
     """Poll one request body at ``path`` until the API answers with a final state or the wait bound passes.
 
-    Returns the reply text, the request IDs it confirms, the decided card's state (``CARD_DONE``, else None) and the
-    API's final state (None at the wait bound or without an answer). ``ack``: this chat takes earlier replies (a
+    Returns the reply text, the request IDs it confirms, the decided card's state (``CARD_DONE``, else None), the
+    API's final state (None at the wait bound or without an answer) and, for a turn, its ``Images`` (else None). Only a
+    turn's reply can carry images; other routes' are ignored. ``ack``: this chat takes earlier replies (a
     one-to-one chat), so the requests say the relay acknowledges them. ``on_card`` hears a card's state as soon as a
     running poll carries one. A confirmed state sticks: a later poll without ``card`` (an older API replica) or a later
     4xx does not take it back."""
@@ -184,7 +214,8 @@ async def relay(api, turn, *, path=PATH, ack=False, on_card=ignore_card, clock=t
             if response.status_code == 200:
                 reply = response.json()
                 if reply["state"] in FINAL:
-                    return reply["text"], tuple(reply.get("confirm") or ()), card_state(reply) or card, reply["state"]
+                    return (reply["text"], tuple(reply.get("confirm") or ()), card_state(reply) or card, reply["state"],
+                            reply_images(reply) if path == PATH else None)
                 if reply.get("not_dispatched") is not True:  # a poll that took nothing confirms nothing
                     running, seen = reply["text"], card_state(reply)
                     if seen and seen != card:
@@ -193,12 +224,12 @@ async def relay(api, turn, *, path=PATH, ack=False, on_card=ignore_card, clock=t
             elif 400 <= response.status_code < 500:
                 # Refused before any turn (bad identity, conflict, invalid message); sending it again cannot help. After
                 # a poll already confirmed the turn, the owner still gets that confirmation.
-                return (UNCONFIRMED, (), None, None) if running is None else (running, (), card, None)
+                return (UNCONFIRMED, (), None, None, None) if running is None else (running, (), card, None, None)
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             pass
         if clock() + POLL_SECONDS >= deadline:
             # No 2xx ever confirmed receipt: the reply may have been lost, so the owner checks the workbench before resending.
-            return (UNCONFIRMED, (), None, None) if running is None else (running, (), card, None)
+            return (UNCONFIRMED, (), None, None, None) if running is None else (running, (), card, None, None)
         await sleep(POLL_SECONDS)
 
 
@@ -266,16 +297,16 @@ def approval(activity):
 
 async def answer(api, activity, user_oid, *, reference=False, on_card=ignore_card, **timing):
     """The reply text for one Teams message, the request IDs it confirms, the decided card's state, the API's final
-    state and the body those belong to. ``on_card``: as ``relay``, for an approval.
+    state, its images and the body those belong to. ``on_card``: as ``relay``, for an approval.
 
     ``reference``: turns and decisions from a one-to-one chat carry its address (``FA_TEAMS_RELAY_SEND_REFERENCE``)."""
     if not user_oid:
-        return NOT_OWNER, (), None, None, None
+        return NOT_OWNER, (), None, None, None, None
     text, decision = activity.text or "", approval(activity)
     # Only a press skips the text check (it has no text); a typed command with a file is refused as before buttons.
     if button(activity) is None and (not text.strip() or any(
             item.content_type not in TEXT_ATTACHMENTS for item in activity.attachments or ())):
-        return TEXT_ONLY, (), None, None, None
+        return TEXT_ONLY, (), None, None, None, None
     turn = {"activity_id": activity.id, "chat_id": activity.conversation.id, "user_oid": user_oid}
     ack = activity.conversation.conversation_type == PERSONAL
     address = conversation_reference(activity) if reference and ack else None
@@ -301,10 +332,10 @@ async def decide(api, board, activity, user_oid, pressed, press, **kwargs):
     is in flight share its outcome instead of each calling the API; only the first acknowledges its replies."""
     task, first = board.flight((user_oid, pressed, *press), lambda: answer(api, activity, user_oid, **kwargs))
     try:
-        text, confirm, state, final, turn = await share(task)
+        text, confirm, state, final, images, turn = await share(task)
     except Abandoned:
-        return UNCONFIRMED, (), None, None, None
-    return text, confirm if first else (), state, final, turn
+        return UNCONFIRMED, (), None, None, None, None
+    return text, confirm if first else (), state, final, images, turn
 
 
 class Abandoned(Exception):
@@ -544,10 +575,11 @@ async def on_message(api, context, *, board, reference=False, mode="submit", **t
         # No buttons while the API decides, so the same card is not pressed again meanwhile; the typed line stays in
         # case nothing updates the card again. A card that already shows a decision keeps it.
         await board.show(context.update_activity, message, working_card(code), rank=0, state="working", phase="early")
-        text, confirm, state, final, turn = await decide(
+        text, confirm, state, final, images, turn = await decide(
             api, board, activity, user_oid, pressed, press, reference=reference, on_card=show, **timing)
     else:
-        text, confirm, state, final, turn = await answer(api, activity, user_oid, reference=reference, **timing)
+        text, confirm, state, final, images, turn = await answer(api, activity, user_oid, reference=reference,
+                                                                 **timing)
     api_final = now_ms()
     reply = Activity(type="message", text=text)
     if stream:
@@ -568,6 +600,8 @@ async def on_message(api, context, *, board, reference=False, mode="submit", **t
     else:
         if confirm:
             await acknowledge(api, turn, confirm)
+        if images:
+            await send_images(api, context, turn, images)
     if pressed:
         if state:
             if state != shown:
@@ -581,6 +615,78 @@ async def on_message(api, context, *, board, reference=False, mode="submit", **t
     log("FA_RELAY_TIMING", activity=hashlib.sha256((activity.id or "").encode()).hexdigest()[:12],
         received_ms=received, first_feedback_ms=first_feedback, api_final_ms=api_final, sent_ms=sent,
         attachments=",".join(item.content_type or "?" for item in activity.attachments or ()) or "-")
+
+
+def fit_image(data):
+    """``data`` (what the API says is a PNG) as ``(media type, base64)`` within one image message's budget, or None
+    when it is too large to decode or no size and quality fits. A PNG already within the budget and the side bound goes
+    unchanged; anything else becomes a JPEG flattened on white. Undecodable data raises."""
+    with Image.open(io.BytesIO(data)) as image:
+        if image.width * image.height > IMAGE_MAX_PIXELS:
+            return None
+        payload = base64.b64encode(data).decode()
+        if image.format == "PNG" and len(payload) <= IMAGE_BASE64_BYTES and max(image.size) <= IMAGE_MAX_SIDE:
+            return "image/png", payload
+        rgba = image.convert("RGBA")
+    rgba.thumbnail((IMAGE_MAX_SIDE, IMAGE_MAX_SIDE), Image.Resampling.LANCZOS)
+    flat = Image.new("RGB", rgba.size, "white")
+    flat.paste(rgba, mask=rgba.getchannel("A"))
+    for side in IMAGE_SIDES:
+        scaled = flat.copy()
+        scaled.thumbnail((side, side), Image.Resampling.LANCZOS)
+        for quality in IMAGE_QUALITIES:
+            out = io.BytesIO()
+            scaled.save(out, "JPEG", quality=quality)
+            payload = base64.b64encode(out.getvalue()).decode()
+            if len(payload) <= IMAGE_BASE64_BYTES:
+                return "image/jpeg", payload
+    return None
+
+
+async def send_image(api, context, turn, ref, index):
+    """Fetch image ``ref`` of the reply to ``turn`` and send it as its own message: the media type sent, or None when
+    the API did not give it or it cannot fit. A broken fetch or Teams refusing the message raises."""
+    async with asyncio.timeout(IMAGE_FETCH_SECONDS):
+        response = await api.post({**turn, "version_id": ref.version_id}, timeout=IMAGE_FETCH_SECONDS,
+                                  path=IMAGES_PATH, ack=False)
+    if response.status_code != 200:
+        return None
+    data = base64.b64decode(response.json()["png_base64"], validate=True)
+    # Decoding and re-encoding take a while; off the event loop, the relay's other chats keep going meanwhile.
+    fitted = await asyncio.to_thread(fit_image, data) if len(data) == ref.byte_length else None
+    if fitted is None:
+        return None
+    media_type, payload = fitted
+    await context.send_activity(Activity(type="message", attachments=[Attachment(
+        content_type=media_type, content_url=f"data:{media_type};base64,{payload}",
+        name=f"image-{index}.{'png' if media_type == 'image/png' else 'jpg'}")]))
+    return media_type
+
+
+async def send_images(api, context, turn, images):
+    """After the reply's text: each image as its own message (a one-to-one chat only), then one line pointing to the
+    workbench when any of them did not arrive. Nothing here raises; the text has already gone out."""
+    count, sent, resized = len(images.images), 0, 0
+    if context.activity.conversation.conversation_type == PERSONAL:
+        try:
+            async with asyncio.timeout(IMAGES_SECONDS):
+                for index, ref in enumerate(images.images[:MAX_IMAGES], 1):
+                    try:
+                        media_type = await send_image(api, context, turn, ref, index)
+                    except Exception:  # this image only; the fallback line covers it
+                        media_type = None
+                    sent += media_type is not None
+                    resized += media_type == "image/jpeg"
+        except TimeoutError:
+            pass
+    if sent < count:
+        text = (IMAGES_FALLBACK_URL.format(count=count, url=images.workbench_url) if images.workbench_url
+                else IMAGES_FALLBACK.format(count=count))
+        try:
+            await context.send_activity(Activity(type="message", text=text))
+        except Exception as error:
+            log("FA_RELAY_IMAGES_FALLBACK_FAILED", error=type(error).__name__)
+    log("FA_RELAY_IMAGES", count=count, sent=sent, resized=resized, failed=count - sent)
 
 
 def invoke_reply(attachment=None, text=None):
@@ -724,7 +830,7 @@ async def follow_up(api, board, task, answered, shown, proactive, write, message
     try:
         async with asyncio.timeout(FOLLOW_UP_SECONDS):
             try:
-                text, confirm, state, final, turn = await task
+                text, confirm, state, final, _, turn = await task
             except Exception as error:  # nothing to send; a card already decided keeps it, one on 處理中 gets buttons
                 log("FA_RELAY_FOLLOW_UP_FAILED", error=type(error).__name__)
                 text = final = None
@@ -758,6 +864,21 @@ async def follow_up(api, board, task, answered, shown, proactive, write, message
 
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class ImageRef(Strict):
+    """One image of a done turn reply, fetched by its version from ``IMAGES_PATH``."""
+
+    version_id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
+    media_type: Literal["image/png"]
+    byte_length: Annotated[int, Field(ge=1)]
+
+
+class Images(Strict):
+    """A done turn reply's images, in order, and the workbench that shows them."""
+
+    images: Annotated[list[ImageRef], Field(min_length=1)]
+    workbench_url: Annotated[str, Field(pattern=r"^https://\S+$", max_length=2048)] | None = None
 
 
 class ReferenceBot(Strict):

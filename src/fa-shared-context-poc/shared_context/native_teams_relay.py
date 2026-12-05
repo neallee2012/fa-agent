@@ -14,6 +14,9 @@ The relay sends Teams' ``/foundry_new_preview`` to ``/resets``: the chat's next 
 
 A ``TeamsChatLatest`` row (``tq-``, per ``TeamsChat`` key) names the chat's newest message sent, so the next one waits
 until Hosted has admitted it (docs/teams-chat-design.md rule 7).
+
+With ``FA_TEAMS_RELAY_IMAGES=1`` (docs/adr/0021-teams-reply-images.md) a message's own completed reply names the
+screenshots its turn delivered, and ``/images`` hands their bytes to the relay that sent that message, in that chat.
 """
 
 import hashlib
@@ -35,6 +38,7 @@ from starlette.concurrency import run_in_threadpool
 from .behavior_api import _body, _response
 from .behavior_assistant_wire import InstructionSubmit
 from .behavior_auth import BehaviorPrincipal
+from .behavior_foundry import MAX_NATIVE_TURN_HTTP_BYTES
 from .behavior_native_responses_api import reconcile
 from .behavior_native_turn_api import (
     NativeTurnGateway, _BeforeAdmission, configured_native_turns, continuation_owns_outcome,
@@ -49,9 +53,10 @@ from .errors import Problem
 from .models import ID_PATTERN
 from .native_hitl_attention import approval_code, find_approval_ids
 from .native_hitl_wire import (
-    CARD_NOTICE_ENV, RESULT_NOTICE_ENV, NativeHitlDecision, NativeHitlPendingQuery, NativeHitlTurn, card_notice_enabled,
-    result_notice_enabled,
+    CARD_NOTICE_ENV, RESULT_NOTICE_ENV, NativeHitlDecision, NativeHitlPendingQuery, NativeHitlTurn, _switch,
+    card_notice_enabled, result_notice_enabled,
 )
+from .native_image_wire import MAX_TURN_IMAGES, EncodedImage, ImageVersion, NativeImageRead, NativeImagesRead
 from .native_result_notice import ResultNotices, opening, result_root, result_text
 from .native_teams_reach import RelayReference, TeamsReach, notify_relays, reach_key
 from .toolbox_card_targets import arm_resource_hint
@@ -65,6 +70,8 @@ PATH = "/teams-relay/v1/turns"
 DECISIONS_PATH = "/teams-relay/v1/decisions"
 ACKS_PATH = "/teams-relay/v1/acks"
 RESETS_PATH = "/teams-relay/v1/resets"
+IMAGES_ENV = "FA_TEAMS_RELAY_IMAGES"
+IMAGES_PATH = "/teams-relay/v1/images"
 # The relay's promise to acknowledge carried replies. Without it nothing is recorded or added: an older relay never acks,
 # so a record would be offered again with every later message.
 ACK_HEADER = "x-fa-relay-ack"
@@ -207,6 +214,27 @@ class RelayReset(WireModel):
     user_oid: Annotated[str, Field(max_length=64)] | None = None
 
 
+class RelayImageRead(WireModel):
+    """One screenshot of the turn a Teams message started: the same ``activity_id`` and ``chat_id`` the relay sent."""
+
+    activity_id: Annotated[str, Field(min_length=1, max_length=256)]
+    chat_id: Annotated[str, Field(min_length=1, max_length=512)]
+    user_oid: Annotated[str, Field(max_length=64)] | None = None
+    version_id: ImageVersion
+
+
+class RelayImage(WireModel):
+    version_id: ImageVersion
+    media_type: Literal["image/png"]
+    byte_length: Annotated[int, Field(ge=1)]
+
+
+class RelayImageContent(WireModel):
+    version_id: ImageVersion
+    media_type: Literal["image/png"]
+    png_base64: EncodedImage
+
+
 class RelayAckResult(WireModel):
     cleared: int
 
@@ -228,6 +256,11 @@ class RelayReply(WireModel):
     # ignores it.
     card: Literal["allowed", "denied", "handled", "expired"] | None = Field(
         default=None, exclude_if=lambda value: value is None)
+    # ``FA_TEAMS_RELAY_IMAGES``: only on a message's own completed reply, in the turn's order; the relay fetches each
+    # through IMAGES_PATH. ``workbench_url`` comes with them when configured. An older relay ignores both.
+    images: Annotated[tuple[RelayImage, ...], Field(min_length=1, max_length=MAX_TURN_IMAGES)] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
+    workbench_url: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 HANDLED = RelayReply(state="failed", text=TEXT["handled"], card="handled")
@@ -282,10 +315,10 @@ def _summary(pending):
 
 class TeamsRelay:
     def __init__(self, composition, agents, records, hitl=None, clock=time.time, notify=None, card_notice=False,
-                 result_notice=False, workbench=None):
+                 result_notice=False, workbench=None, images=False):
         self.composition, self.agents, self.records, self.hitl = composition, agents, records, hitl
         self.clock, self.notify, self.card_notice = clock, notify or {}, card_notice
-        self.result_notice, self.workbench = result_notice, workbench
+        self.result_notice, self.workbench, self.images = result_notice, workbench, images
 
     def _reach(self, scope, relay_oid, agent_id, reference):
         """After the owner check: keep the owner's personal-chat address for the Agent's registered notify relay only.
@@ -382,9 +415,45 @@ class TeamsRelay:
             else:
                 chat.repair(original.conversation_id)
         reply = self._reply(gateway, owner, original)
+        if self.images and original.status == "completed":
+            reply = self._with_images(gateway, owner, original, reply)
         reply = self._settle(gateway, owner, _pending(self.records, scope, relay_oid, agent_id, self.clock), rid, reply,
                              original.request_id, original.status in TERMINAL, catch_up=catch_up)
         return self._noticed(gateway, agent_id, reply)
+
+    def _with_images(self, gateway, owner, original, reply):
+        """``reply`` naming the screenshots ``original`` delivered. Their read never changes the text reply: without
+        it Teams gets the text alone, as a relay without image support does, and the workbench still has them."""
+        try:
+            listing, _ = gateway.read(owner, NativeImagesRead(
+                conversation_id=original.conversation_id, request_id=original.request_id))
+        except Problem as error:
+            log.warning("FA_TEAMS_RELAY_IMAGES_SKIPPED code=%s", error.body["error"]["code"])
+            return reply
+        if not listing.entries:
+            return reply
+        images = tuple(RelayImage(version_id=entry.version_id, media_type=entry.media_type,
+                                  byte_length=entry.byte_length) for entry in listing.entries)
+        return reply.model_copy(update={"images": images, "workbench_url": self.workbench})
+
+    def image(self, relay_oid, command: RelayImageRead) -> RelayImageContent:
+        """One screenshot of the completed turn this relay's message started in this chat. The RID comes from the
+        caller's own oid and the chat it names, never from the body, so a relay reads only its own messages' turns."""
+        agent_id = self.agents[relay_oid]
+        scope = resolve_agent_scope(self.composition.runtime.store, self.composition.config, agent_id)
+        if command.user_oid is None or command.user_oid != scope.human_oid:
+            raise Problem(403, "TEAMS_RELAY_NOT_OWNER", "only the owner's chat screenshots can be read")
+        owner = BehaviorPrincipal(str(scope.tenant_id), scope.human_oid, scope.team_id, "human", None,
+                                  frozenset({"read"}))
+        gateway = NativeTurnGateway(self.composition.for_agent(agent_id), enabled=configured_native_turns())
+        rid = _id(RELAY_PREFIX, relay_oid, command.chat_id, command.activity_id)
+        original, _ = self._read(gateway, owner, rid)
+        if original.status != "completed":
+            raise Problem(409, "TEAMS_RELAY_IMAGE_NOT_READY", "the message's turn has not completed")
+        content, _ = gateway.read(owner, NativeImageRead(
+            conversation_id=original.conversation_id, request_id=rid, version_id=command.version_id))
+        return RelayImageContent(version_id=content.entry.version_id, media_type=content.entry.media_type,
+                                 png_base64=content.png_base64)
 
     @staticmethod
     def _read(gateway, owner, rid):
@@ -1169,14 +1238,16 @@ def install_teams_relay_routes(app, composition, *, environ=None, records=None, 
     if records is None or composition.runtime.work_policy is None:
         raise ValueError(ENABLED_ENV + " requires native turns and the Team data Table")
     card_notice, result_notice, workbench = card_notice_enabled(environ), result_notice_enabled(environ), None
-    if result_notice:
-        if not card_notice:
-            raise ValueError(RESULT_NOTICE_ENV + " requires " + CARD_NOTICE_ENV + "=1")
+    images = _switch(IMAGES_ENV, environ)
+    if result_notice and not card_notice:
+        raise ValueError(RESULT_NOTICE_ENV + " requires " + CARD_NOTICE_ENV + "=1")
+    if result_notice or images:
         from .native_card_notice import workbench_url  # it imports CHAT_PARTITION from this module
 
         workbench = workbench_url(environ)
     service = TeamsRelay(composition, agents, records, hitl=getattr(app.state, "native_hitl", None), clock=clock,
-                         notify=notify, card_notice=card_notice, result_notice=result_notice, workbench=workbench)
+                         notify=notify, card_notice=card_notice, result_notice=result_notice, workbench=workbench,
+                         images=images)
     tokens = composition.verifier.tokens
 
     async def relay_identity(request):
@@ -1224,4 +1295,16 @@ def install_teams_relay_routes(app, composition, *, environ=None, records=None, 
         result = await run_in_threadpool(service.ack, relay_oid, command)
         log.warning("FA_TEAMS_RELAY_ACK agent_id=%s cleared=%d", agents[relay_oid], result.cleared)
         return _response(result)
+
+    if not images:
+        return
+
+    @app.post(IMAGES_PATH)
+    async def relay_image(request: Request):
+        relay_oid = await relay_identity(request)
+        command = await _body(request, RelayImageRead)
+        content = await run_in_threadpool(service.image, relay_oid, command)
+        log.warning("FA_TEAMS_RELAY_IMAGE agent_id=%s", agents[relay_oid])
+        # A 512 KiB screenshot in base64 exceeds the default reply bound; the workbench's image read uses this one.
+        return _response(content, max_bytes=MAX_NATIVE_TURN_HTTP_BYTES)
 

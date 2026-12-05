@@ -1,1 +1,1 @@
-{"version":"2026.12.05-68","milestone":"第 68 版：stage 開啟 ADR-0020 卡片通知與結果通知，以及 Teams relay（fa-teams-relay-stage-a）；HITL 期限 1800 秒"}
+{"version":"2026.12.05-69","milestone":"第 69 版：stage 開啟 Teams 回覆圖片（ADR-0021，需另外換新 relay 版本才送圖）與告警回合結果通知（ADR-0020 補充）；FA_WORKBENCH_URL 指向 stage 工作台"}

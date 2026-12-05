@@ -11,6 +11,7 @@ The result text never goes into a log line or into a row.
 
 import logging
 import os
+from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import Depends, Request
@@ -21,22 +22,24 @@ from starlette.concurrency import run_in_threadpool
 
 from .behavior_api import _body, _log_request_failure, _principal_dependency, _response
 from .behavior_auth import BehaviorPrincipal
-from .behavior_native_turn_api import NativeTurnGateway, configured_native_turns
+from .behavior_native_turn_api import NativeTurnGateway, configured_native_turns, continuation_owns_outcome
 from .behavior_native_turn_wire import NativeRead, continuation_request_id
 from .behavior_team_registry import resolve_agent_scope
 from .behavior_wire import WireModel
 from .errors import Problem
 from .native_card_notice import RELAY_BUDGET, CardNotices, NotifyRelayClient, workbench_url
+from .native_continuation_wire import MAX_AUTOMATIC_CONTINUATIONS
 from .native_hitl_wire import (
     CARD_NOTICE_ENV, NATIVE_HITL_ERRORS, NATIVE_HITL_PREFIX, RESULT_NOTICE_ENV, RESULT_NOTICE_PATH,
-    NativeHitlPendingQuery, NativeHitlTurn, card_notice_enabled, result_notice_enabled,
+    NativeHitlPendingQuery, NativeHitlTurn, _switch, card_notice_enabled, result_notice_enabled,
 )
-from .native_result_notice import ResultNotices, result_root, result_text
+from .native_result_notice import ResultNotices, alert_text, result_root, result_text
 from .native_teams_reach import NOTIFY_RELAYS_ENV, TeamsReach, notify_relays, reach_key
 from .native_teams_relay import CHAT_PARTITION, TERMINAL, ended_reply, teams_relay_agents
 
 # A workbench "allow by rule" is the owner's allow too.
 ALLOWED = frozenset({"allow_once", "allow_rule"})
+ALERT_RESULT_NOTICE_ENV = "FA_ALERT_RESULT_NOTICE"
 log = logging.getLogger(__name__)
 
 
@@ -70,6 +73,26 @@ def _chain(ended):
     attempts = 0 if ended.continuation is None else ended.continuation.attempt
     return root, (root, *(continuation_request_id(ended.agent_id, ended.conversation_id, root, attempt)
                           for attempt in range(1, attempts + 1)))
+
+
+def _outcome(gateway, owner, receipt):
+    """The ended receipt that carries the turn's result: ``receipt``, or the last continuation Hosted handed its
+    ``unknown`` to (at most MAX_AUTOMATIC_CONTINUATIONS deep); None while a continuation owns it and has not ended."""
+    for _ in range(MAX_AUTOMATIC_CONTINUATIONS):
+        if receipt.status != "unknown" or not continuation_owns_outcome(
+                receipt, lambda command: gateway.read(owner, command)[0]):
+            return receipt
+        attempt = 1 if receipt.continuation is None else receipt.continuation.attempt + 1
+        try:
+            receipt, _ = gateway.read(owner, NativeRead(request_id=continuation_request_id(
+                receipt.agent_id, receipt.conversation_id, result_root(receipt), attempt)))
+        except Problem as error:
+            if error.body["error"]["code"] != "NATIVE_RID_MISSING":
+                raise
+            return None
+        if receipt.status not in TERMINAL:
+            return None
+    return receipt
 
 
 class ResultEvents:
@@ -126,13 +149,13 @@ class ResultEvents:
                 after = page.next_after
         return None
 
-    def _reference(self, principal, notice, owner):
+    def _reference(self, partition, notice, owner):
         """The relay to wake and the owner's personal-chat address with it, or None: the Agent's notify relay must
         still be the one the row names."""
         relay = self.relays.get(notice.agent_id)
         if relay is None or relay.relay_oid != notice.relay_oid:
             return None, None
-        stored, _ = TeamsReach(self.records, _partition(principal), notice.agent_id,
+        stored, _ = TeamsReach(self.records, partition, notice.agent_id,
                                reach_key(relay.relay_oid, notice.agent_id, owner.oid)).load()
         return relay, None if stored is None else stored["reference"]
 
@@ -140,42 +163,78 @@ class ResultEvents:
         """After the 202: word the result, wake the relay and settle on its answer. ``sent`` only once the relay
         confirms; ``blocked`` and a missing relay or address are final; anything else leaves the claim to its lease,
         so Hosted's next report claims it again."""
-        notices = ResultNotices(self.records, _partition(principal))
+        self._send(_partition(principal), turn, attempt,
+                   lambda ended, reply: result_text(ended.command.content, reply.text, self.workbench))
+
+    def _send(self, partition, turn, attempt, compose, label="FA_RESULT_NOTICE"):
+        """Claim ``attempt``'s send: ``compose(ended, reply) -> (text, shape)`` words it. Never raises."""
+        notices = ResultNotices(self.records, partition)
         try:
             gateway, owner, ended = self._ended(turn)
             root = result_root(ended)
             notice = notices.current(root, attempt, self.clock(), RELAY_BUDGET)
             if notice is None:
-                log.warning("FA_RESULT_NOTICE_LEASE_SPENT attempt=%d", attempt)
+                log.warning("%s_LEASE_SPENT attempt=%d", label, attempt)
                 return
             _same_agent(notice, turn)
-            relay, reference = self._reference(principal, notice, owner)
+            relay, reference = self._reference(partition, notice, owner)
             if reference is None:
-                self._give_up(notices, root, attempt, "no_reference")
+                self._give_up(notices, root, attempt, "no_reference", label)
                 return
-            text, shape = result_text(ended.command.content, ended_reply(gateway, owner, ended).text, self.workbench)
-            token = self.sender.token(label="FA_RESULT_NOTICE_RELAY")
+            text, shape = compose(ended, ended_reply(gateway, owner, ended))
+            token = self.sender.token(label=label + "_RELAY")
             if token is None:
                 return
             if notices.current(root, attempt, self.clock(), RELAY_BUDGET) is None:
-                log.warning("FA_RESULT_NOTICE_LEASE_SPENT attempt=%d", attempt)
+                log.warning("%s_LEASE_SPENT attempt=%d", label, attempt)
                 return
             state = self.sender.send(relay.invocations_url, RelayResult(reference=reference, text=text), token,
-                                     label="FA_RESULT_NOTICE_RELAY")
-            log.warning("FA_RESULT_NOTICE_WOKE agent_id=%s attempt=%d shape=%s state=%s", notice.agent_id, attempt,
+                                     label=label + "_RELAY")
+            log.warning("%s_WOKE agent_id=%s attempt=%d shape=%s state=%s", label, notice.agent_id, attempt,
                         shape, state)
             if state == "sent":
                 notices.settle(root, attempt, self.clock(), shape=shape)
             elif state == "blocked":
-                self._give_up(notices, root, attempt, "blocked")
+                self._give_up(notices, root, attempt, "blocked", label)
         except Problem as error:
-            log.warning("FA_RESULT_NOTICE_UNSETTLED code=%s", error.body["error"]["code"])
+            log.warning("%s_UNSETTLED code=%s", label, error.body["error"]["code"])
         except Exception as error:  # the type only: an error's text could quote the result
-            log.warning("FA_RESULT_NOTICE_UNSETTLED code=%s", type(error).__name__)
+            log.warning("%s_UNSETTLED code=%s", label, type(error).__name__)
 
-    def _give_up(self, notices, root, attempt, reason):
+    def _give_up(self, notices, root, attempt, reason, label="FA_RESULT_NOTICE"):
         if notices.settle(root, attempt, self.clock(), reason=reason):
-            log.warning("FA_RESULT_NOTICE_GAVE_UP attempt=%d reason=%s", attempt, reason)
+            log.warning("%s_GAVE_UP attempt=%d reason=%s", label, attempt, reason)
+
+    def alert_ended(self, intent, receipt):
+        """An ADR-0018 alert turn has a final receipt: True once nothing more is owed to Teams (no notify relay, or
+        the turn's row is ``sent`` or ``gave_up``), so the binding may be freed; False keeps it in flight for the
+        clock's next tick. The alert's RID is a root RID, so a card of the same turn shares this row. A root Hosted
+        handed to a continuation is not final yet: the last continuation's result is sent once it ends."""
+        agent_id = receipt.agent_id
+        relay = self.relays.get(agent_id)
+        if relay is None:
+            return True
+        gateway, owner = self.turns(agent_id)
+        partition, rid = _partition(owner), intent.request_id
+        notices = ResultNotices(self.records, partition)
+        existing, _ = notices.load(rid)
+        if existing is not None and existing.agent_id != agent_id:
+            log.warning("FA_ALERT_RESULT_NOTICE_SCOPE agent_id=%s", agent_id)
+            return True
+        last = _outcome(gateway, owner, receipt)
+        if last is None:
+            return False
+        notice, attempt = notices.claim(rid, self.clock(), (agent_id, relay.relay_oid))
+        if notice.state == "gave_up" and existing is not None and existing.state == "sending":
+            log.warning("FA_ALERT_RESULT_NOTICE_GAVE_UP attempt=%d reason=%s", notice.attempts, notice.reason)
+        if attempt:
+            turn = NativeHitlTurn(agent_id=agent_id, conversation_id=last.conversation_id,
+                                  request_id=last.request_id)
+            self._send(partition, turn, attempt, lambda ended, reply: alert_text(
+                intent.trigger_data["essentials"], intent.monitor_condition, reply, self.workbench),
+                label="FA_ALERT_RESULT_NOTICE")
+            notice, _ = notices.load(rid)
+        return notice.state in {"sent", "gave_up"}
 
 
 def _turns(composition):
@@ -188,6 +247,32 @@ def _turns(composition):
         return NativeTurnGateway(composition.for_agent(agent_id), enabled=configured_native_turns()), owner
 
     return turns
+
+
+def install_alert_result_notice(service, app, composition, *, environ=None, records=None, credential=None,
+                                relay_transport=None, turns=None, clock=None):
+    """``FA_ALERT_RESULT_NOTICE=1`` (default off, API only): an alert turn's end sends its result to the owner's Teams
+    chat through the Agent's notify relay. Off, or no notify relay registered, ``service.result_notice`` stays None."""
+    environ = os.environ if environ is None else environ
+    if not _switch(ALERT_RESULT_NOTICE_ENV, environ):
+        return
+    if card_notice_enabled(environ) and not result_notice_enabled(environ):
+        # A Teams allow of a card would carry the result inline with no row to mark it, so this would send it again.
+        raise ValueError(ALERT_RESULT_NOTICE_ENV + "=1 with " + CARD_NOTICE_ENV + "=1 requires " + RESULT_NOTICE_ENV
+                         + "=1")
+    if records is None and getattr(app.state, "team_data", None) is not None:
+        records = app.state.team_data.records
+    if records is None:
+        raise ValueError(ALERT_RESULT_NOTICE_ENV + " requires the Team data Table")
+    relays = notify_relays(environ, teams_relay_agents(environ))
+    if not relays:
+        return
+    credential = credential or getattr(composition, "credential", None)
+    if credential is None:
+        raise ValueError(NOTIFY_RELAYS_ENV + " requires the API managed identity")
+    service.result_notice = ResultEvents(
+        None, records, turns or _turns(composition), clock or (lambda: datetime.now(timezone.utc)), relays=relays,
+        sender=NotifyRelayClient(credential, relay_transport), workbench=workbench_url(environ))
 
 
 def install_result_notice_routes(app, composition, *, environ=None, records=None, credential=None,

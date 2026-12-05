@@ -1,6 +1,7 @@
 # Full closure, pinned, installed with --no-deps + pip check (see Dockerfile).
 # The E1 probe's closure (scripts/teams-activity-probe/requirements.txt, built and run on dev 2026-12-02) plus
-# httpx/httpcore, the relay's only additions, which need nothing outside it.
+# httpx/httpcore and Pillow (the relay's image downscale, no dependencies), the relay's only additions, which need
+# nothing outside it.
 aiohappyeyeballs==2.7.1
 aiohttp==3.14.3
 aiosignal==1.4.0
@@ -64,6 +65,7 @@ opentelemetry-semantic-conventions==0.65b0
 opentelemetry-util-genai==0.3b0
 opentelemetry-util-http==0.65b0
 packaging==26.3
+pillow==13.0.0
 priority==2.0.0
 propcache==0.5.4
 protobuf==7.36.2

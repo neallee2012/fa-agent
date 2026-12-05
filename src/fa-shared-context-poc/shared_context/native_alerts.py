@@ -5,6 +5,10 @@ and answers 202 before any Hosted call; the turn is sent right after the reply a
 routine clock's next tick. Every send goes through ``submit_native_turn`` as a routine turn of the binding (fixed
 ``rid:<RID>``, Hosted ``/routine/check``), in its own new conversation. The binding's rows live in the Team's store,
 keyed by binding ID, because the webhook URL names nothing else.
+
+``FA_ALERT_RESULT_NOTICE=1`` (default off) also sends each ended alert turn's result to the owner's Teams chat through
+the Agent's notify relay (``native_result_event.install_alert_result_notice``); the binding stays busy until it is sent
+or given up.
 """
 
 import hashlib
@@ -363,6 +367,7 @@ class NativeAlertService:
         self.tenant_id, self.team_id = identity.tenant_id, identity.team_id
         # binding_id -> (rid, consecutive failed ticks, monotonic time of the next try). Memory only: a restart starts over.
         self._stalled = {}
+        self.result_notice = None
 
     def key(self, kind, identifier):
         return control_key("native-alert-" + kind, self.tenant_id, self.team_id, identifier)
@@ -606,7 +611,8 @@ class NativeAlertService:
                     self._settle(rid, refused="NATIVE_ROUTINE_INVALID", intent=intent)
                 raise
         NativeTurnGateway._accounted(control, (original, None), composition)
-        if original.status in FINAL:
+        # A result still owed to Teams keeps the binding busy, so the next tick drives its retry (ADR-0020 補充).
+        if original.status in FINAL and (self.result_notice is None or self.result_notice.alert_ended(intent, original)):
             self._settle(rid)
         return original.status
 
@@ -763,8 +769,10 @@ class NativeAlertService:
 def install_alert_routes(app, composition, routines, settings, clock):
     """Called only when ``alert_ingress_settings`` is on; the API clock (``clock``) re-sends what the reply did not."""
     from .behavior_api import _body, _principal_dependency, _response
+    from .native_result_event import install_alert_result_notice
 
     service = NativeAlertService(routines, settings)
+    install_alert_result_notice(service, app, composition)
     clock.alerts = service
     tokens = composition.verifier.tokens
     identity = _principal_dependency(composition.verifier)

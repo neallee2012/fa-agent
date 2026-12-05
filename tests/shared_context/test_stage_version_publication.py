@@ -42,6 +42,15 @@ def test_stage_a_b_and_api_enable_the_approved_hitl_groups_and_reader_catalog():
     assert stage["api_environment"]["FA_NATIVE_HITL_CARD_NOTICE"] == "1"
     assert stage["api_environment"]["FA_NATIVE_HITL_RESULT_NOTICE"] == "1"
     assert stage["api_environment"]["FA_TEAMS_RELAY_ENABLED"] == "1"
+    # v69: alert-turn result notice (ADR-0020 addendum), reply images (ADR-0021) and the stage workbench link.
+    assert stage["api_environment"]["FA_ALERT_RESULT_NOTICE"] == "1"
+    assert stage["api_environment"]["FA_TEAMS_RELAY_IMAGES"] == "1"
+    workbench = stage["api_environment"]["FA_WORKBENCH_URL"]
+    assert workbench.startswith("https://" + stage["console_app"] + ".")
+    assert "?" not in workbench and "#" not in workbench
+    assert stage["api_url"].split(".", 1)[1] == workbench.split(".", 1)[1]
+    for key in ("FA_ALERT_RESULT_NOTICE", "FA_TEAMS_RELAY_IMAGES", "FA_WORKBENCH_URL"):
+        assert key not in stage["console_environment"]
     # Only the Hosted process reads the Responses flag; the API and the console ask the served definition.
     assert "FA_RESPONSES_ENABLED" not in stage["api_environment"] and "FA_RESPONSES_ENABLED" not in stage["console_environment"]
     # README#typing-prewarm-stage: only the workbench reads FA_CONSOLE_PREWARM (the Hosted ENVs are pinned below).

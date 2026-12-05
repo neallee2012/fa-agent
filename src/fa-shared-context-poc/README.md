@@ -71,6 +71,18 @@
 - **log**：`FA_RESULT_NOTICE agent state attempt`、`FA_RESULT_NOTICE_WOKE agent_id attempt shape state`、`FA_RESULT_NOTICE_RELAY status state`、`FA_RESULT_NOTICE_GAVE_UP`、`FA_RESULT_NOTICE_UNSETTLED code`；Hosted 是 `NATIVE_HITL_RESULT_NOTICE*`。不記結果文字與對話位址。
 - 實際驗證：`tests/shared_context/test_native_result_event.py`（真 native turn API 與 gateway、真 `/teams-relay` 路由、`CardNotice`／`ResultNotice` CAS；HITL 回答、Table、relay 的 HTTP、token 是替身；呼叫者檢查用真 HITL 服務），`tests/shared_context/test_native_result_report.py`（真 HITL 路由與排程回合的 `NativeHitlRuntime`，結果路由裝在同一個 app；替身只有 Table、已存回合的讀取、relay 的 HTTP、token 與模型）。沒有在 dev 跑過。
 
+<a id="alert-result-notice"></a>
+### 告警回合結束後送結果到 Teams（ADR-0020 補充，2026-12-05，CODE/offline，預設關閉、dev 未驗）
+
+依 [ADR-0020 補充：告警回合結果通知](../../docs/adr/0020-pending-card-notify.md#alert-result-notice)。不論回合有沒有出卡，告警回合結束時 API 在主人的 Teams 個人聊天送一則短結果。
+
+- **旗標**：`FA_ALERT_RESULT_NOTICE=1`，只有 API 讀，預設關；只收空值、`0`、`1`，其他值 API 起不來。在 `install_alert_routes` 裡安裝，所以也要 `FA_ALERT_INGRESS=1`；另要 Team data Table（沒有就起不來），以及 `FA_TEAMS_NOTIFY_RELAYS` 有值（沒有就什麼都不裝）。不需要 `FA_NATIVE_HITL_*`；但 `FA_NATIVE_HITL_CARD_NOTICE=1` 時必須同時 `FA_NATIVE_HITL_RESULT_NOTICE=1`，否則 API 起不來（Teams 允許卡片時結果會當那則回覆送出而不建列，告警這一側會再送一次）。Hosted 不讀這個旗標，image 不用改；relay 也不用改。
+- **觸發**：`NativeAlertService.dispatch` 讀到告警回合的最終回條（`completed`、`unknown`、`busy_refused`）時，先呼叫 `ResultEvents.alert_ended`，回 True 才釋放綁定（`_settle`）。根回合是 `unknown` 但 Hosted 的續跑意圖 `owns_outcome` 時回 False、不建列，沿續跑鏈（最多 2 層）等最後一個續跑結束，再用它的結果送在根回合那一列；意圖 `blocked` 或不存在照 `unknown` 處理。這個 Agent 沒登錄 relay 就直接 True、不建列。否則以告警 RID 照 `ResultNotices.claim` 建或認領 `ResultNotice`（和卡片結果同一列），認領到就在同一個呼叫裡送；列是 `sent` 或 `gave_up` 才回 True。`inline`（Teams 允許卡片、結果當那則的回覆）或 `sending` 還在租約內時回 False，綁定保留 `in_flight`，下一個 tick 再來；120 秒租約、最多 3 次後 `gave_up`（`failed`）。讀寫列時 Table 出錯會往外丟，照 ADR-0018 的退避重試。
+- **送出**：和卡片結果同一段 `ResultEvents._send`，body `{"kind": "result", "reference", "text"}`。沒有主人的 `TeamsReach` 標 `gave_up`（`no_reference`），不取 token、不呼叫；relay 回 `blocked` 標 `gave_up`（`blocked`）。
+- **組字**（`native_result_notice.alert_text`）：「告警「規則名稱」（嚴重度，觸發）處理結果：」接結果；結果超過 `OPENING_BYTES`（4,000 UTF-16 bytes）就取開頭（和 `result_text` 同一個切點規則）並接「（以上是開頭，完整內容在工作台）」；沒完成「這次處理沒有完成，請到工作台查看。」；忙碌「助理當時正忙，這次告警沒有處理。」；有 `FA_WORKBENCH_URL` 時最後一行「工作台：網址」。規則名稱與嚴重度取自告警意圖的 `trigger_data.essentials`。
+- **log**：`FA_ALERT_RESULT_NOTICE_WOKE agent_id attempt shape state`、`FA_ALERT_RESULT_NOTICE_RELAY status state`、`FA_ALERT_RESULT_NOTICE_GAVE_UP`、`FA_ALERT_RESULT_NOTICE_UNSETTLED code`、`FA_ALERT_RESULT_NOTICE_LEASE_SPENT`、`FA_ALERT_RESULT_NOTICE_SCOPE`。不記結果文字、規則名稱與對話位址。
+- 實際驗證：`tests/shared_context/test_native_alert_result_notice.py`（真 API app、告警路由與排程時鐘；替身只有 Table、Hosted、relay 的 HTTP 與 token）。沒有在 dev 跑過。
+
 <a id="alert-ingress"></a>
 ## Azure Monitor 告警入口（ADR-0018 第一版，2026-12-03，CODE/offline，預設關閉、dev 未驗）
 
@@ -610,6 +622,18 @@ commit 成功後才把 `complete_for` 設成新 SID、`complete_since` 設成這
   →`needs_approval`（沒有設定工作台網址，所以只回文字；批准卡、提問、Connect 卡各有一句，依序取第一個），否則 `running`。Teams 回合是 `human_origin`，批准照 #751 一直等。
 - **排隊（Neal 2026-12-02）。** 第一次送出前，`TeamsRelay._held` 先讀這段對話（`NativeConversationRead`）和它的 slot 持有者：持有者是目前 SID、還沒結束時，Hosted 會 `busy_refused` 人送的新回合，所以這則先不送，回 `running`＋`not_dispatched`（沒有確認收下，等到上限時 relay 顯示「暫時無法確認…」），relay 下一次輪詢再判斷。持有者 `accepted` 時：主人的回合先 `reconcile`（同 RID 補送，原本靠 Hosted 拒收新回合時順手推進，擋住後要自己推；補送回 5xx 時照樣擋住、下一次輪詢再試，4xx 才照常送出）；peer／routine 的照常送出。持有者在等主人處理時直接回 `busy`（「前一則還在等你處理…」），照一般最終回覆附先前回覆與通知。沒有 CID、讀取失敗、沒有持有者、持有者已結束或是別的 SID 留下的，都照常送出（後者 Hosted 接單排隊）。Hosted 收下前一則要幾秒，這段期間 slot 還記著更早的回合，所以送出前先 `TeamsRelay._claim`：`tq-` 列（`Chat.latest`／`Chat.mark`，ETag CAS，鍵含重設世代）記這段聊天最新一則要送出的 RID 與時間；記著的是別則、時間在 `LATEST_STALE_SECONDS`（150 秒）內，且它還沒有回條（`NATIVE_RID_MISSING`／`NATIVE_SESSION_CHANGED`）或回條仍是 `accepted` 而 `dispatch.inflight_request_id` 不是它（Hosted 先寫回條、後換 slot），就回 `running`＋`not_dispatched`；其他情況改由 `_held` 判斷，這則把自己記成最新。記號已過期且已有 CID 時不讀前一則。還沒有回條的那則每次輪詢最多每 10 秒更新時間；送出遇 4xx、或 `_held` 回最終 `busy` 時，`_release` 把時間改成 0。沒有 TeamsChat 列、前一則是開新對話送出且已被收下時，沿用並補寫它的 CID（全新聊天不分岔）。三則以上同時等待時不保證順序。仍會 `busy_refused`→`busy` 的：前一則不是這段聊天送的（工作台、routine）剛好在讀完到送出之間占走 slot，或單次輪詢超過 150 秒而記號過期。
 - **批准指令（2026-10-11，Neal 核准方案 B）。** 批准卡的文字對每張開著的卡附 6 位代碼（`approval_code`＝sha256(pending_id) 取十進位後六碼），請主人回覆「允許 代碼」或「拒絕 代碼」；提問、Connect 卡和排程（routine）批准卡仍只回工作台文字。relay 認出指令就打 `POST /teams-relay/v1/decisions`（`RelayDecision`：`chat_id`、`activity_id`、`user_oid`、`choice`＝`allow_once`／`deny`、`code`；欄位嚴格，別的選擇或多餘欄位回 422），指令不進模型。身分白名單與主人核對和 `/turns` 相同；由 TeamsChat 找 CID，`find_approval_ids`（`native_hitl_attention.py`，只讀掃描，含已決定的卡）依代碼找卡，再比對 agent，且卡屬於這個 CID 或屬於 `TeamsPending` 記著的回合（只限帶 `X-FA-Relay-Ack: 1` 的請求；附到新對話的代碼在那裡也能用，新對話第一則就打代碼也一樣）：沒有 CID 也沒有記著的回合、沒有符合、多於一張各有固定文字。剛好一張就以主人身分（多一個 `approve`）送既有 `NativeHitlDecision`（`allow_once`／`deny`，`request_id`＝`td-`＋sha256(pending_id|choice|規則版本|ETag) 前 40 碼）；已存同一個選擇就直接回同一個成功，相反選擇「這個項目已處理過。」，過期「這個項目已過期。」，送出時輸給並行決定也改讀卡片已存狀態。成功後讀原回合回條，沿用 `/turns` 的狀態→文字對照；拒絕且回合還在跑回「已拒絕，這一步沒有執行。」。此路由不經 `/native-hitl/v1/decisions` 的實時推播。
+- **回覆附圖（ADR-0021，CODE/offline，預設關閉、dev 未驗）。** 設計見 [ADR-0021](../../docs/adr/0021-teams-reply-images.md)。
+  `FA_TEAMS_RELAY_IMAGES` 沒設、空或 `0` 是關，`1` 是開，其他值啟動失敗；只在 relay 路由開著時解析。關的時候沒有新路由，每個回覆和之前一模一樣。
+  開了時，`/turns` 回這則訊息**自己的**回合、回合 `completed`（`done`）且模型用 `deliver_image` 交了圖時，回覆多帶
+  `images`（依回合裡的順序，最多 4 張，每張 `{version_id, media_type: "image/png", byte_length}`），有設 `FA_WORKBENCH_URL` 時再帶
+  `workbench_url`；`running`、`needs_approval`、`busy`、`failed`、`refused`、`/decisions`、`/resets`、排隊擋下的回覆和附上的先前回覆都不帶，
+  也不多讀 Hosted。讀圖清單失敗只記 `FA_TEAMS_RELAY_IMAGES_SKIPPED code=…`，文字回覆照常。另裝 `POST /teams-relay/v1/images`
+  （`RelayImageRead`：`activity_id`、`chat_id`＝送 `/turns` 時的同一組值、`user_oid`、`version_id`；欄位嚴格），身分白名單同其他路由，
+  非主人 403；RID 由呼叫者自己的 relay oid 與 `chat_id`、`activity_id` 算出，body 不收 RID 或 CID，所以只拿得到**這個 relay 在這段聊天
+  這則訊息**的回合圖片，別的聊天、別的 relay、別的 Agent 都拿不到。回合還沒 `completed` 回 409，沒有這個版本回 404，成功回
+  `{version_id, media_type, png_base64}` 並記 `FA_TEAMS_RELAY_IMAGE agent_id=…`（不記訊息 ID 或圖片內容）。對外錯誤碼和其他路由一樣是通用碼
+  （`BEHAVIOR_ACCESS_DENIED`／`BEHAVIOR_CONFLICT`／`BEHAVIOR_NOT_FOUND`），細節只在 log。需要新版 relay 才會把圖送到 Teams；
+  舊 relay 忽略新欄位，照常只送文字。測試在 `test_native_teams_relay_images.py`。
 - **測試。** `tests/shared_context/test_native_teams_relay.py`（沿用 `responses_api` fixture，只換掉 Hosted／平台 HTTP；
   HITL 以替身回答）；`test_native_teams_relay_decide.py` 用真的 `NativeHitlService`（假 Table）測代碼查找與決定；
   `test_native_teams_relay_catch_up.py` 測補上先前的回覆（沒有 header 的舊 relay 回覆不變也不記錄、ack 後不再附、依序、

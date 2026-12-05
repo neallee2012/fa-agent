@@ -34,6 +34,15 @@ MESSAGE_BYTES = 24_000
 # A result too long for one message sends its opening: at most this much, readable on a phone (ADR-0020 section 3).
 OPENING_BYTES = 4_000
 HEADING = "先前批准的背景工作已完成（「{message}」）："
+# An ADR-0018 alert turn's result (``FA_ALERT_RESULT_NOTICE``): short, so at most OPENING_BYTES of the reply.
+ALERT_HEADING = "告警「{rule}」（{details}）處理結果："
+ALERT_UNNAMED = "未命名規則"
+ALERT_CONDITION = {"Fired": "觸發", "Resolved": "已解除"}
+ALERT_OPENING = "（以上是開頭，完整內容在工作台）"
+ALERT_TOO_LONG = "（結果太長，完整內容在工作台）"
+ALERT_FAILED = "這次處理沒有完成，請到工作台查看。"
+ALERT_BUSY = "助理當時正忙，這次告警沒有處理。"
+ALERT_WORKBENCH = "工作台："
 
 Shape = Literal["full", "summary"]
 # The fields each state keeps; every other optional field is absent. ``shape`` is set once the text is composed and is
@@ -121,6 +130,23 @@ def result_text(message, result, workbench_url):
     if not head:
         return heading + "\n" + _pointer("結果太長，", workbench_url), "summary"
     return heading + "\n" + head + "\n\n" + _pointer("以上是開頭；", workbench_url), "summary"
+
+
+def alert_text(essentials, monitor_condition, reply, workbench_url):
+    """``(text, shape)``: an alert turn's result as its own Teams message. ``essentials`` is the alert's saved
+    ``trigger_data["essentials"]``; ``reply`` is the ended turn as Teams shows it (``ended_reply``)."""
+    severity = " ".join(essentials.get("severity", "").split())
+    heading = ALERT_HEADING.format(rule=" ".join(essentials.get("alertRule", "").split()) or ALERT_UNNAMED,
+                                   details="，".join(filter(None, (severity, ALERT_CONDITION[monitor_condition]))))
+    if reply.state != "done":
+        body, shape = {"failed": ALERT_FAILED, "busy": ALERT_BUSY}[reply.state], "full"
+    elif _size(reply.text) <= OPENING_BYTES:
+        body, shape = reply.text, "full"
+    else:
+        head = _cut(reply.text)
+        body, shape = (head + "\n\n" + ALERT_OPENING if head else ALERT_TOO_LONG), "summary"
+    text = heading + "\n" + body
+    return (text + "\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else text), shape
 
 
 class ResultNotices:

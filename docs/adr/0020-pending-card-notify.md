@@ -454,6 +454,37 @@ ResultNotice                      # API Table，Team partition，一個背景回
 - 卡片過期或被處理後，這一版**不送**「已過期」或「已處理」的後續訊息。回合結果另照第 3 節的 `ResultNotice` 處理：每個回合最多成功送一次，主動送出最多合計 3 次。
 - **界線 5、7 也套在 `ResultNotice` 上**：它是新的一列，不改回條、卡片或批准；`sent` 只證明 relay 把訊息交給了 Teams（`via = reply` 時是 relay 在 `send_activity` 成功後 ack），不證明主人看到。
 
+<a id="alert-result-notice"></a>
+## 補充：告警回合結果通知（Neal 2026-12-05 決定；程式預設關、dev 未驗）
+
+**背景**：2026-12-05 在 stage 觀察到一個告警回合結束，回條 `delivered=false`，Teams 沒有任何訊息。第 3 節的結果只在「有一張背景卡在 Teams 看過、而且被允許」時送；沒出卡的告警回合（大多數告警回合都是唯讀查詢）永遠到不了 Teams，主人沒開工作台就看不到 [ADR-0018 第 5 節](0018-alert-ingress-push.md)。
+
+**決定**：每個告警回合（[ADR-0018](0018-alert-ingress-push.md)，回合來源是排程、`routine.alert` 有值）結束時，API 經這個 Agent 登錄的主動通知 relay，在主人的 Teams 個人聊天送**一則**短結果，不論回合有沒有出卡。這是第 3 節表格「主人全程在工作台批准，這張卡從沒對 Teams 送過通知 → 不送」的例外，只適用告警回合：告警本身就是要主人知道的事。
+
+- **旗標**：`FA_ALERT_RESULT_NOTICE=1`，只有 API 讀，預設關；只收空值、`0`、`1`，其他值 API 起不來。另要 `FA_ALERT_INGRESS=1`、Team data Table，以及這個 Agent 在 `FA_TEAMS_NOTIFY_RELAYS` 有登錄；沒登錄的 Agent 不建列、不送。不需要 `FA_NATIVE_HITL_*`；但 `FA_NATIVE_HITL_CARD_NOTICE=1` 時必須同時 `FA_NATIVE_HITL_RESULT_NOTICE=1`，否則 API 起不來：結果通知關著時，Teams 允許卡片會把結果直接當那則回覆送出、不建列，告警這一側讀不到列就會再送一次。關的時候行為和沒有這段補充時完全相同。這個 PR 不改 `deploy/*`，任何環境都還沒開。
+- **誰觸發：ADR-0018 的告警時鐘，不是 Hosted**。Hosted 的「結果可送」事件只在回合出過批准卡時才送（`native_hitl_runtime.py` 的 `NativeResultReport._raised_card`），沒出卡的告警回合沒有事件可接；要接就得改 Hosted image。API 本來就會看到告警回合結束：綁定的 `in_flight` 有值時，排程時鐘每個 tick 呼叫 `NativeAlertService.dispatch` 讀這個 RID 的回條，到 `completed`、`unknown`、`busy_refused` 才釋放綁定。結果通知就接在這裡：釋放綁定前先處理結果通知，還欠一次送出時不釋放，下一個 tick 再處理。所以 Hosted image 與 relay image 都不用改。這不是第 1 節否決的「用時鐘掃描開著的卡」：時鐘本來就在追這個告警回合，這裡沒有新的掃描。
+- **不重複：沿用第 5 節的 `ResultNotice` 列**，key 是告警回合的 RID（告警 RID 本身就是根回合，`hr-`＋sha256(RID) 前 40 碼），Team data Table 的同一個 partition。列的形狀不變，沒有新表。告警這一側以 `(agent_id, 登錄的 relay_oid)` create-only 建 `sending`，之後照第 3 節的 `claim`：`sending` 租約 120 秒、最多 3 次後 `gave_up`（`failed`）；`inline`（Teams 允許卡片、結果要當那則的最終回覆）在 `until`＋30 秒內不動；`sent`、`gave_up` 原樣。卡片結果與告警結果因此共用一列，**一個回合最多送成功一則**：哪一側先建成或 CAS 成功，就由哪一側送，另一側讀到已有的列就不送。兩個 API 副本、API 重啟、Hosted 重送事件、ADR-0009 換版切點後的重讀、同一告警 webhook 重送，都落在同一列。
+- **續跑的回合**：Hosted 恢復執行中的回合時，根回合標 `unknown`，結果改由續跑（`continuation_request_id`）負責。這時根回合的 `unknown` 還不算結束：續跑意圖 `owns_outcome` 時不建列、綁定保留，每個 tick 沿續跑鏈（最多 `MAX_AUTOMATIC_CONTINUATIONS`，2 層）讀到最後一個續跑結束，才用它的結果在根回合那一列送（`result_root`）。續跑還在準備或執行時，綁定和回合執行中一樣保持忙碌；續跑意圖被擋（`blocked`）或不存在，就照 `unknown` 送「沒有完成」。
+- **什麼時候釋放綁定**：列是 `sent` 或 `gave_up`（或這個 Agent 沒登錄 relay）才釋放。正常情況是同一個 tick 送完就釋放；relay 結果不明時，綁定最多多忙約 3 次租約（6 分鐘多），這段時間到的 Fired 照 ADR-0018 第 4 節存成 `binding_busy`。讀寫這一列時 Table 出錯，`dispatch` 照 ADR-0018 的做法往外丟，綁定保留、時鐘退避後再試。
+- **送出**：和第 3 節同一段程式（`ResultEvents._send`）、同一個 `NotifyRelayClient`、relay 的 `invocations` body `{"kind": "result", "reference", "text"}`。relay 不用改。沒有主人的 `TeamsReach`，或 map 裡的 relay 已不是列記的 `relay_oid`：標 `gave_up`（`no_reference`），只記 log，不取 token、不呼叫、不重試，回合不受影響。relay 回 `blocked`（Teams 403 `MessageWritesBlocked` 或 `ForbiddenOperationException`）：標 `gave_up`（`blocked`）。其他結果留給租約。
+- **文字**（API 組，`native_result_notice.alert_text`），規則名稱與嚴重度取自 API 存的告警意圖（`AlertIntent.trigger_data.essentials` 的 `alertRule`、`severity`，入口已裁到 200 與 32 字），條件取 `monitor_condition`：
+
+  ```text
+  告警「<規則名稱>」（<嚴重度>，觸發）處理結果：
+  <結果>
+
+  工作台：<FA_WORKBENCH_URL>
+  ```
+
+  - 規則名稱空白寫「未命名規則」；嚴重度空白就省略；`Resolved` 寫「已解除」（第一版 Resolved 不開回合，所以實際都是「觸發」）。
+  - 回合完成：結果不超過 4,000 UTF-16 bytes（`OPENING_BYTES`，手機讀得完）就整段放；超過就用第 3 節「長度」的同一個切法（段落空行、換行、「。」）取開頭，後接「（以上是開頭，完整內容在工作台）」；找不到切點只寫「（結果太長，完整內容在工作台）」。整則遠低於 relay 的 24,000 bytes。
+  - 回合沒完成（`unknown`，含 ADR-0009 的換版切點）：「這次處理沒有完成，請到工作台查看。」；`busy_refused`：「助理當時正忙，這次告警沒有處理。」。
+  - 沒設 `FA_WORKBENCH_URL` 就不放「工作台：」那一行。
+  - 結果文字、規則名稱與告警內容都不進 log，也不存進列。log 只有 `FA_ALERT_RESULT_NOTICE_*`（`WOKE`、`RELAY`、`GAVE_UP`、`UNSETTLED`、`LEASE_SPENT`、`SCOPE`）與狀態。
+- **不送的情況**：排程（非告警）回合、互動回合、轉交回合都不經這條路。旗標關、Agent 沒登錄 relay，都不建列。告警在送進 Hosted 前就被拒（ADR-0018 記成 `refused`，例如主人的授權已撤、綁定已改、Hosted 拒收觸發資料）沒有回合結果，Teams 也不會收到通知，只留在綁定的未處理清單。
+- **界線 9**：API 只是在既有的告警入口與時鐘上多做一步「核對、去重後喚醒 relay」，Hosted 不送事件、不碰 Teams；不叫模型。
+- **待驗（dev，要另外批准）**：開旗標後觸發一次真告警，看主人的個人聊天收到一則、`ResultNotice` 為 `sent`、綁定釋放；同一回合再出卡並在 Teams 允許時仍只有一則；沒聊過天的 Agent 只記 `no_reference`。
+
 ## 不做（這一版）
 
 - 不用排程時鐘掃描開著的卡（Neal 已否決），也不用時鐘補送通知（第 1 節）。
@@ -462,7 +493,7 @@ ResultNotice                      # API Table，Team partition，一個背景回
 - 不通知互動卡：真人回合的卡等 86400 秒，Teams 來的回合本來就在回覆裡帶代碼 [原始碼，`native_teams_relay.py:736-749`]。互動卡在 Teams 只顯示工具名前 60 字的現況，本文不改；要不要比照 ADR-0019 補完整內容，另案。
 - 不通知、不在 Teams 處理提問卡與 Connect 卡；排程提案卡仍只在工作台（第 3 節最後一段）。
 - 不用 `TeamsPending` 替背景回合「等主人下一則訊息再附結果」；結果只走第 3 節的兩條路，主動送訊成功或 relay ack 之後才標已送。
-- 不把結果主動送給從沒在 Teams 看過這件事的主人：主人全程在工作台批准、這張卡沒對 Teams 送過通知時，結果只在工作台（第 3 節）。
+- 不把結果主動送給從沒在 Teams 看過這件事的主人：主人全程在工作台批准、這張卡沒對 Teams 送過通知時，結果只在工作台（第 3 節）。告警回合例外，見[補充：告警回合結果通知](#alert-result-notice)。
 - 拒絕之後不送結果（第 3 節）。
 - 不叫模型做結果摘要；太長時送開頭與工作台連結（第 3 節）。
 - 不改互動回合的結果回覆與長度（第 3 節）。

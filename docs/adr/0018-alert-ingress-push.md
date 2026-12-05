@@ -118,7 +118,7 @@ API **不從 payload 猜** Team 或 Agent（告警名稱、標籤、`customPrope
   - 新增回合來源標記 `alert`，加進 Auto Review 的來源表，說明文字比照 `routine`（「排程不是任何操作的批准」改成「告警不是」）；不能套 `team_agent` 的說明。沒加進來源表的來源會直接 `ask`（`human_request_unavailable`）。
 - 第一版接受這個行為：告警回合只做查詢與報告。修復動作與「主人預先核准的範本」是缺口 6 的事（[ADR-0019](0019-owner-approved-remediation.md) 提案中），不在本文。
 - **payload 是資料，不是指令**（界線 6）：只把 `data.essentials` 與裁切後的 `data.alertContext` 以資料區塊放進回合，不放進 system 指示。log 告警的 payload 最大 256 KB [文件]，入口裁到固定上限（實作時決定，例如比照 Teams relay 的訊息上限）。
-- **結果誰看得到**：結果寫在該告警的對話，工作台看得到。告警回合出的背景批准卡由 [ADR-0020](0020-pending-card-notify.md) 通知到主人的 Teams 個人聊天；主人在 Teams 允許，或這張卡已通知過 Teams 而主人在工作台允許時，回合結果也送到同一段個人聊天（太長時送開頭與工作台連結）。主人全程只在工作台處理、卡片沒通知過 Teams 時，結果只在工作台。現況：卡片通知已有程式，預設關、dev 未驗；結果送到 Teams 隨 ADR-0020 第六、七片上線。在那之前，主人沒開工作台就看不到告警回合的結果（第五片開啟後，在 Teams 允許、280 秒內結束的回合除外）。
+- **結果誰看得到**：結果寫在該告警的對話，工作台看得到。告警回合出的背景批准卡由 [ADR-0020](0020-pending-card-notify.md) 通知到主人的 Teams 個人聊天；主人在 Teams 允許，或這張卡已通知過 Teams 而主人在工作台允許時，回合結果也送到同一段個人聊天（太長時送開頭與工作台連結）。主人全程只在工作台處理、卡片沒通知過 Teams 時，結果只在工作台。不論有沒有出卡，告警回合結束時 API 另送一則短結果（規則名稱、嚴重度、結果開頭、工作台連結）到同一段個人聊天，和卡片結果共用 `ResultNotice`，一個回合最多一則；旗標 `FA_ALERT_RESULT_NOTICE=1`，見 [ADR-0020 補充：告警回合結果通知](0020-pending-card-notify.md#alert-result-notice)。現況：stage 設定（`deploy/stage/stage.json`，第 68 版 `8a110429`）已開卡片通知與卡片結果通知；告警回合結果通知程式預設關、dev 未驗。開啟之前，沒出卡的告警回合主人沒開工作台就看不到結果（2026-12-05 stage 觀察到回合結束、Teams 沒有訊息）。
 
 ### 6. private 模式收不收得到
 

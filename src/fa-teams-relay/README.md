@@ -91,6 +91,20 @@
    attachments=…`（epoch 毫秒；送不出的欄位是 `-`），給效能驗收用。同一行也寫進 logging：App Insights 只收 logging、不收 stdout，
    查 `traces | where cloud_RoleName == "<relay agent 名稱>" and message startswith "FA_RELAY_TIMING"`（記得加 `--offset`）。relay 不知道自己的 oid，所以記 activity 的雜湊，不記 `tr-` RID。
 
+**回覆裡的圖片（[ADR-0021](../../docs/adr/0021-teams-reply-images.md)）。** relay 沒有自己的旗標：API 開了
+`FA_TEAMS_RELAY_IMAGES=1`，`/turns` 的 `done` 回覆才會帶 `images`（依序的 `{"version_id"（32 位小寫 hex）, "media_type": "image/png",
+"byte_length"}`）與選填的 `workbench_url`（`https://`）；舊 API 不帶，relay 就只送文字。`/decisions`、`/resets` 與 invoke 的回覆帶了也不理。
+`images` 形狀不對時記 `FA_RELAY_IMAGES_INVALID`（不記內容），當作沒有圖片。文字照原本的流程送出、ack 完之後才處理圖片，
+文字送不出就不送圖片；圖片的任何失敗都不影響文字與 ack。只有個人聊天送圖片：前 4 張依序打
+`POST {BEHAVIOR_API_URL}/teams-relay/v1/images`（body 是這則訊息 `/turns` 的 `activity_id`、`chat_id`、`user_oid` 加 `version_id`，
+同一個 token，每張最多 10 秒，整段最多 45 秒），解出的位元組數要等於 `byte_length`。PNG 的 base64 不超過 200,000 bytes、長寬都不超過 1024 px
+就原樣送；否則用 Pillow 轉成白底 JPEG，最長邊縮到 1024（再試 800、640），品質 85、70，直到 base64 不超過 200,000 bytes；
+寬乘高超過 1,600 萬像素的先從檔頭拒絕，不解碼。每張圖自己一則訊息（`image/png` 或 `image/jpeg` 的 data URI 附件），送一次，因為 Teams
+單則 activity 的大小上限沒驗過。有任何一張沒送到（超過 4 張、抓不到、縮不下、Teams 拒收、逾時），或在群組、頻道（不抓圖），
+最後補一行「這則回覆有 N 張圖片，請到工作台查看。」（N 是回覆裡的全部張數；有 `workbench_url` 時是「…請到工作台查看：<網址>」）。
+每則記一行 `FA_RELAY_IMAGES count=… sent=… resized=… failed=…`（不含 ID 或內容）。需要 Pillow（`requirements.txt`，沒有相依套件）。
+Teams 怎麼顯示 data URI 的圖片、單則多大會被拒，dev 還沒看過；只有離線測試（`tests/fa_teams_relay/test_teams_relay_images.py`）。
+
 **主動送訊（ADR-0020 第三片，`/invocations`）。** 沒設 `FA_TEAMS_RELAY_NOTIFY_CALLER` 時不掛 handler，`/invocations` 照舊回 501。
 設了以後：
 1. 呼叫者的 `get_request_context().user_id`（平台的 `x-agent-user-id`）要和旗標值完全相同，否則回 403、不送，記一行
