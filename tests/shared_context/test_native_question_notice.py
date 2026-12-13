@@ -1,0 +1,538 @@
+"""ADR-0020 補充 (Neal 2026-12-06): an alert or scheduled turn's ask_user question goes to the owner's Teams, the owner
+answers on the card, and the turn waits for that at most FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS. Signed local HTTP into
+the real HITL routes and CAS; the Team data Table, the behavior Table, the relay's HTTP, the managed identity token and
+the review model are offline doubles. No Teams, relay or Azure."""
+
+import asyncio
+from datetime import timedelta
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from conftest import TENANT, InMemoryRepository
+from shared_context.errors import Problem
+from shared_context.native_hitl_runtime import NativeHitlClient
+from shared_context.native_hitl_wire import (
+    CARD_NOTICE_ENV, NATIVE_HITL_PREFIX, UNATTENDED_ASK_ENV, NativeHitlAnswer, NativeHitlEnd,
+    NativeHitlQuestionReadback,
+)
+from shared_context.native_question_notice import (
+    QuestionNotice, install_question_notice_routes, question_notice_key,
+)
+from shared_context.native_responses_wire import NATIVE_RESPONSES_PROFILE
+from shared_context.native_teams_reach import RelayReference, TeamsReach, reach_key
+from shared_context.native_teams_relay import (
+    AGENTS_ENV, ANSWERS_PATH, CHAT_PARTITION, ENABLED_ENV, RelayAnswer, RelayReply, TeamsRelay,
+    install_teams_relay_routes,
+)
+from test_m3_auth import HUMAN_OID, jwk_client, signing_key
+from test_native_card_notice_send import OTHER_RELAY, REFERENCE, RELAY, URL, Token, environ
+from test_native_hitl import hitl, post
+from test_native_hitl_h2 import SID
+from test_native_hitl_questions import TURN, answer, ask, create_question, page, read_question
+from test_native_routine_hitl import routine_gate
+
+PATH = NATIVE_HITL_PREFIX + "/question-notices"
+ANSWERED = RelayReply(state="done", text="已送出你的回答，助理會接著做。", card="answered")
+HANDLED = RelayReply(state="failed", text="這個項目已處理過。", card="handled")
+EXPIRED = RelayReply(state="failed", text="這個項目已過期。", card="expired")
+GONE = RelayReply(state="failed", text="找不到這張卡對應的問題，請到工作台查看。")
+
+
+def receipt(c, rid):
+    """Hosted's receipt of the asking turn: TURN's conversation, or one of its own for another question's turn."""
+    return SimpleNamespace(conversation_id={"rid-one": "cid-one"}.get(rid, "cid-" + rid), state_profile=c.lane)
+
+
+def install(c, env, *, reach=True):
+    c.records, c.token, c.calls, c.answers = InMemoryRepository(), Token(), [], []
+    gateway = SimpleNamespace(read=lambda owner, query: (receipt(c, query.request_id), None))
+
+    def relay(request):
+        c.calls.append(json.loads(request.content))
+        return c.answers.pop(0)() if c.answers else httpx.Response(200, json={"state": "sent"})
+
+    service = c.app.state.native_hitl
+    scope = service.resolve_agent
+    # The Team registry's scope carries the owner oid; the shared fixture's stand-in leaves it out.
+    service.resolve_agent = lambda agent_id: SimpleNamespace(**vars(scope(agent_id)), human_oid=HUMAN_OID)
+    c.lane = NATIVE_RESPONSES_PROFILE
+    install_question_notice_routes(c.app, c.composition, environ=env, records=c.records, credential=c.token,
+                                   relay_transport=httpx.MockTransport(relay), turns=lambda agent_id: (gateway, None))
+    c.partition = CHAT_PARTITION.format(tenant=c.agent.tenant_id, team=c.agent.team)
+    if reach:
+        TeamsReach(c.records, c.partition, "native-a", reach_key(RELAY, "native-a", HUMAN_OID)).remember(
+            RelayReference.model_validate(REFERENCE), 1)
+    return c
+
+
+@pytest.fixture
+def asked(hitl):
+    return install(hitl, environ())
+
+
+def report(c, qid, seconds=300, principal=None):
+    return c.client.post(PATH, json={"question_id": qid, "answer_by": (c.now + timedelta(seconds=seconds)).isoformat()},
+                         headers=c.headers(c.agent if principal is None else principal))
+
+
+def stored(c, qid):
+    record = c.records.data.get((c.partition, question_notice_key(qid)))
+    return None if record is None else QuestionNotice.model_validate_json(json.dumps(record.payload))
+
+
+def question(c, **kwargs):
+    return create_question(c, **kwargs)[1]["question_id"]
+
+
+def test_off_by_default_and_on_only_with_its_dependencies(hitl):
+    for env in ({}, {CARD_NOTICE_ENV: "0"}):
+        app = FastAPI()
+        install_question_notice_routes(app, object(), environ=env)
+        assert not any(getattr(route, "path", None) == PATH for route in app.routes)
+    with pytest.raises(ValueError, match="FA_NATIVE_HITL_ENABLED"):
+        install_question_notice_routes(FastAPI(), hitl.composition, environ={CARD_NOTICE_ENV: "1"},
+                                       records=InMemoryRepository())
+
+
+def test_a_report_wakes_the_relay_once_with_the_question_and_its_answer_by_never_moves(asked):
+    c = asked
+    qid = question(c)
+    response = report(c, qid)
+    assert (response.status_code, response.json()) == (202, {"state": "sending"})
+    key = question_notice_key(qid)
+    assert c.calls == [{"kind": "question", "reference": REFERENCE, "notice": key,
+                        "question": "Which colour should the synthetic chart use?", "choices": ["red", "blue"],
+                        "allow_freeform": True, "minutes_left": 5}]
+    row = stored(c, qid)
+    assert (row.state, row.attempts, row.relay_oid, row.answer_by) == ("sent", 1, RELAY, c.now + timedelta(seconds=300))
+    c.now += timedelta(seconds=30)
+    assert report(c, qid, seconds=270).json() == {"state": "sent"}
+    assert report(c, qid, seconds=500).json() == {"state": "sent"}
+    assert len(c.calls) == 1 and stored(c, qid).answer_by == row.answer_by
+
+
+def test_answer_by_is_clamped_to_the_question_expiry_and_must_be_in_the_future(asked):
+    c = asked
+    qid = question(c)
+    for seconds in (0, -5):
+        response = report(c, qid, seconds=seconds)
+        assert (response.status_code, response.json()["error"]["code"]) == (422, "QUESTION_NOTICE_INVALID")
+    assert stored(c, qid) is None and c.calls == []
+    assert report(c, qid, seconds=7200).status_code == 202
+    assert stored(c, qid).answer_by == c.now + timedelta(seconds=600)
+    assert c.calls[0]["minutes_left"] == 10
+
+
+@pytest.mark.parametrize("case,status,code", [
+    ("another_agent", 403, "NATIVE_HITL_SCOPE_DENIED"),
+    ("another_team", 403, "NATIVE_HITL_SCOPE_DENIED"),
+    ("owner", 403, "NATIVE_HITL_AGENT_ONLY"),
+    ("interactive", 409, "QUESTION_NOTICE_NOT_BACKGROUND"),
+    ("expired", 410, "NATIVE_HITL_EXPIRED"),
+    ("answered", 409, "NATIVE_HITL_STATE_CONFLICT"),
+    ("closed", 409, "NATIVE_HITL_STATE_CONFLICT"),
+    ("unknown", 404, "NATIVE_HITL_NOT_FOUND"),
+])
+def test_only_the_waiting_agent_of_a_live_background_question_can_report_it(asked, case, status, code):
+    c = asked
+    principal = {"another_agent": c.other_agent, "another_team": c.other_team, "owner": c.owner}.get(case, c.agent)
+    if case == "interactive":
+        command = ask(c).model_copy(update={"wait": "interactive"})
+        qid = post(c, "/questions", command, c.agent).json()["result"]["question_id"]
+    else:
+        command, created = create_question(c)
+        qid = "0" * 64 if case == "unknown" else created["question_id"]
+        if case == "answered":
+            assert post(c, "/answers", answer(created)).status_code == 200
+        if case == "closed":
+            assert post(c, "/end", NativeHitlEnd(request_id="end-one", turn=TURN), c.agent).status_code == 200
+    if case == "expired":
+        c.now += timedelta(seconds=601)
+    response = report(c, qid, seconds=60, principal=principal)
+    assert response.status_code == status, response.text
+    assert response.json()["error"]["code"] == code
+    assert c.calls == [] and not any(key.startswith("qn-") for _, key in c.records.data)
+
+
+@pytest.mark.parametrize("case", ["map_unset", "no_reach"])
+def test_without_a_relay_or_an_address_the_report_gives_up_at_once(hitl, case):
+    c = install(hitl, environ() if case == "no_reach" else {CARD_NOTICE_ENV: "1"}, reach=False)
+    qid = question(c)
+    assert report(c, qid).json() == {"state": "gave_up", "reason": "no_reference"}
+    assert stored(c, qid).model_dump(include={"state", "attempts", "reason"}) == {
+        "state": "gave_up", "attempts": 0, "reason": "no_reference"}
+    assert c.calls == [] and c.token.scopes == []
+
+
+def test_blocked_is_final_and_an_unknown_outcome_waits_for_its_lease(asked):
+    c = asked
+    qid = question(c)
+    c.answers = [lambda: httpx.Response(502, json={"state": "failed"})]
+    assert report(c, qid).json() == {"state": "sending"}
+    c.now += timedelta(seconds=30)
+    assert report(c, qid).json() == {"state": "sending"}
+    assert len(c.calls) == 1
+    c.now += timedelta(seconds=91)
+    c.answers = [lambda: httpx.Response(200, json={"state": "blocked"})]
+    assert report(c, qid).json() == {"state": "sending"}
+    assert len(c.calls) == 2
+    assert report(c, qid).json() == {"state": "gave_up", "reason": "blocked"}
+    assert stored(c, qid).attempts == 2 and len(c.calls) == 2
+
+
+def test_a_token_that_arrives_at_answer_by_sends_no_card(asked):
+    c = asked
+    qid = question(c)
+    get_token = c.token.get_token
+
+    def slow(scope):
+        c.now += timedelta(seconds=300)
+        return get_token(scope)
+
+    c.token.get_token = slow
+    assert report(c, qid).json() == {"state": "sending"}
+    assert c.token.scopes and c.calls == [] and stored(c, qid).state == "sending"
+
+
+def test_a_question_with_no_choice_and_no_own_reply_gives_up_at_once(asked):
+    c = asked
+    qid = question(c, choices=(), freeform=False)
+    assert report(c, qid).json() == {"state": "gave_up", "reason": "failed"}
+    assert stored(c, qid).attempts == 0 and c.calls == [] and c.token.scopes == []
+
+
+# The press on the card: /teams-relay/v1/answers.
+
+
+def relay(c, relay_oid=RELAY):
+    service = TeamsRelay(c.composition, {RELAY: "native-a", OTHER_RELAY: "native-a"}, c.records,
+                         hitl=c.app.state.native_hitl, card_notice=True)
+    service._scope = lambda agent_id: SimpleNamespace(tenant_id=TENANT, team_id=c.agent.team, human_oid=HUMAN_OID)
+    return lambda pick="2", text=None, **extra: service.answer(relay_oid, RelayAnswer(**{
+        "activity_id": "act-1", "chat_id": "a:personal", "user_oid": HUMAN_OID, "notice": c.notice, "pick": pick,
+        **({} if text is None else {"text": text}), **extra}))
+
+
+@pytest.fixture
+def sent(asked):
+    c = asked
+    c.qid = question(c)
+    assert report(c, c.qid).json() == {"state": "sending"} and stored(c, c.qid).state == "sent"
+    c.notice = question_notice_key(c.qid)
+    return c
+
+
+def saved(c):
+    return NativeHitlQuestionReadback.model_validate_json(read_question(c, c.qid).content).answer
+
+
+def test_the_owner_s_press_is_written_once_as_the_owner_s_answer(sent):
+    c = sent
+    press = relay(c)
+    assert press() == ANSWERED
+    first = saved(c)
+    assert (first.answer, first.was_freeform) == ("blue", False)
+    assert press() == ANSWERED
+    assert saved(c) == first
+    assert press("1") == HANDLED
+    assert press("other", "my own words") == HANDLED
+    assert saved(c) == first
+    assert c.app.state.native_hitl.rules(c.owner).revision == 0
+
+
+def test_an_own_reply_is_written_stripped_and_only_where_the_question_allows_one(sent):
+    c = sent
+    assert relay(c)("other", "  Use teal  ") == ANSWERED
+    assert (saved(c).answer, saved(c).was_freeform) == ("Use teal", True)
+    c.qid = question(c, call_id="ask-user-local-2", request_id="question-two", freeform=False)
+    assert report(c, c.qid).status_code == 202
+    c.notice = question_notice_key(c.qid)
+    with pytest.raises(Problem) as refused:
+        relay(c)("other", "Use teal")
+    assert refused.value.body["error"]["code"] == "TEAMS_ANSWER_INVALID" and saved(c) is None
+
+
+@pytest.mark.parametrize("pick,text", [("3", None), ("10", None), ("other", "   ")])
+def test_a_press_that_names_no_choice_of_the_question_is_refused(sent, pick, text):
+    c = sent
+    with pytest.raises(Problem) as refused:
+        relay(c)(pick, text)
+    assert refused.value.body["error"]["code"] == "TEAMS_ANSWER_INVALID" and saved(c) is None
+
+
+@pytest.mark.parametrize("pick,text", [("1", "red"), ("other", None), ("11", None), ("0", None)])
+def test_a_choice_is_named_by_its_number_alone_and_only_an_own_reply_carries_text(sent, pick, text):
+    c = sent
+    with pytest.raises(ValueError):
+        relay(c)(pick, text)
+    assert saved(c) is None
+
+
+def test_a_press_at_answer_by_is_expired_and_writes_nothing(sent):
+    c = sent
+    c.now += timedelta(seconds=300)
+    assert relay(c)() == EXPIRED and saved(c) is None
+
+
+def test_a_press_after_the_turn_closed_is_handled_and_writes_nothing(sent):
+    c = sent
+    assert post(c, "/end", NativeHitlEnd(request_id="end-one", turn=TURN), c.agent).status_code == 200
+    assert relay(c)() == HANDLED and saved(c) is None
+
+
+def test_only_the_owner_through_the_relay_that_sent_the_notice_can_answer(sent):
+    c = sent
+    assert relay(c)(user_oid="eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee") == RelayReply(
+        state="refused", text="這個助理只回應它的主人。")
+    assert relay(c, OTHER_RELAY)() == GONE
+    c.notice = question_notice_key("f" * 64)
+    assert relay(c)() == GONE
+    assert saved(c) is None
+
+
+def test_a_notice_that_was_never_sent_takes_no_answer(hitl):
+    c = install(hitl, environ(), reach=False)
+    c.qid = question(c)
+    assert report(c, c.qid).json()["state"] == "gave_up"
+    c.notice = question_notice_key(c.qid)
+    assert relay(c)() == GONE and saved(c) is None
+
+
+def test_the_answers_route_is_installed_only_with_card_notices():
+    composition = SimpleNamespace(runtime=SimpleNamespace(work_policy=object()), verifier=SimpleNamespace(tokens=None))
+    relays = {ENABLED_ENV: "1", AGENTS_ENV: json.dumps({RELAY: "native-a"})}
+    for env, installed in ((relays, False), ({**relays, CARD_NOTICE_ENV: "1"}, True)):
+        app = FastAPI()
+        install_teams_relay_routes(app, composition, environ=env, records=InMemoryRepository())
+        assert any(getattr(route, "path", None) == ANSWERS_PATH for route in app.routes) is installed
+
+
+# Hosted: the routine turn's ask_user asks Teams and waits at most the configured time.
+
+
+def unattended_gate(c, tmp_path, monkeypatch, *, seconds="300", answer=None, routine=True):
+    monkeypatch.setenv(CARD_NOTICE_ENV, "1")
+    if seconds is not None:
+        monkeypatch.setenv(UNATTENDED_ASK_ENV, seconds)
+    else:
+        monkeypatch.delenv(UNATTENDED_ASK_ENV, raising=False)
+    if routine:
+        case = routine_gate(c, tmp_path)
+    else:
+        from test_native_hitl_h2 import setup_gate
+        case = setup_gate(c, tmp_path)
+    case.gate.slow_poll_seconds = 0.005
+    case.reports = []
+
+    def api(request):
+        if request.url.path.endswith("/question-notices"):
+            case.reports.append(json.loads(request.content))
+            if answer is not None:
+                return answer()
+        result = c.client.request(request.method, request.url.path, content=request.content, headers=request.headers)
+        return httpx.Response(result.status_code, content=result.content, headers=result.headers)
+
+    case.gate.client = NativeHitlClient("https://api.offline.invalid", lambda: c.headers(c.agent)["Authorization"][7:],
+                                        transport=httpx.MockTransport(api))
+    return case
+
+
+async def until(predicate):
+    async with asyncio.timeout(10):
+        while not (value := predicate()):
+            await asyncio.sleep(0.005)
+    return value
+
+
+def ask_user(case):
+    return asyncio.create_task(case.gate.user_input(
+        {"question": "Which colour?", "choices": ["red", "blue"], "allowFreeform": True}, {"session_id": SID}))
+
+
+async def unattended(waiting):
+    async with asyncio.timeout(10):
+        with pytest.raises(Problem) as refused:
+            await waiting
+    return refused.value.body["error"]["code"]
+
+
+def test_an_unattended_question_reaches_teams_and_returns_the_owner_s_answer(asked, tmp_path, monkeypatch):
+    c = asked
+    case = unattended_gate(c, tmp_path, monkeypatch)
+
+    async def check():
+        waiting = ask_user(case)
+        await until(lambda: c.calls)
+        qid = case.reports[0]["question_id"]
+        assert case.reports == [{"question_id": qid, "answer_by": (c.now + timedelta(seconds=300)).isoformat()}]
+        assert c.calls[0]["question"] == "Which colour?" and not waiting.done()
+        c.qid, c.notice = qid, question_notice_key(qid)
+        c.now += timedelta(seconds=299)
+        assert relay(c)() == ANSWERED
+        assert await waiting == {"answer": "blue", "wasFreeform": False}
+        assert len(case.reports) == 1  # "sent" ends the reports
+        await case.gate.close()
+
+    asyncio.run(check())
+
+
+def test_no_answer_by_answer_by_ends_the_wait_as_unattended(asked, tmp_path, monkeypatch):
+    c = asked
+    case = unattended_gate(c, tmp_path, monkeypatch, seconds="120")
+
+    async def check():
+        waiting = ask_user(case)
+        await until(lambda: c.calls)
+        assert case.reports[0]["answer_by"] == (c.now + timedelta(seconds=120)).isoformat()
+        c.now += timedelta(seconds=119)
+        await asyncio.sleep(0.05)
+        assert not waiting.done()
+        c.now += timedelta(seconds=1)
+        assert await unattended(waiting) == "NATIVE_HITL_UNATTENDED"
+        # The question stays as saved, unanswered; the late press is told it expired.
+        c.qid = case.reports[0]["question_id"]
+        c.notice = question_notice_key(c.qid)
+        assert relay(c)() == EXPIRED and saved(c) is None
+        await case.gate.close()
+
+    asyncio.run(check())
+
+
+def test_no_one_to_answer_ends_the_wait_at_once(hitl, tmp_path, monkeypatch):
+    c = install(hitl, environ(), reach=False)
+    case = unattended_gate(c, tmp_path, monkeypatch)
+
+    async def check():
+        assert await unattended(ask_user(case)) == "NATIVE_HITL_UNATTENDED"
+        assert len(case.reports) == 1 and c.calls == []
+        assert len(page(c, case.gate.turn)["references"]) == 1
+        await case.gate.close()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("answer,retried", [
+    (lambda: httpx.Response(404, json={"error": {"code": "NOT_FOUND"}}), False),
+    (lambda: httpx.Response(409, json={"error": {"code": "QUESTION_NOTICE_NOT_BACKGROUND"}}), False),
+    (lambda: httpx.Response(202, json={"state": "gave_up", "reason": "blocked"}), False),
+    (lambda: httpx.Response(500, json={"error": {"code": "OFFLINE"}}), True),
+    (lambda: httpx.Response(412, json={"error": {"code": "BEHAVIOR_CONFLICT"}}), True),
+    (lambda: httpx.Response(429, json={"error": {"code": "THROTTLED"}}), True),
+    (lambda: (_ for _ in ()).throw(httpx.ConnectError("offline")), True),
+    (lambda: httpx.Response(202, json={"unexpected": True}), True),
+])
+def test_a_refused_report_ends_the_wait_and_an_unsettled_one_is_sent_again(asked, tmp_path, monkeypatch, answer,
+                                                                           retried):
+    c = asked
+    case = unattended_gate(c, tmp_path, monkeypatch, answer=answer)
+
+    async def check():
+        waiting = ask_user(case)
+        await until(lambda: case.reports)
+        if not retried:
+            assert await unattended(waiting) == "NATIVE_HITL_UNATTENDED"
+        else:
+            c.now += timedelta(seconds=29)
+            await asyncio.sleep(0.05)
+            assert len(case.reports) == 1
+            c.now += timedelta(seconds=1)
+            await until(lambda: len(case.reports) == 2)
+            assert case.reports[1] == case.reports[0]
+            c.now += timedelta(seconds=270)
+            assert await unattended(waiting) == "NATIVE_HITL_UNATTENDED"
+        await case.gate.close()
+
+    asyncio.run(check())
+
+
+def test_an_answer_saved_between_a_read_and_the_next_report_is_returned(asked, tmp_path, monkeypatch):
+    """The owner answers (workbench or Teams) after Hosted's last read; the report then sees a question that no longer
+    waits (409 NATIVE_HITL_STATE_CONFLICT). That only ends the reports: the next read returns the answer."""
+    c = asked
+
+    def answer_then_report():
+        if len(case.reports) == 1:
+            return httpx.Response(500, json={"error": {"code": "OFFLINE"}})
+        qid = case.reports[-1]["question_id"]
+        view = NativeHitlQuestionReadback.model_validate_json(read_question(c, qid).content)
+        assert post(c, "/answers", NativeHitlAnswer(
+            request_id="answer-one", question_id=qid, question_digest=view.reference.question_digest, answer="blue",
+            was_freeform=False)).status_code == 200
+        result = c.client.post(PATH, json=case.reports[-1], headers=c.headers(c.agent))
+        assert result.json()["error"]["code"] == "NATIVE_HITL_STATE_CONFLICT"
+        return httpx.Response(result.status_code, content=result.content, headers=result.headers)
+
+    case = unattended_gate(c, tmp_path, monkeypatch, answer=answer_then_report)
+
+    async def check():
+        waiting = ask_user(case)
+        await until(lambda: case.reports)
+        c.now += timedelta(seconds=30)
+        assert await asyncio.wait_for(waiting, 10) == {"answer": "blue", "wasFreeform": False}
+        assert len(case.reports) == 2
+        await case.gate.close()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("status,code", [(409, "NATIVE_HITL_STATE_CONFLICT"), (409, "NATIVE_HITL_TURN_CLOSED"),
+                                         (410, "NATIVE_HITL_EXPIRED")])
+def test_a_report_refused_as_no_longer_waiting_stops_reporting_and_the_read_decides(asked, tmp_path, monkeypatch,
+                                                                                    status, code):
+    c = asked
+    case = unattended_gate(c, tmp_path, monkeypatch, answer=lambda: httpx.Response(status, json={"error": {"code": code}}))
+
+    async def check():
+        waiting = ask_user(case)
+        await until(lambda: case.reports)
+        c.now += timedelta(seconds=60)
+        await asyncio.sleep(0.05)
+        assert not waiting.done() and len(case.reports) == 1
+        c.now += timedelta(seconds=240)
+        assert await unattended(waiting) == "NATIVE_HITL_UNATTENDED"
+        assert len(case.reports) == 1
+        await case.gate.close()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("seconds", [None, "0", "3601", "five", "-1", " 300"])
+def test_unset_zero_or_an_invalid_ask_time_refuses_at_once_and_saves_nothing(asked, tmp_path, monkeypatch, seconds):
+    c = asked
+    case = unattended_gate(c, tmp_path, monkeypatch, seconds=seconds)
+
+    async def check():
+        async with asyncio.timeout(1):
+            assert await unattended(ask_user(case)) == "NATIVE_HITL_UNATTENDED"
+        assert case.reports == [] and page(c, case.gate.turn)["references"] == []
+        await case.gate.close()
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("origin", ["person", "relay"])
+def test_a_person_s_or_another_agent_s_turn_still_asks_only_in_the_workbench(asked, tmp_path, monkeypatch, origin):
+    c = asked
+    case = unattended_gate(c, tmp_path, monkeypatch, routine=False)
+    if origin == "relay":
+        case.context.receipt = case.context.receipt.model_copy(update={"source": object()})
+        from shared_context.native_hitl_runtime import NativeHitlRuntime
+        case.gate = NativeHitlRuntime(case.context, case.gate.client, case.gate.reviewer, clock=case.gate.clock,
+                                      poll_seconds=0.005)
+
+    async def check():
+        waiting = ask_user(case)
+        await until(lambda: page(c, case.gate.turn)["attention"])
+        c.now += timedelta(seconds=301)
+        await asyncio.sleep(0.05)
+        assert not waiting.done() and case.reports == [] and c.calls == []
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        await case.gate.close()
+
+    asyncio.run(check())

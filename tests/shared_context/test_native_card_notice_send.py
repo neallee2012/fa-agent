@@ -13,14 +13,14 @@ import pytest
 from conftest import InMemoryRepository
 from shared_context.native_card_notice import (
     MAX_SHOWN, NOTICE_BYTES, WORKBENCH_URL_ENV, CardNotice, NoticeCard, fit, install_card_notice_routes, notice_key,
-    notice_size,
+    notice_size, notice_text,
 )
 from shared_context.native_hitl_attention import approval_code
 from shared_context.native_hitl_wire import CARD_NOTICE_ENV, NATIVE_HITL_PREFIX
 from shared_context.native_teams_reach import NOTIFY_RELAYS_ENV, RelayReference, TeamsReach, reach_key
 from shared_context.native_teams_relay import AGENTS_ENV, CHAT_PARTITION, ENABLED_ENV
-from test_m3_auth import HUMAN_OID, jwk_client, signing_key  # noqa: F401
-from test_native_hitl import create_pending, decision, hitl, post, proposal  # noqa: F401
+from test_m3_auth import HUMAN_OID, jwk_client, signing_key
+from test_native_hitl import create_pending, decision, hitl, post, proposal
 
 PATH = NATIVE_HITL_PREFIX + "/card-notices"
 RELAY = "11111111-2222-3333-4444-555555555555"
@@ -457,6 +457,12 @@ def test_the_message_bound_is_24000_utf16_bytes_inclusive():
         == notice_size([NoticeCard(code="123456", tool="t", target="t", arguments={"c": "ab"}, minutes_left=1)], 0, None)
 
 
+def test_the_notice_shows_the_arguments_as_canonical_json():
+    card = NoticeCard(code="123456", tool="t", target="t", arguments={"b": 1, "a": {"d": [2], "c": "x y"}},
+                      minutes_left=1)
+    assert '參數：{"a":{"c":"x y","d":[2]},"b":1}\n' in notice_text([card], 0, None)
+
+
 def test_a_sent_notice_never_moves_and_its_card_is_not_merged_again(notify):
     c = notify
     first = card(c, 1)
@@ -497,6 +503,9 @@ def test_the_api_measures_the_exact_wording_and_escaping_the_relay_sends():
     api = ast.parse(Path(native_card_notice.__file__).read_text("utf-8"))
     [api_visible] = [node for node in api.body if isinstance(node, ast.FunctionDef) and node.name == "visible"]
     assert ast.unparse(relay_visible.body[-1]) == ast.unparse(api_visible.body[-1])
+    [relay_shown] = [node for node in relay.body if isinstance(node, ast.FunctionDef) and node.name == "shown_arguments"]
+    [api_shown] = [node for node in api.body if isinstance(node, ast.FunctionDef) and node.name == "shown_arguments"]
+    assert ast.unparse(relay_shown.body[-1]) == ast.unparse(api_shown.body[-1])
     assert native_card_notice.visible("a\nb\u202e") == "a\\u000ab\\u202e"
     assert native_card_notice.visible("a\u2028b\u2029") == "a\\u2028b\\u2029"
 

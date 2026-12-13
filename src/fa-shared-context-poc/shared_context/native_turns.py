@@ -227,15 +227,11 @@ def _input_rid(ctx):
 def _conversation_capture(capture, *, include_model=True):
     # Resolved attachments, the current capability intersection, the Team memory scope and the approved role head
     # (CAP-06: a new role version applies from the next turn of every conversation) are per-turn. So are the Team
-    # connectors, within the conversation's first set (_capture_fits).
+    # connectors.
     excluded = {"attached_text", "capabilities", "sdk_start_code_sha256", "team_memory", "role_prompt", "connectors"}
     # The model choice and the facts derived from it.
     return capture.model_dump(mode="json", exclude=excluded if include_model else excluded | {
         "model", "model_capacity", "reasoning_summary"})
-
-
-def _connector_ids(capture):
-    return frozenset() if capture.connectors is None else capture.connectors.connector_ids
 
 
 class NativeTaskInput(WireModel):
@@ -1821,8 +1817,6 @@ class NativeTurnRuntime:
         (reasoning already stripped) cold with the new model; a kept SDK on the old model is discarded
         (NativeResidentPool.continue_live). Each RID keeps its own capture.
         """
-        if not _connector_ids(capture) <= _connector_ids(meta.capture):
-            return False
         if _conversation_capture(meta.capture) == _conversation_capture(capture):
             return True
         if _conversation_capture(meta.capture, include_model=False) != _conversation_capture(capture, include_model=False):
@@ -1928,12 +1922,9 @@ class NativeTurnRuntime:
                      and previous.hosted_session_id != self.identity.session_id)
             # A capture that still differs here differs only in its model (_capture_fits): the conversation takes it
             # from this turn on, under the meta ETag; earlier RIDs keep their own captures.
-            # meta.capture.connectors stays the ceiling: _capture_fits refuses a connector outside it, and the API's
-            # team_connector_narrowing.resolve_connectors gives each turn only those the Team still grants. A model
-            # adopted on a turn with fewer connectors therefore does not shrink what a re-enabled one may bring back.
             adopted = _conversation_capture(meta.capture) != _conversation_capture(receipt.capture)
             allocated = _changed(meta, n=meta.n + 1, rid=receipt.request_id, base_ckpt=checkpoint, **(
-                {"capture": _changed(receipt.capture, connectors=meta.capture.connectors)} if adopted else {}), **(
+                {"capture": receipt.capture} if adopted else {}), **(
                 {"sdk_session_id": "sdk-" + material_digest({
                     "agent": self.identity.agent_id, "cid": cid, "fresh": receipt.request_id})[:48]} if fresh else {}))
             try:

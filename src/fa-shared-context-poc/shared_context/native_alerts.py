@@ -17,8 +17,9 @@ import logging
 import os
 import re
 import secrets
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from time import monotonic
 from types import SimpleNamespace
 from typing import Annotated, Literal
@@ -26,7 +27,7 @@ from uuid import UUID
 
 from fastapi import BackgroundTasks, Depends, Request
 from fastapi.responses import JSONResponse
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue, field_validator
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 from starlette.concurrency import run_in_threadpool
 
 from .behavior_native_turn_wire import NativeAgentCommand, NativeConversationRead, NativeRoutineSubmit, material_digest
@@ -36,17 +37,23 @@ from .behavior_store import ControlChanges, ControlRequest, ControlWrite
 from .behavior_wire import Digest, Identifier, WireModel
 from .config import validate_api_audience
 from .errors import Problem
+from .native_alert_watch import (
+    CARD_REASONS, AlertWatch, card_action, card_step, closing, rule_of)
+from .native_hitl_wire import NativeHitlPending
 from .native_routine_auth import routine_clock_enabled
 from .native_routine_wire import NativeAlertOccurrence, NativeRoutineCurrent, NativeRoutineOrigin, native_alert_request_id
 
 ENV, AUDIENCE_ENV, AZNS_OID_ENV = "FA_ALERT_INGRESS", "FA_ALERT_AUDIENCE", "FA_ALERT_AZNS_OID"
 RETRY_CAP_ENV = "FA_ALERT_RETRY_BACKOFF_MAX_SECONDS"
 WEBHOOK_ROLE = "ActionGroupsSecureWebhook"
+# The first-party "AZNS AAD Webhook" app every action group sends as (ADR-0018 §1): never a generic sender.
+AZNS_APP_ID = "461e8683-5575-4561-ac7f-899cc907d62a"
 WEBHOOK_PREFIX = "/alerts/v1/bindings/"
 # A log alert's payload is at most 256 KB (Azure Monitor docs, ADR-0018 §5).
 MAX_ALERT_BYTES = 320 * 1024
 TRIGGER_DATA_BYTES = 8192
 UNOPENED_KEPT = 20
+BUSY_RETRY_SECONDS = 60
 FINAL = frozenset({"completed", "unknown", "busy_refused"})
 # A binding's in-flight alert the clock keeps failing to send: the first retry is the next tick, then 60, 120, 240 ...
 # seconds up to the cap. The cap should reach the deployment's ``hosted_idle_timeout_seconds`` (dev 900 s; stage and azd
@@ -57,12 +64,15 @@ FINAL = frozenset({"completed", "unknown", "busy_refused"})
 RETRY_STEP_SECONDS, RETRY_SLACK_SECONDS = 60, 10
 RETRY_CAP_DEFAULT, RETRY_CAP_MIN, RETRY_CAP_MAX = 900, RETRY_STEP_SECONDS, 86400
 _LOG = logging.getLogger(__name__)
+# Card fates whose call ran or may have: their incident is never replaced and they make its 處置.
+ACTED = frozenset({"executed", "uncertain"})
 
 
 @dataclass(frozen=True)
 class AlertIngressSettings:
     audience: str
-    azns_oid: str
+    # None: only generic bindings (ADR-0028 第 5 步); Azure Monitor bindings then refuse every sender.
+    azns_oid: str | None
     retry_cap_seconds: int = RETRY_CAP_DEFAULT
 
 
@@ -79,7 +89,8 @@ def retry_cap_seconds(environ=None):
 
 
 def alert_ingress_settings(environ=None):
-    """None while off. On: the audience app's identifier URI and this tenant's AZNS AAD Webhook object ID."""
+    """None while off. On: the audience app's identifier URI and, optionally, this tenant's AZNS AAD Webhook object
+    ID, which Azure Monitor bindings need (ADR-0028 第 5 步)."""
     environ = os.environ if environ is None else environ
     value = environ.get(ENV)
     if value not in (None, "0", "1"):
@@ -92,14 +103,15 @@ def alert_ingress_settings(environ=None):
         clock = False
     if not clock:
         raise Problem(503, "ALERT_INGRESS_DISABLED", "FA_ALERT_INGRESS=1 requires FA_NATIVE_ROUTINE_CLOCK=api")
-    audience, oid = environ.get(AUDIENCE_ENV, ""), environ.get(AZNS_OID_ENV, "")
+    audience, oid = environ.get(AUDIENCE_ENV, ""), environ.get(AZNS_OID_ENV) or None
     try:
         validate_api_audience(audience)
-        if str(UUID(oid)) != oid:
+        if oid is not None and str(UUID(oid)) != oid:
             raise ValueError
     except ValueError:
         raise Problem(503, "ALERT_INGRESS_DISABLED",
-                      "FA_ALERT_AUDIENCE (api://<appId>) and FA_ALERT_AZNS_OID (canonical UUID) are required") from None
+                      "FA_ALERT_AUDIENCE (api://<appId>) is required; FA_ALERT_AZNS_OID, when set, is a canonical "
+                      "UUID") from None
     return AlertIngressSettings(audience, oid, retry_cap_seconds(environ))
 
 
@@ -152,13 +164,18 @@ _ARM_ID = re.compile(r"(/(?!\.\.?(?:/|$))[^/?#\\\x00-\x1f\x7f]+)+")
 
 
 class AlertBindingChange(WireModel):
-    """The owner's request. No ``binding_id`` creates a binding with a random one; with it, a new version."""
+    """The owner's request. No ``binding_id`` creates a binding with a random one; with it, a new version.
+
+    Exactly one of ``scopes`` (Azure Monitor alerts under these ARM scopes) and ``senders`` (generic events from these
+    Entra object IDs, ADR-0028 第 5 步). An empty one stays out of the binding's bytes, so a binding saved before
+    ``senders`` existed keeps its ``sha256``."""
     request_id: Identifier
     binding_id: Identifier | None = None
     expected_version_id: Identifier | None = None
     conversation_id: Identifier
     content: str
-    scopes: Annotated[tuple[str, ...], Field(min_length=1, max_length=10)]
+    scopes: Annotated[tuple[str, ...], Field(max_length=10, exclude_if=lambda value: not value)] = ()
+    senders: Annotated[tuple[str, ...], Field(max_length=10, exclude_if=lambda value: not value)] = ()
     enabled: bool = False
 
     @field_validator("content")
@@ -174,6 +191,20 @@ class AlertBindingChange(WireModel):
         if not all(_SCOPE.fullmatch(item) for item in scopes):
             raise ValueError("each scope is /subscriptions/<id> or /subscriptions/<id>/resourceGroups/<name>")
         return scopes
+
+    @field_validator("senders")
+    @classmethod
+    def object_ids(cls, value):
+        try:
+            return tuple(sorted({str(UUID(item)) for item in value}))
+        except ValueError:
+            raise ValueError("each sender is an Entra object ID") from None
+
+    @model_validator(mode="after")
+    def one_source(self):
+        if bool(self.scopes) == bool(self.senders):
+            raise ValueError("a binding names either scopes or senders, not both")
+        return self
 
 
 class AlertBinding(AlertBindingChange):
@@ -251,10 +282,37 @@ class AlertIndex(WireModel):
 
 
 class AlertAccepted(WireModel):
+    """``ignored``: a generic ``resolved`` event that matched no open event; nothing was saved (ADR-0028 第 5 步)."""
     purpose: Literal["alert-intent-saved-not-turn-result"] = "alert-intent-saved-not-turn-result"
     binding_id: Identifier
     request_id: Identifier
-    outcome: Literal["dispatch", "binding_busy", "resolved"]
+    outcome: Literal["dispatch", "binding_busy", "resolved", "ignored"]
+
+
+@dataclass(frozen=True)
+class AlertDelivery:
+    """One notification as ``_reserve`` saves it, whichever parser read it. ``title``: the name the owner's unopened
+    list keeps; ``rule``: what a verifying watch compares to reopen (``rule_of``), "" never reopens; ``trigger_data``:
+    the turn's data block from the unopened summary; ``retry_when_busy``: a busy binding answers 503 and saves nothing,
+    so the sender's retry of the same delivery can still open a turn."""
+    alert_id: str
+    condition: Literal["Fired", "Resolved"]
+    fired_at: datetime
+    title: str
+    rule: str
+    payload_sha256: str
+    trigger_data: Callable[[dict | None], dict]
+    retry_when_busy: bool = False
+
+
+def _azure_delivery(alert):
+    essentials = alert.data.essentials
+    return AlertDelivery(
+        alert_id=essentials.alertId, condition=essentials.monitorCondition, fired_at=essentials.firedDateTime,
+        title=_clip(essentials.alertRule),
+        rule=rule_of({"alertRuleId": essentials.alertRuleId, "alertRule": essentials.alertRule}),
+        payload_sha256=material_digest({"payload": alert.model_dump(mode="json", by_alias=True)}),
+        trigger_data=lambda unopened: alert_trigger_data(alert, unopened))
 
 
 def _size(value):
@@ -287,35 +345,38 @@ def alert_trigger_data(alert, unopened):
             target = data if name == "unopened_since_last_turn" else data["essentials"]
             target[name] = value
     if alert.data.alertContext is not None:
-        _with_context(data, alert.data.alertContext)
+        with_json_text(data, "alertContext", alert.data.alertContext)
     return data
 
 
-def _with_context(data, context):
-    """Adds Azure's alertContext as its JSON text, or the excerpt of it that fits the bound."""
-    raw = json.dumps(context, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-    if _size({**data, "alertContext": raw}) <= TRIGGER_DATA_BYTES:
-        data["alertContext"] = raw
+def with_json_text(data, key, value):
+    """Adds ``value`` under ``key`` as its JSON text, or under ``key + "Excerpt"`` the part of that text that fits."""
+    raw = json.dumps(value, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    if _size({**data, key: raw}) <= TRIGGER_DATA_BYTES:
+        data[key] = raw
         return
-    room = TRIGGER_DATA_BYTES - _size({**data, "alertContextExcerpt": ""}) - 16
+    room = TRIGGER_DATA_BYTES - _size({**data, key + "Excerpt": ""}) - 16
     excerpt = raw.encode("utf-8")[:max(room, 0)].decode("utf-8", "ignore")
-    while excerpt and _size({**data, "alertContextExcerpt": excerpt}) > TRIGGER_DATA_BYTES:
+    while excerpt and _size({**data, key + "Excerpt": excerpt}) > TRIGGER_DATA_BYTES:
         excerpt = excerpt[:-64]
     # No room left: an empty excerpt key alone could pass the bound the routine origin refuses on every send.
     if excerpt:
-        data["alertContextExcerpt"] = excerpt
+        data[key + "Excerpt"] = excerpt
 
 
 def stable_trigger_data(data):
     """An intent's data in ``alert_trigger_data``'s current form; one saved before 2026-12-04 kept Azure's alertContext
-    as JSON and ``alertRuleId: null``, which Hosted now refuses (ADR-0018 實作). Current data comes back unchanged."""
+    as JSON and ``alertRuleId: null``, which Hosted now refuses (ADR-0018 實作). Current data, and a generic event's
+    (ADR-0028 第 5 步, never saved in another form), comes back unchanged."""
+    if "essentials" not in data:
+        return data
     stable = {key: value for key, value in data.items() if key != "alertContext"}
     stable["essentials"] = {key: value for key, value in data["essentials"].items() if value is not None}
     context = data.get("alertContext")
     if isinstance(context, str):
         stable["alertContext"] = context
     elif context is not None:
-        _with_context(stable, context)
+        with_json_text(stable, "alertContext", context)
     return stable
 
 
@@ -328,13 +389,19 @@ def _unopened_summary(head):
         for item in head.unopened[-min(head.unopened_count, 5):]]}
 
 
-# Refusals before the first send that the next tick would meet again; only these (and the binding's own authority
-# check) close an alert. Anything else, or anything once a send may have reached Hosted, keeps the binding busy.
-_CLOSING = frozenset({"NATIVE_CONVERSATION_MISSING"})
+# Refusals before the first send that the next tick would meet again close an alert (ADR-0028): a 413 or 422, these
+# conflicts, and the binding's own authority check. Anything else (another 403 such as a platform role still being
+# granted, 412, 429, other 409s, 5xx), or anything once a send may have reached Hosted, keeps the binding busy.
+_CLOSING = frozenset({"NATIVE_CONVERSATION_MISSING", "PROFILE_SELECTION_SOURCES_CHANGED"})
 
 
 class _AuthorityRefused(Problem):
     """The binding, its owner or the Agent's policy no longer permits this alert (raised by ``current``)."""
+
+
+def _closing(error):
+    return (isinstance(error, _AuthorityRefused) or error.status in {413, 422}
+            or error.body["error"]["code"] in _CLOSING)
 
 
 def _alert_conversation(control, rid):
@@ -356,6 +423,25 @@ def _write(key, value, record):
     return ControlWrite(row_id=key, mode="create" if record is None else "replace", data=value.model_dump(mode="json"))
 
 
+def _watch_seen(watch, delivery, now, dispatched):
+    """The watch after Azure Monitor sent this alert, or None when it does not change: Resolved of the alert is
+    recorded while the watch is open; a new Fired of the same rule reopens a verifying watch (ADR-0023), and its
+    close-out goes out on its own at the next tick, since the new alert's own turn starts the binding's next watch.
+    When that Fired opens no turn (the binding is busy), only the time is kept and the clock reopens it (``closing``),
+    so the owner still hears it."""
+    if watch.state not in {"proposed", "verifying"}:
+        return None
+    if delivery.condition == "Resolved" and delivery.alert_id == watch.alert_id:
+        return None if watch.resolved_at is not None else watch.model_copy(update={"resolved_at": now})
+    if (watch.state == "verifying" and delivery.condition == "Fired" and delivery.alert_id != watch.alert_id
+            and delivery.rule and delivery.rule == watch.alert_rule):
+        if not dispatched:
+            return None if watch.refired_at is not None else watch.model_copy(update={"refired_at": now})
+        return watch.model_copy(update={"refired_at": now, "state": "reopened", "closed_by": None,
+                                        "reason": "告警在觀察期內又觸發"})
+    return None
+
+
 class NativeAlertService:
     """Owner bindings, the webhook's saved intent, and sending that intent as a routine turn of the binding."""
 
@@ -368,6 +454,11 @@ class NativeAlertService:
         # binding_id -> (rid, consecutive failed ticks, monotonic time of the next try). Memory only: a restart starts over.
         self._stalled = {}
         self.result_notice = None
+        # ADR-0023 (FA_ALERT_VERIFY_WINDOW_MINUTES): watching an incident after an approved fix; None is off.
+        self.verify = None
+        # The Team's HITL service (``app.state.native_hitl``), installed after these routes, so it is read per use.
+        self.hitl = lambda: None
+        self._now = lambda: datetime.now(timezone.utc)
 
     def key(self, kind, identifier):
         return control_key("native-alert-" + kind, self.tenant_id, self.team_id, identifier)
@@ -412,6 +503,9 @@ class NativeAlertService:
     def publish(self, principal, agent_id, command):
         from .behavior_native_turn_api import NativeTurnGateway
 
+        if self.settings.azns_oid in command.senders:
+            # ADR-0018 §1: every action group in the tenant sends as this one identity, and senders skip the scopes.
+            raise Problem(422, "ALERT_SENDER_REFUSED", "Azure Monitor's identity is bound by scopes, not as a sender")
         composition, control = self.routines._context(principal, agent_id, write=True)
         version_key = self.key("version", command.request_id)
         prior = self._version(command.request_id)
@@ -462,42 +556,93 @@ class NativeAlertService:
 
     # --- Webhook side: no Hosted call before the reply. ---
 
-    def accept(self, binding_id, alert):
-        """Saves this notification's intent once and says what it became, and whether this call saved it; raises
-        before saving anything when the binding is missing (404), inactive (403) or does not cover the alert (403)."""
+    def admit(self, binding_id, claims):
+        """The binding these verified token ``claims`` may post to, read before the body (ADR-0028 第 5 步). A malformed
+        or missing binding ID, a disabled binding, an Agent no longer served and a sender the binding does not name all
+        raise the same 403, so a token holder cannot tell bindings apart."""
         from .behavior_team_registry import resolve_agent_scope
 
-        head, binding = self._current(binding_id)
-        if head is None:
-            raise Problem(404, "ALERT_BINDING_MISSING", "the alert binding is unavailable")
-        if not binding.enabled:
-            raise Problem(403, "ALERT_BINDING_INACTIVE", "the alert binding is disabled")
-        try:
-            resolve_agent_scope(self.store, self.owner.config, binding.agent_id)
-        except Problem as error:
-            if error.status not in {403, 410}:
-                raise
-            raise Problem(403, "ALERT_BINDING_INACTIVE", "the bound Agent is no longer served") from None
+        binding = None
+        if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", binding_id):
+            _, binding = self._current(binding_id)
+        roles = claims.get("roles")
+        azns = AZNS_APP_ID in (claims.get("appid"), claims.get("azp")) or claims["oid"] == self.settings.azns_oid
+        sender = ("scp" not in claims and isinstance(roles, list) and WEBHOOK_ROLE in roles
+                  and binding is not None and (claims["oid"] in binding.senders and not azns if binding.senders
+                                               else claims["oid"] == self.settings.azns_oid))
+        reason = "missing" if binding is None else "inactive" if not binding.enabled else "" if sender else "sender"
+        if not reason:
+            try:
+                resolve_agent_scope(self.store, self.owner.config, binding.agent_id)
+                return binding
+            except Problem as error:
+                if error.status not in {403, 410}:
+                    raise
+                reason = "agent"
+        _LOG.warning("FA_ALERT_SOURCE_DENIED reason=%s", reason)
+        raise Problem(403, "ALERT_SOURCE_DENIED", "this sender may not post to this alert binding")
+
+    def accept(self, binding, alert):
+        """An Azure Monitor notification for ``binding`` (``admit``): raises before saving anything when it does not
+        cover the alert (403)."""
         essentials = alert.data.essentials
         if not binding.covers(essentials):
             raise Problem(403, "ALERT_SCOPE_DENIED", "the alert's resources are outside the binding's scopes")
-        rid = native_alert_request_id(self.tenant_id, self.team_id, binding.agent_id, binding_id,
+        rid = native_alert_request_id(self.tenant_id, self.team_id, binding.agent_id, binding.binding_id,
                                       essentials.alertId, essentials.monitorCondition)
-        digest = material_digest({"payload": alert.model_dump(mode="json", by_alias=True)})
+        return self._accept(binding, rid, _azure_delivery(alert))
+
+    def accept_event(self, binding, event):
+        """A generic event for ``binding`` (ADR-0028 第 5 步). A new event is a Fired named by its ``id``; ``resolved``
+        is the Resolved of the open event with its ``correlation_id`` (in flight, or whose watch is open), and is
+        ignored, saving nothing, when there is none."""
+        from .native_alert_event import event_delivery, resolved_delivery
+
+        now = self._now()
+        if not event.resolved:
+            rid = native_alert_request_id(self.tenant_id, self.team_id, binding.agent_id, binding.binding_id,
+                                          event.id, "Fired")
+            return self._accept(binding, rid, event_delivery(event, now))
+        opened = self._opened(binding.binding_id, event.correlation_id)
+        if opened is None:
+            return AlertAccepted(binding_id=binding.binding_id, outcome="ignored", request_id=native_alert_request_id(
+                self.tenant_id, self.team_id, binding.agent_id, binding.binding_id, event.id, "Resolved")), False
+        rid = native_alert_request_id(self.tenant_id, self.team_id, binding.agent_id, binding.binding_id,
+                                      opened.alert_id, "Resolved")
+        return self._accept(binding, rid, resolved_delivery(event, opened, rid, now))
+
+    def _opened(self, binding_id, correlation_id):
+        """The open event of ``correlation_id``: the binding's in-flight one, or the one its open watch follows. Read
+        before the save: an event that ends meanwhile records its Resolved late, as Azure's own Resolved can be."""
+        if correlation_id is None:
+            return None
+        rids = [self._head(binding_id).in_flight]
+        watch = None if self.verify is None else _read(self.store.read_record(self.key("watch", binding_id)), AlertWatch)
+        if watch is not None and watch.state in {"proposed", "verifying"}:
+            rids.append(watch.fix_rid)
+        for rid in filter(None, rids):
+            intent = self._intent(rid)
+            if intent is not None and intent.trigger_data.get("event", {}).get("correlation_id") == correlation_id:
+                return intent
+        return None
+
+    def _accept(self, binding, rid, delivery):
+        """Saves this notification's intent once and says what it became, and whether this call saved it."""
         saved, new = self._intent(rid), False
         if saved is None:
-            saved, new = self._reserve(binding, rid, alert, digest)
-        if saved.payload_sha256 != digest:
+            saved, new = self._reserve(binding, rid, delivery)
+        if saved.payload_sha256 != delivery.payload_sha256:
             raise Problem(409, "ALERT_CONFLICT", "this alert notification was already saved with other content")
-        return AlertAccepted(binding_id=binding_id, request_id=rid, outcome=saved.outcome), new
+        return AlertAccepted(binding_id=binding.binding_id, request_id=rid, outcome=saved.outcome), new
 
-    def _reserve(self, binding, rid, alert, digest):
-        """``binding``: the version whose scopes covered this alert; the write requires it to still be current.
+    def _reserve(self, binding, rid, delivery):
+        """``binding``: the version that admitted this delivery; the write requires it to still be current.
         Returns the saved intent and whether this call wrote it (only that call sends right after the reply)."""
-        binding_id, essentials = binding.binding_id, alert.data.essentials
+        binding_id = binding.binding_id
         head_key, intent_key = self.key("head", binding_id), self.key("intent", rid)
-        request = ControlRequest(request_id=self.key("reserve", rid), request_digest=digest,
-                                 read_set=(head_key, intent_key))
+        watch_key = self.key("watch", binding_id) if self.verify is not None else None
+        request = ControlRequest(request_id=self.key("reserve", rid), request_digest=delivery.payload_sha256,
+                                 read_set=(head_key, intent_key) + ((watch_key,) if watch_key else ()))
         wrote = []
 
         def changes(rows):
@@ -506,23 +651,30 @@ class NativeAlertService:
                 raise Problem(503, "ALERT_UNCONFIRMED", "the binding changed while this alert was checked; send it again")
             if rows[intent_key] is not None:
                 return ControlChanges(result={"request_id": rid})
-            wrote.append(rid)
-            outcome = ("resolved" if essentials.monitorCondition == "Resolved" else
+            outcome = ("resolved" if delivery.condition == "Resolved" else
                        "binding_busy" if head.in_flight is not None else "dispatch")
+            if outcome == "binding_busy" and delivery.retry_when_busy:
+                # ADR-0028 第 5 步: no row, so the sender's retry of this same ID opens a turn once the binding is free.
+                raise Problem(503, "ALERT_BINDING_BUSY", "the binding is busy with another event; send it again later")
+            wrote.append(rid)
             intent = AlertIntent(
-                request_id=rid, binding_id=binding_id, version_id=binding.request_id, alert_id=essentials.alertId,
-                monitor_condition=essentials.monitorCondition, fired_at=essentials.firedDateTime,
-                payload_sha256=digest, outcome=outcome,
-                trigger_data=alert_trigger_data(alert, _unopened_summary(head) if outcome == "dispatch" else None))
+                request_id=rid, binding_id=binding_id, version_id=binding.request_id, alert_id=delivery.alert_id,
+                monitor_condition=delivery.condition, fired_at=delivery.fired_at,
+                payload_sha256=delivery.payload_sha256, outcome=outcome,
+                trigger_data=delivery.trigger_data(_unopened_summary(head) if outcome == "dispatch" else None))
             if outcome == "dispatch":
                 # The owner's list keeps its last entries; only the count since the last opened turn restarts.
                 head = head.model_copy(update={"in_flight": rid, "unopened_count": 0})
             else:
                 head = head.keep(AlertUnopened(
-                    request_id=rid, alert_id=essentials.alertId, alert_rule=_clip(essentials.alertRule),
-                    monitor_condition=essentials.monitorCondition, fired_at=essentials.firedDateTime, reason=outcome))
-            return ControlChanges(writes=(_write(intent_key, intent, None), _write(head_key, head, rows[head_key])),
-                                  result={"request_id": rid})
+                    request_id=rid, alert_id=delivery.alert_id, alert_rule=delivery.title,
+                    monitor_condition=delivery.condition, fired_at=delivery.fired_at, reason=outcome))
+            writes = [_write(intent_key, intent, None), _write(head_key, head, rows[head_key])]
+            watch = None if watch_key is None else _read(rows[watch_key], AlertWatch)
+            seen = None if watch is None else _watch_seen(watch, delivery, self._now(), outcome == "dispatch")
+            if seen is not None:
+                writes.append(_write(watch_key, seen, rows[watch_key]))
+            return ControlChanges(writes=tuple(writes), result={"request_id": rid})
 
         try:
             self.store.transact(request, changes)
@@ -577,7 +729,7 @@ class NativeAlertService:
         composition, raw_client = NativeAgentRelayGateway(self.owner, enabled=self.routines.enabled)._client(
             scope, prepared=False)
         control = composition.runtime.work_policy
-        client = self._located(composition, raw_client, binding, current, rid)
+        client = self.routines._session_now(composition, raw_client, binding.agent_id, current, rid, "ALERT_UNCONFIRMED")
         try:
             original = self.routines._original(client, rid)
         except Problem as error:
@@ -594,8 +746,9 @@ class NativeAlertService:
                 submission = self._submission(rid, lambda: self._first_submission(
                     intent, binding, composition, control, client, current))
             except Problem as error:
-                if original is None and (isinstance(error, _AuthorityRefused)
-                                         or error.body["error"]["code"] in _CLOSING):
+                if original is None and _closing(error) and (
+                        isinstance(error, _AuthorityRefused) or self.result_notice is None
+                        or self.result_notice.refused(intent, binding.agent_id, error.body["error"]["code"])):
                     self._settle(rid, refused=error.body["error"]["code"], intent=intent)
                 raise
             try:
@@ -610,10 +763,15 @@ class NativeAlertService:
                         and error.body["error"].get("not_dispatched") is True):
                     self._settle(rid, refused="NATIVE_ROUTINE_INVALID", intent=intent)
                 raise
+        if self.result_notice is not None and self.verify is not None and original.status not in FINAL:
+            # ADR-0023 「告警事實訊息」: once per alert while its turn runs (its own row); it never raises.
+            self.result_notice.facts(intent, binding.agent_id, original)
         NativeTurnGateway._accounted(control, (original, None), composition)
         # A result still owed to Teams keeps the binding busy, so the next tick drives its retry (ADR-0020 補充).
-        if original.status in FINAL and (self.result_notice is None or self.result_notice.alert_ended(intent, original)):
-            self._settle(rid)
+        if original.status in FINAL:
+            if self.result_notice is None or (self._watch_ended(intent, original)
+                                              and self.result_notice.alert_ended(intent, original)):
+                self._settle(rid)
         return original.status
 
     def _submission(self, rid, build):
@@ -646,7 +804,8 @@ class NativeAlertService:
         command = NativeAgentCommand(request_id=rid, content=binding.content, model=home.capture.model.id)
         capture = resolve_routine_capture(
             control, composition.assistant.authority, command.model_copy(
-                update={"conversation_id": binding.conversation_id}), conversation=home, authorize=current)
+                update={"conversation_id": binding.conversation_id}), conversation=home, authorize=current,
+            current_skills=True)
         profile = turn_profile(capture)
         conversation_id = (open_conversation(platform_client(composition, client), before_send=current)
                            if profile == NATIVE_RESPONSES_PROFILE else _alert_conversation(control, rid))
@@ -660,25 +819,6 @@ class NativeAlertService:
             trigger_data=stable_trigger_data(intent.trigger_data), alert=NativeAlertOccurrence(
                 binding_id=binding.binding_id, alert_id=intent.alert_id, monitor_condition=intent.monitor_condition))
         return NativeRoutineSubmit(command=command, capture=capture, routine=origin, state_profile=profile)
-
-    def _located(self, composition, raw_client, binding, current, rid):
-        """The Agent's current session; after a release, moved in this request as a due routine would be (2d-i)."""
-        from .behavior_native_sessions import native_sessions
-        from .behavior_native_turn_wire import NativeEnvironmentCommand
-
-        sessions = native_sessions(composition)
-        try:
-            return sessions.current(raw_client, checked_since=monotonic())
-        except Problem as error:
-            if error.body["error"]["code"] not in {"NATIVE_SESSION_CHANGED", "AGENT_VERSION_FOLLOWING"}:
-                raise
-            if not sessions.guard.enforce:
-                raise Problem(503, "ALERT_UNCONFIRMED", "the Agent's environment is changing; not sent yet") from None
-        version = sessions.selected_version(raw_client)
-        command = NativeEnvironmentCommand(
-            request_id=material_digest({"routine_environment": binding.agent_id, "version": version}),
-            expected_agent_version=version, idle_only=True)
-        return self.routines._switched(sessions, raw_client, command, current, rid)
 
     def _settle(self, rid, *, refused=None, intent=None):
         """Frees the binding from this alert; a refusal before sending is also kept in the unopened list."""
@@ -696,7 +836,7 @@ class NativeAlertService:
             if refused is not None:
                 head = head.keep(AlertUnopened(
                     request_id=rid, alert_id=intent.alert_id,
-                    alert_rule=intent.trigger_data["essentials"].get("alertRule", ""),
+                    alert_rule=intent.trigger_data.get("essentials", {}).get("alertRule", ""),
                     monitor_condition=intent.monitor_condition, fired_at=intent.fired_at, reason="refused",
                     code=refused))
             return ControlChanges(writes=(_write(head_key, head, rows[head_key]),), result={"request_id": rid})
@@ -714,6 +854,8 @@ class NativeAlertService:
             rid = started = None
             try:
                 head = self._head(binding_id)
+                if self.verify is not None:
+                    self._watch_due(binding_id, head.agent_id)
                 rid = head.in_flight
                 if rid is None:
                     self._stalled.pop(binding_id, None)
@@ -746,6 +888,193 @@ class NativeAlertService:
         if wait:
             _LOG.warning("FA_ALERT_CLOCK_BACKOFF binding=%s failures=%d next_in=%d", binding_id[:8], failures, wait)
 
+    # --- ADR-0023: the incident after the alert turn: proposal, approved fix, watch, close-out ---
+
+    def _resolved_key(self, agent_id, intent):
+        return self.key("intent", native_alert_request_id(
+            self.tenant_id, self.team_id, agent_id, intent.binding_id, intent.alert_id, "Resolved"))
+
+    def _watch_ended(self, intent, receipt):
+        """Whether the ended alert turn's result is readable: False while a continuation still owns it, so the clock
+        tries again. ADR-0028: a turn that raised detached approval cards makes them the binding's next incident
+        (``_cards_raised``); one with none opens nothing (step 3: the reply is never read). Another fix's verifying or
+        acting incident is never replaced."""
+        if self.verify is None:
+            return True
+        cards = self.result_notice.cards(receipt) if self._executor() is not None else ()
+        if cards is None:
+            return False
+        if not cards:
+            return True
+        current = _read(self.store.read_record(self.key("watch", intent.binding_id)), AlertWatch)
+        if current is not None and current.fix_rid != intent.request_id and (
+                current.state == "verifying" or self._acting(current)):
+            return True
+        if not self._close_replaced(current, intent.request_id):
+            self._cards_raised(intent, receipt, cards)
+        return True
+
+    # --- ADR-0028 step 2: an incident follows its detached cards' records ---
+
+    def _executor(self):
+        hitl = self.hitl()
+        return None if hitl is None else hitl.detached_executor
+
+    def _acting(self, watch):
+        """Whether ``watch`` waits on cards of which one ran, runs or may have: it is not replaced, like a verifying
+        one, and ``_cards_due`` moves it."""
+        executor = self._executor()
+        return (watch.state == "proposed" and executor is not None
+                and any(executor.fate(pid) in ACTED | {"running"} for pid in watch.cards))
+
+    def _close_replaced(self, current, rid):
+        """Alert ``rid``'s turn is about to replace ``current``, an older incident still waiting on its cards: those
+        close first. True: a call landed before its card
+        closed, so ``current`` is kept, as ``_cards_due`` keeps an incident whose call lands while it closes."""
+        if current is not None and current.state == "proposed" and current.fix_rid != rid:
+            for pid in current.cards:
+                self.hitl().end_detached(pid)
+            return self._acting(current)
+        return False
+
+    def _cards_raised(self, intent, receipt, cards):
+        """The binding's watch becomes this alert's incident, waiting on ``cards`` (待批准)."""
+        rid, now = intent.request_id, self._now()
+        resolved_key = self._resolved_key(receipt.agent_id, intent)
+        essentials = intent.trigger_data.get("essentials", {})
+
+        def update(watch, rows):
+            if watch is not None and (watch.fix_rid == rid or watch.state == "verifying"):
+                return watch
+            return AlertWatch(
+                binding_id=intent.binding_id, fix_rid=rid, alert_id=intent.alert_id, alert_rule=rule_of(essentials),
+                essentials=essentials, context=intent.trigger_data.get("alertContext", "") if isinstance(
+                    intent.trigger_data.get("alertContext"), str) else "", started_at=now,
+                resolved_at=now if rows[resolved_key] is not None else None, state="proposed", cards=cards)
+
+        watch = self._watch_change(intent.binding_id, "watch-carded", rid, update, (resolved_key,))
+        _LOG.warning("FA_ALERT_WATCH binding=%s rid=%s state=%s cards=%d", intent.binding_id[:8], rid[:8],
+                     watch.state, len(cards))
+        return watch
+
+    def _cards_due(self, watch):
+        """The clock's read of a waiting incident's cards (no polling of its own): where ``card_step`` sends it.
+        Leaving 待批准 closes every card of the incident first, then reads them again, so a call that got in between
+        is never ended under; a crash anywhere is derived again from the records at the next tick."""
+        hitl, executor = self.hitl(), self._executor()
+        if executor is None:
+            return watch
+        resolved = watch.resolved_at is not None
+        step = card_step([executor.fate(pid) for pid in watch.cards], resolved)
+        if step == "proposed":
+            return watch
+        for pid in watch.cards:
+            hitl.end_detached(pid)
+        fates = [executor.fate(pid) for pid in watch.cards]
+        if card_step(fates, resolved) != step:
+            return watch
+        now, due = self._now(), watch
+        action = card_action([hitl._load(self.store.read_record(pid), pid, NativeHitlPending).command.action
+                              for pid, fate in sorted(zip(watch.cards, fates), key=lambda card: card[1] != "uncertain")
+                              if fate in ACTED])
+        update = {"state": step, "action": action, "reason": CARD_REASONS.get(step, ""), "deadline": None}
+        if step == "verifying":
+            update.update(started_at=now, deadline=now + timedelta(minutes=self.verify.window_minutes))
+
+        def moved(current, rows):
+            if current is None or (current.fix_rid, current.state) != (due.fix_rid, "proposed"):
+                return current
+            return current.model_copy(update=update)
+
+        watch = self._watch_change(watch.binding_id, "watch-cards", material_digest(
+            {"fix": due.fix_rid, "step": step}), moved)
+        _LOG.warning("FA_ALERT_WATCH binding=%s rid=%s state=%s from=cards", watch.binding_id[:8],
+                     watch.fix_rid[:8], watch.state)
+        return watch
+
+    def card_ended(self, pid):
+        """``DetachedExecutor.ended``: whether detached card ``pid``'s alert incident has ended, so its allow opens no
+        executor turn: it no longer waits on its cards, or Azure Monitor resolved it. A card of no incident (a
+        scheduled turn's, or one whose incident a newer alert replaced and closed) never is."""
+        if self.verify is None:
+            return False
+        index = _read(self.store.read_record(self.key("index", "bindings")), AlertIndex) or AlertIndex()
+        for binding_id in index.binding_ids:
+            watch = _read(self.store.read_record(self.key("watch", binding_id)), AlertWatch)
+            if watch is not None and pid in watch.cards:
+                return watch.state != "proposed" or watch.resolved_at is not None
+        return False
+
+    def _watch_change(self, binding_id, kind, identity, update, read_set=()):
+        """One CAS on the binding's watch under its own request (``kind``, ``identity``), so a replay changes nothing:
+        ``update(watch, rows)`` returns the new watch, or the same one to leave it. Returns the watch as saved."""
+        watch_key = self.key("watch", binding_id)
+        request = ControlRequest(request_id=self.key(kind, identity),
+                                 request_digest=material_digest({"kind": kind, "identity": identity}),
+                                 read_set=(watch_key, *read_set))
+
+        def changes(rows):
+            watch = _read(rows[watch_key], AlertWatch)
+            updated = update(watch, rows)
+            if updated == watch:
+                return ControlChanges(result={"request_id": identity})
+            return ControlChanges(writes=(_write(watch_key, updated, rows[watch_key]),), result={"request_id": identity})
+
+        self.store.transact(request, changes)
+        return _read(self.store.read_record(watch_key), AlertWatch)
+
+    def _watch_due(self, binding_id, agent_id):
+        """The clock's pass over a binding's watch: move one waiting on cards (``_cards_due``), close a proposal saved
+        before ADR-0028 step 2 once past its deadline, close a verifying watch as Azure Monitor left it (``closing``),
+        and send a close-out nothing else carries (``AlertWatch.standalone``) once. Never raises."""
+        try:
+            watch = _read(self.store.read_record(self.key("watch", binding_id)), AlertWatch)
+            if watch is not None and watch.state == "proposed" and watch.cards:
+                watch = self._cards_due(watch)
+            # Only a text proposal saved before ADR-0028 step 2 has a deadline while proposed; one waiting on cards
+            # never does, and ends by ``_cards_due``.
+            if (watch is not None and watch.state == "proposed" and watch.deadline is not None
+                    and self._now() >= watch.deadline):
+                due = watch
+                minutes = int((due.deadline - due.started_at).total_seconds() // 60)
+                # A tap's follow-up turn is no longer followed, so whether it changed anything is unknown.
+                update = ({"state": "escalated", "reason": "按了建議，但之後的回合不再追蹤，不確定有沒有改動"}
+                          if due.followup_rid is not None else {"state": "expired", "reason": f"{minutes} 分鐘內沒有批准"})
+
+                def expire(current, rows):
+                    if current is None or (current.fix_rid, current.state, current.deadline) != (
+                            due.fix_rid, "proposed", due.deadline):
+                        return current
+                    return current.model_copy(update=update)
+
+                watch = self._watch_change(binding_id, "watch-expire", material_digest(
+                    {"fix": due.fix_rid, "deadline": due.deadline.isoformat()}), expire)
+            if watch is not None and closing(watch, self._now()) != watch:
+                now, started = self._now(), watch.started_at
+
+                def close(current, rows):
+                    if current is None or (current.state, current.started_at) != ("verifying", started):
+                        return current
+                    return closing(current, now)
+
+                watch = self._watch_change(binding_id, "watch-close", material_digest(
+                    {"fix": watch.fix_rid, "started_at": started.isoformat()}), close)
+                _LOG.warning("FA_ALERT_WATCH binding=%s rid=%s state=%s", binding_id[:8], watch.fix_rid[:8], watch.state)
+            if watch is not None and watch.standalone and self.result_notice.close_out(watch, agent_id):
+                told = watch
+
+                def notified(current, rows):
+                    if current is None or (current.fix_rid, current.state, current.notified) != (
+                            told.fix_rid, told.state, False):
+                        return current
+                    return current.model_copy(update={"notified": True})
+
+                self._watch_change(binding_id, "watch-notified", material_digest(
+                    {"fix": told.fix_rid, "state": told.state}), notified)
+        except Exception as error:
+            code = error.body["error"]["code"] if isinstance(error, Problem) else type(error).__name__
+            _LOG.warning("FA_ALERT_WATCH_TICK_REFUSED binding=%s code=%s", binding_id[:8], code)
+
     # --- Hosted's /routine/check for an alert turn ---
 
     def check(self, control, agent_id, command):
@@ -774,33 +1103,39 @@ def install_alert_routes(app, composition, routines, settings, clock):
     service = NativeAlertService(routines, settings)
     install_alert_result_notice(service, app, composition)
     clock.alerts = service
+    service.hitl = lambda: getattr(app.state, "native_hitl", None)
     tokens = composition.verifier.tokens
     identity = _principal_dependency(composition.verifier)
 
-    def webhook_identity(request: Request):
+    def webhook_claims(request: Request):
         if len(request.headers.getlist("authorization")) != 1:
             raise Problem(401, "ALERT_UNAUTHENTICATED", "one authorization header is required")
-        claims = tokens.verified_claims(request, audience=settings.audience)
-        roles = claims.get("roles")
-        if (claims["oid"] != settings.azns_oid or "scp" in claims
-                or not isinstance(roles, list) or WEBHOOK_ROLE not in roles):
-            _LOG.warning("FA_ALERT_SOURCE_DENIED")
-            raise Problem(403, "ALERT_SOURCE_DENIED", "only Azure Monitor's secure webhook identity may send alerts")
+        return tokens.verified_claims(request, audience=settings.audience)
 
     def refused(error):
         # The app's handler folds unknown codes into generic ones; the alert codes say what Azure or the owner hit.
-        if not error.body["error"]["code"].startswith("ALERT_"):
+        code = error.body["error"]["code"]
+        if not code.startswith("ALERT_"):
             raise error
-        return JSONResponse(error.body, status_code=error.status, headers={"Cache-Control": "no-store"})
+        headers = {"Cache-Control": "no-store"}
+        if code == "ALERT_BINDING_BUSY":
+            headers["Retry-After"] = str(BUSY_RETRY_SECONDS)
+        return JSONResponse(error.body, status_code=error.status, headers=headers)
 
     @app.post(WEBHOOK_PREFIX + "{binding_id}")
     async def receive(request: Request, binding_id: str, background: BackgroundTasks):
+        from .native_alert_event import GenericEvent
+
         try:
-            await run_in_threadpool(webhook_identity, request)
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", binding_id):
-                raise Problem(404, "ALERT_BINDING_MISSING", "the alert binding is unavailable")
-            alert = await _body(request, CommonAlert, max_body_bytes=MAX_ALERT_BYTES)
-            accepted, new = await run_in_threadpool(service.accept, binding_id, alert)
+            # ADR-0028 第 5 步: token, binding, sender, and only then the body.
+            claims = await run_in_threadpool(webhook_claims, request)
+            binding = await run_in_threadpool(service.admit, binding_id, claims)
+            if binding.senders:
+                event = await _body(request, GenericEvent, max_body_bytes=MAX_ALERT_BYTES)
+                accepted, new = await run_in_threadpool(service.accept_event, binding, event)
+            else:
+                alert = await _body(request, CommonAlert, max_body_bytes=MAX_ALERT_BYTES)
+                accepted, new = await run_in_threadpool(service.accept, binding, alert)
         except Problem as error:
             return refused(error)
         # Only the call that saved it sends; a resend reads back the receipt and the clock retries what failed.

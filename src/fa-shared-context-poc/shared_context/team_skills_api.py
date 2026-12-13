@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from dataclasses import dataclass
 
 from azure.core.exceptions import AzureError
 from fastapi import APIRouter, Depends, Request
@@ -17,17 +18,23 @@ from .behavior_skill_draft import skill_draft_bytes, skill_purpose
 from .errors import Problem
 from .m3_auth import HumanApprover
 from .m3_models import (
-    OWNER_AUTHOR, ApprovalInput, ArtifactDocument, SkillDeactivationInput, SkillDeletionInput, SkillReviewEntry,
-    VersionInput, skill_resource_text, validate_id,
+    OWNER_AUTHOR, ApprovalInput, ArtifactDocument, OwnerArtifactSource, SkillDeactivationInput, SkillDeletionInput,
+    SkillResources, SkillReviewEntry, ToolboxSkillPackRef, VersionInput, skill_resource_text, validate_id,
 )
 from .native_skill_draft_api import NativeSkillDraftGateway
-from .native_skill_draft_wire import resource_manifest, resource_reference
-from .team_skill_draft_wire import (
-    OWNER_DRAFT_REQUEST_BYTES, OwnerSkillDraftInput, owner_artifact_id, owner_source, owner_version_id,
+from .native_skill_draft_wire import (
+    DraftFile, NativeDraftResource, resource_filename, resource_manifest, resource_reference,
 )
+from .team_skill_draft_wire import (
+    OWNER_DRAFT_REQUEST_BYTES, OwnerSkillDraftInput, owner_artifact_id, owner_source, owner_version_id, toolbox_source,
+)
+from .team_toolbox_skills import TeamToolboxSkillImport
 
 PREFIX = "/team-skills/v1"
 DECISION_BODY_BYTES = 4096
+TOOLBOX_IMPORT_BODY_BYTES = 1024
+# One pack resource of up to 64 KiB, JSON-escaped, plus its envelope.
+RESOURCE_RESPONSE_BYTES = 256 * 1024
 _log = logging.getLogger(__name__)
 
 
@@ -122,18 +129,21 @@ def _resource(service, principal, artifact: str, version_id: str, name: str) -> 
         (item for item in version.skill_resources.entries if item.name == name), None)
     if reference is None:
         raise Problem(404, "TEAM_SKILL_RESOURCE_NOT_FOUND", "the skill version has no resource with that name")
+    limit = version.skill_bounds.resource_bytes
     resource = service._resource_version(
-        principal, service.approval.team, version.source_work, reference, native_source=version.native_source)
+        principal, service.approval.team, version.source_work, reference, native_source=version.native_source,
+        limit=limit)
     verified, raw = service.download(
         principal, service.approval.team, reference.artifact_id, reference.version_id, resource.blob.etag)
     if verified != resource:
         raise Problem(409, "M3_SKILL_RESOURCE_CHANGED", "resource version changed during the read")
     try:
-        text = skill_resource_text(raw, reference.sha256)
+        text = skill_resource_text(raw, reference.sha256, limit)
     except (UnicodeError, ValueError):
         raise Problem(422, "M3_SKILL_RESOURCE_FORMAT", "resource must be complete valid UTF-8 data") from None
     if service._resource_version(
         principal, service.approval.team, version.source_work, reference, native_source=version.native_source,
+        limit=limit,
     ) != resource:
         raise Problem(409, "M3_SKILL_RESOURCE_CHANGED", "resource version changed during the read")
     return {
@@ -190,9 +200,9 @@ def _finish_pending(service, human, team, identifier, version_id, etag, data, sh
         service.reconcile(human, team, identifier, version_id, etag)
 
 
-def _finish_owner_resources(service, human, source, arguments):
+def _finish_owner_resources(service, human, source, resources):
     """Finish an owner resource whose reservation is recorded but whose exact bytes never landed."""
-    for resource in arguments.resources:
+    for resource in resources:
         ref, raw = resource_reference(source, resource), resource.text.encode("utf-8")
         try:
             record = service.get(human, source.team_id, ref.artifact_id)
@@ -204,19 +214,60 @@ def _finish_owner_resources(service, human, source, arguments):
         pending = document.pending
         if (document.versions or pending is None or document.native_source != source
                 or (pending.version_id, pending.sha256, pending.bytes, pending.filename, pending.media_type) != (
-                    ref.version_id, ref.sha256, len(raw), resource.name, resource.media_type)):
+                    ref.version_id, ref.sha256, len(raw), resource_filename(resource.name), resource.media_type)):
             continue
         _finish_pending(service, human, source.team_id, ref.artifact_id, ref.version_id, record.etag, raw, ref.sha256)
 
 
-def _save_owner_draft(service, human, draft: OwnerSkillDraftInput) -> SkillReviewEntry:
-    team = service.approval.team
-    source = owner_source(service.context.auth.tenant_id, team, human.oid, draft)
-    identifier, version_id = owner_artifact_id(source), owner_version_id(source)
+@dataclass(frozen=True)
+class OwnerDraft:
+    """One owner draft to save: typed by the owner or copied from a Team toolbox skill pack, by the same path."""
+
+    title: str
+    source: OwnerArtifactSource
+    data: bytes
+    metadata: VersionInput
+    resources: tuple[NativeDraftResource | DraftFile, ...]
+
+
+def typed_draft(service, human, draft: OwnerSkillDraftInput) -> OwnerDraft:
+    source = owner_source(service.context.auth.tenant_id, service.approval.team, human.oid, draft)
     data = skill_draft_bytes(draft.arguments.body)
-    metadata = VersionInput(filename="SKILL.md", media_type="text/markdown", sha256=hashlib.sha256(data).hexdigest(),
-                            skill_purpose=skill_purpose(draft.arguments.purpose),
-                            skill_resources=resource_manifest(source, draft.arguments))
+    return OwnerDraft(draft.title, source, data, VersionInput(
+        filename="SKILL.md", media_type="text/markdown", sha256=hashlib.sha256(data).hexdigest(),
+        skill_purpose=skill_purpose(draft.arguments.purpose), skill_resources=resource_manifest(source, draft.arguments),
+    ), tuple(draft.arguments.resources))
+
+
+def toolbox_draft(service, human, toolbox: str, command: TeamToolboxSkillImport, candidate) -> OwnerDraft:
+    """The pack the API just downloaded, saved only when it is the exact pack the owner confirmed."""
+    pack = candidate.pack
+    if pack.pack_sha256 != command.pack_sha256:
+        raise Problem(409, "TEAM_TOOLBOX_SKILL_CHANGED",
+                      "the toolbox skill's files differ from the listed pack; read the list again")
+    source = toolbox_source(service.context.auth.tenant_id, service.approval.team, human.oid, toolbox=toolbox,
+                            name=command.name, skill_version=command.skill_version, pack_sha256=pack.pack_sha256,
+                            purpose=candidate.purpose)
+    resources = tuple(DraftFile(item.path, item.media_type, item.data.decode("utf-8")) for item in pack.resources)
+    return OwnerDraft(command.name, source, pack.skill_md, VersionInput(
+        filename="SKILL.md", media_type="text/markdown", sha256=hashlib.sha256(pack.skill_md).hexdigest(),
+        skill_purpose=skill_purpose(candidate.purpose),
+        skill_resources=SkillResources(entries=[resource_reference(source, item) for item in resources]),
+        skill_pack=ToolboxSkillPackRef(toolbox=toolbox, skill=command.name, skill_version=command.skill_version,
+                                       pack_sha256=pack.pack_sha256),
+    ), resources)
+
+
+def _same_content(item, version_id: str, draft: OwnerDraft) -> bool:
+    metadata = draft.metadata
+    return (item.native_source, item.version_id, item.sha256, item.skill_purpose, item.skill_resources,
+            item.skill_pack) == (draft.source, version_id, metadata.sha256, metadata.skill_purpose,
+                                 metadata.skill_resources, metadata.skill_pack)
+
+
+def _save_owner_draft(service, human, draft: OwnerDraft) -> SkillReviewEntry:
+    team, source, data, metadata = service.approval.team, draft.source, draft.data, draft.metadata
+    identifier, version_id = owner_artifact_id(source), owner_version_id(source)
     record, document = _draft_target(service, human, source, identifier, draft.title)
     if record is None:
         try:
@@ -230,17 +281,14 @@ def _save_owner_draft(service, human, draft: OwnerSkillDraftInput) -> SkillRevie
             raise _draft_unknown()
     if not document.versions:
         pending = document.pending
-        if pending is not None and (
-                pending.native_source != source or pending.version_id != version_id or pending.sha256 != metadata.sha256
-                or pending.bytes != len(data) or pending.skill_purpose != metadata.skill_purpose
-                or pending.skill_resources != metadata.skill_resources):
+        if pending is not None and (not _same_content(pending, version_id, draft) or pending.bytes != len(data)):
             raise Problem(409, "SKILL_DRAFT_TARGET_CONFLICT", "the pending owner draft has different content")
         try:
             if pending is not None:
                 _finish_pending(service, human, team, identifier, version_id, record.etag, data, metadata.sha256)
             else:
-                _finish_owner_resources(service, human, source, draft.arguments)
-                NativeSkillDraftGateway._resources(service, human, source, draft.arguments, save=True)
+                _finish_owner_resources(service, human, source, draft.resources)
+                NativeSkillDraftGateway._resources(service, human, source, draft.resources, save=True)
                 service.upload(human, team, identifier, version_id, record.etag, metadata, data, native_source=source)
         except (Problem, AzureError, OSError) as error:
             if not _tolerated(error):
@@ -250,15 +298,28 @@ def _save_owner_draft(service, human, draft: OwnerSkillDraftInput) -> SkillRevie
         if document is None or not document.versions:
             raise _draft_unknown()
     version = document.versions[0]
-    if (version.native_source != source or version.version_id != version_id or version.sha256 != metadata.sha256
-            or version.skill_purpose != metadata.skill_purpose or version.skill_resources != metadata.skill_resources):
+    if not _same_content(version, version_id, draft):
         raise Problem(409, "SKILL_DRAFT_TARGET_CONFLICT", "the derived owner draft holds other content")
     _, saved = service.download(human, team, identifier, version.version_id, version.blob.etag)
     if saved != data:
         raise Problem(409, "SKILL_DRAFT_TARGET_CONFLICT", "the saved owner draft bytes differ")
     if version.skill_resources is not None:
-        service._validate_resources(human, team, version, verify_content=True, native_source=source)
+        service._validate_resources(human, team, version, version.blob.bytes, verify_content=True, native_source=source)
     return SkillReviewEntry.from_document(document)
+
+
+def _team_mcp(composition):
+    team_mcp = getattr(getattr(composition, "runtime", None), "team_mcp", None)
+    if team_mcp is None:
+        raise Problem(503, "TEAM_TOOLBOX_SKILLS_UNAVAILABLE", "Team MCP is off in this environment")
+    return team_mcp
+
+
+def _import_toolbox_skill(service, team_mcp, principal, human, command: TeamToolboxSkillImport) -> SkillReviewEntry:
+    toolbox, candidate = team_mcp.toolbox_skill_pack(principal, command.name, command.skill_version)
+    if not candidate.pack.resources:
+        raise Problem(422, "TEAM_TOOLBOX_SKILL_NOT_PACK", "a one-file toolbox skill is imported through the draft form")
+    return _save_owner_draft(service, human, toolbox_draft(service, human, toolbox, command, candidate))
 
 
 def install_team_skills_routes(app, composition) -> None:
@@ -307,14 +368,14 @@ def install_team_skills_routes(app, composition) -> None:
             })
         return await _reply(operation)
 
-    @router.get(PREFIX + "/skills/{artifact}/versions/{version_id}/resources/{name}")
+    @router.get(PREFIX + "/skills/{artifact}/versions/{version_id}/resources/{name:path}")
     async def resource(artifact: str, version_id: str, name: str, request: Request, principal=Depends(identity)):
         async def operation():
             service = _service(composition)
             human = _owner_principal(service, principal, "read")
             await _no_body_or_query(request)
             value = await run_in_threadpool(_resource, service, human, artifact, version_id, name)
-            return _response(value)
+            return _response(value, max_bytes=RESOURCE_RESPONSE_BYTES)
         return await _reply(operation)
 
     @router.post(PREFIX + "/drafts")
@@ -323,8 +384,20 @@ def install_team_skills_routes(app, composition) -> None:
             service = _service(composition)
             human = _owner_principal(service, principal, "approve")
             body = await _body(request, OwnerSkillDraftInput, max_body_bytes=OWNER_DRAFT_REQUEST_BYTES)
-            entry = await run_in_threadpool(_save_owner_draft, service, human, body)
+            entry = await run_in_threadpool(lambda: _save_owner_draft(service, human, typed_draft(service, human, body)))
             return _response({"schema_version": "fa-team-owner-skill-draft-result-v1",
+                              "entry": entry.model_dump(mode="json")})
+        return await _reply(operation)
+
+    @router.post(PREFIX + "/toolbox-imports")
+    async def toolbox_import(request: Request, principal=Depends(identity)):
+        async def operation():
+            service = _service(composition)
+            human = _owner_principal(service, principal, "approve")
+            body = await _body(request, TeamToolboxSkillImport, max_body_bytes=TOOLBOX_IMPORT_BODY_BYTES)
+            team_mcp = _team_mcp(composition)
+            entry = await run_in_threadpool(_import_toolbox_skill, service, team_mcp, principal, human, body)
+            return _response({"schema_version": "fa-team-toolbox-skill-import-result-v1",
                               "entry": entry.model_dump(mode="json")})
         return await _reply(operation)
 

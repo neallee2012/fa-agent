@@ -48,6 +48,20 @@ def install_native_routine_routes(app, composition, *, enabled):
             if alerts is not None:
                 from .native_alerts import install_alert_routes
                 install_alert_routes(app, composition, service, alerts, app.state.native_routine_clock)
+            from .native_detached_executor import executor_enabled
+            if executor_enabled():
+                from .native_detached_executor import DetachedExecutor
+                from .native_result_event import _turns
+                # The HITL routes, installed later, give it the Team's HITL service (native_hitl_api).
+                executor = DetachedExecutor(service, _turns(composition))
+                composition.detached_executor = app.state.native_detached_executor = executor
+                app.state.native_routine_clock.executor = executor
+                if app.state.native_routine_clock.alerts is not None:
+                    # ADR-0028 step 2: an allow on a card whose alert incident ended opens no executor turn.
+                    executor.ended = app.state.native_routine_clock.alerts.card_ended
+                    # Neal 2026-12-11: the executor turn's reply goes to Teams by the alert result notice's sender,
+                    # installed with the alert routes (None while FA_ALERT_RESULT_NOTICE or the notify relay is off).
+                    executor.results = lambda: app.state.native_routine_clock.alerts.result_notice
     identity = _principal_dependency(composition.verifier)
 
     @app.post(NATIVE_CAPABILITY_PREFIX + "/routine/check")

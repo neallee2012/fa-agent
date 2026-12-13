@@ -1,0 +1,6 @@
+# Only the checks that catch a crash before it ships: undefined names (F821) and syntax errors (E9).
+# Run by .github/workflows/ruff.yml on every PR that touches Python. Add rules only when they stop a real bug class.
+target-version = "py311"  # oldest runtime: src/fa-shared-context-poc images are python 3.11
+
+[lint]
+select = ["F821", "E9"]

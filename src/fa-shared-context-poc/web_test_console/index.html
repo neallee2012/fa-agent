@@ -416,7 +416,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;margin:8px 0;backgr
 <p id="settings-intro" class="reason"></p>
 <p id="settings-role" class="muted" hidden></p>
 <div id="settings-connectors" hidden>
-<p class="reason">Team 加入的 connector（例如 Microsoft Teams）預設每位助理都能用。這裡只開關這位助理，而且只影響之後的新對話；進行中的對話不變。要加入、停用或改批准設定，請到左下 ⚙ 的「Agent Team 設定」→ Connectors。</p>
+<p class="reason">Team 加入的 connector（例如 Microsoft Teams）預設每位助理都能用。這裡只開關這位助理，從它每段對話的下一則訊息起生效。要加入、停用或改批准設定，請到左下 ⚙ 的「Agent Team 設定」→ Connectors。</p>
 <p id="settings-connectors-note" class="reason" role="status"></p>
 <div id="settings-connectors-list"></div>
 <button id="settings-connectors-retry" hidden>用原編號重送</button>
@@ -500,7 +500,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;margin:8px 0;backgr
 </section>
 <section id="settings-team-connectors" class="settings-reviews" role="tabpanel" hidden aria-label="Connectors">
 <h3>Connectors（整個 Team，只有 Team 主人能變更）</h3>
-<p class="reason">Connector 讓助理用你的帳號連到外部服務。加入後，Team 裡每位助理的新對話都能用；要讓某位助理不用，到那位助理的設定（助理清單右側的 ⚙）→ MCP 關掉。每次變更都建立新的 toolbox 版本並設為預設，舊版本保留，不刪除。</p>
+<p class="reason">Connector 讓助理用你的帳號連到外部服務。加入後，Team 裡每位助理的每段對話（含進行中的）從下一則訊息起都能用；要讓某位助理不用，到那位助理的設定（助理清單右側的 ⚙）→ MCP 關掉。每次變更都建立新的 toolbox 版本並設為預設，舊版本保留，不刪除。</p>
 <div class="settings-tools"><button id="team-connectors-read">重新讀取 Connectors</button><button id="team-connectors-retry" hidden>用原編號重送</button></div>
 <p id="team-connectors-note" class="reason" role="status"></p>
 <div id="team-connectors-list"></div>
@@ -1418,6 +1418,12 @@ AGENT_ONBOARDING_SKILLS_TOOL_REQUIRED:"勾選 skill 時也要勾選 fa-skills-v1
     ETAG_CONFLICT:"這個 skill 剛被其他操作改過；請重新讀取後再決定，原決定編號會保留。",
     M3_STALE_PROPOSAL:"這份 skill 已有新的草稿版本；請重新查看內容後再決定。",
     M3_ALREADY_DECIDED:"這個版本已經有決定；不能改。要修改請起草新的 skill（可在上方「新增 skill」自己寫），再用「批准並取代」換掉。",
+    TEAM_TOOLBOX_SKILL_CHANGED:"toolbox 上這個 skill 的檔案和清單顯示的不同；沒有匯入。請重新「從 Team toolbox 帶入」再看一次 digest。",
+    TEAM_TOOLBOX_SKILL_NOT_ATTACHED:"Team toolbox 目前的預設版本沒有掛這個 skill 版本；沒有匯入。請重新讀取 toolbox。",
+    TEAM_TOOLBOX_SKILL_REFUSED:"這個 toolbox skill 不符匯入限制；沒有匯入。請重新讀取 toolbox 看原因。",
+    TEAM_TOOLBOX_SKILL_NOT_PACK:"單檔 skill 請用表單帶入後按「建立草稿」。",
+    TEAM_TOOLBOX_SKILLS_UNAVAILABLE:"這個環境沒有開 Team MCP，讀不到 Team toolbox；沒有匯入。",
+    M3_SKILL_PACK_MISMATCH:"保存的檔案和 pack digest 不符；沒有保存。請重新讀取 toolbox 再匯入。",
     M3_NO_EFFECTIVE_VERSION:"這份 skill 目前沒有生效的版本。",
     M3_EFFECTIVE_VERSION_CHANGED:"目前生效的版本已改變；請重新讀取後再停用。",
     M3_DECISION_CONFLICT:"這個決定編號已用在另一個決定；不會覆寫。",
@@ -2680,9 +2686,11 @@ function saveSkillDraft(){
 // saves the draft and approves it below, so approval binds FA's own copy.
 let skillImports=[],skillImportsDrawn=null,skillImportNote="",skillImportBusy=false,skillImportRevision=0;
 const SKILL_IMPORT_REFUSAL={unsupported_type:"不是 skill 參照",unavailable:"讀不到這個 skill",
-  too_large:"內容太大（SKILL.md 超過 8 KiB 或整包超過 64 KiB）",
-  multiple_files:"含 SKILL.md 以外的檔案，目前不支援",no_skill_md:"沒有 SKILL.md",invalid_name:"名稱要一行、64 字內",
+  too_large:"內容太大（單檔 SKILL.md 超過 8 KiB；多檔時 SKILL.md 超過 16 KiB、單檔超過 64 KiB 或整包超過 512 KiB）",
+  too_many_files:"附檔超過 64 個",unsafe_path:"含不安全的檔案路徑",script_file:"含腳本或可執行檔（scripts/、hooks/、.sh、.ps1、.py、.js 等）",
+  unsupported_file:"含 .md／.txt／.json 以外的檔案",no_skill_md:"沒有 SKILL.md",invalid_name:"名稱要一行、64 字內",
   invalid_purpose:"描述要一行、512 bytes 內",invalid_body:"本文不是 UTF-8 或含不可見字元"};
+function skillPackLabel(pack){return `${pack.file_count} 個檔、${Math.max(1,Math.round(pack.total_bytes/1024))} KB`}
 function clearSkillImports(){skillImportRevision++;skillImports=[];skillImportNote="";skillImportBusy=false}
 async function readSkillImports(){
   if(skillImportBusy)return;
@@ -2702,7 +2710,7 @@ async function readSkillImports(){
   skillImportNote=value?.default_version==null?"這個 Team 還沒有 toolbox。":
     !total?`toolbox 預設版本（第 ${value.default_version} 版）沒有掛 skill。`:
     `toolbox 預設版本（第 ${value.default_version} 版）有 ${total} 個 skill，${ready} 個可以帶入`+
-    (value.omitted?`（只列出前 ${skillImports.length} 個）`:"")+"。選一個會填進下方表單，確認後按「建立草稿」。";
+    (value.omitted?`（只列出前 ${skillImports.length} 個）`:"")+"。單檔的選了會填進下方表單，確認後按「建立草稿」；多檔的選了會確認後直接匯入成草稿。";
   renderSkillImport();
 }
 function renderSkillImport(){
@@ -2717,7 +2725,8 @@ function renderSkillImport(){
   const none=document.createElement("option");none.value="";none.textContent="選擇要帶入的 skill";pick.append(none);
   skillImports.forEach((item,index)=>{
     const option=document.createElement("option");option.value=String(index);option.disabled=Boolean(item.refusal);
-    option.textContent=item.refusal?`${item.name}（不能帶入：${SKILL_IMPORT_REFUSAL[item.refusal]||item.refusal}）`:item.name;
+    option.textContent=item.refusal?`${item.name}（不能帶入：${SKILL_IMPORT_REFUSAL[item.refusal]||item.refusal}）`:
+      item.pack?`${item.name}（${skillPackLabel(item.pack)}）`:item.name;
     pick.append(option);
   });
   pick.value="";
@@ -2725,6 +2734,7 @@ function renderSkillImport(){
 async function pickSkillImport(){
   const pick=el("skill-import-pick"),item=pick.value===""?null:skillImports[Number(pick.value)];
   if(!item||item.refusal)return;
+  if(item.pack){pick.value="";importSkillPack(item);return}
   const filled=skillNewFiles.length||["skill-new-title","skill-new-purpose","skill-new-body"].some(id=>el(id).value.trim());
   if(filled&&!await confirmInPage(`用 toolbox 的「${item.name}」取代表單目前的內容？\n已填的標題、描述、本文和附檔會被清掉。`)){
     pick.value="";return;
@@ -2736,6 +2746,29 @@ async function pickSkillImport(){
   skillNewError=null;
   skillNewNote=`已帶入 toolbox 的「${item.name}」（skill 第 ${item.skill_version} 版）。確認內容後按「建立草稿」；批准前不會生效。`;
   renderSkillNew();
+}
+// ADR-0024: a multi-file toolbox skill is not copied through the page. The API downloads that skill version again and
+// saves it only when its digest is the one the owner confirmed here; approval below then binds that digest.
+function importSkillPack(item){
+  skillNewNote="";skillNewError=null;
+  skillTask("draft",async(revision,agent)=>{
+    if(!await confirmInPage(`匯入 toolbox 的「${item.name}」成草稿？\nskill 第 ${item.skill_version} 版，${skillPackLabel(item.pack)}\n`+
+        `digest：${item.pack.pack_sha256}\n只建立未批准的草稿；你在清單裡查看並批准後才會生效。相同內容只會建立一次。`)
+        ||!skillLive(revision,agent))return;
+    let result;
+    try{result=await teamSkillCall("/api/team-skills/toolbox-imports",{schema_version:"fa-team-toolbox-skill-import-v1",
+      name:item.name,skill_version:item.skill_version,pack_sha256:item.pack.pack_sha256},agent)}
+    catch(error){if(skillLive(revision,agent))skillNewError=error?.code?error:{code:"LOCAL_OFFLINE"};return}
+    if(!skillLive(revision,agent))return;
+    const entry=result?.entry,pack=entry?.latest_version?.skill_pack;
+    if(result?.original_request_resent!==false||entry?.title!==item.name||typeof entry.artifact_id!=="string"
+        ||pack?.pack_sha256!==item.pack.pack_sha256||pack?.skill_version!==item.skill_version){
+      skillNewError={code:"TEAM_SKILL_RESPONSE_INVALID"};return}
+    skillNewNote=entry.status==="awaiting_decision"?`已匯入「${entry.title}」成草稿，待審核。請在下方查看內容後決定是否批准。`:
+      `相同內容先前已匯入過「${entry.title}」（目前：${SKILL_REVIEW_STATUS[entry.status]||entry.status}），沒有另建。`;
+    await loadSkillReviews(revision,agent);
+    if(skillLive(revision,agent)&&entry.status==="awaiting_decision")await readSkillView(entry.artifact_id,revision,agent);
+  });
 }
 // Versions stay immutable: editing fills the draft form from the effective version, and the owner saves it as a new
 // draft that replaces the old skill.
@@ -3241,6 +3274,8 @@ const CONNECTOR_UNKNOWN=["TEAM_CONNECTOR_OUTCOME_UNKNOWN","TEAM_CONNECTOR_RESPON
   "LOCAL_OFFLINE","BACKEND_OFFLINE","BACKEND_UNAVAILABLE","RESULT_UNKNOWN"];
 const CONNECTOR_REVOKE={teams:"停用不會撤銷授權。要撤銷 Microsoft 365 的授權，請管理員到 Entra 系統管理中心撤銷這個應用程式的權限（會影響整個組織）。",
   arm:"停用不會撤銷授權。要撤銷 Azure 的授權，請管理員到 Entra 系統管理中心撤銷這個應用程式的權限，或拿掉同意帳號的 Azure 角色。"};
+// A connector whose OAuth app is not an Entra app names its own; the others keep the Entra wording.
+const CONNECTOR_SECRET={github:"GitHub App 的用戶端密碼"};
 const CONNECTOR_STATUS={"not-added":"尚未加入。",enabled:"已加入 · 連線狀態：要實際使用才知道",
   disabled:"已加入，但已停用：所有助理從下一回合起都不能用 · 連線狀態：要實際使用才知道",
   foreign:"這個 connector 目前的 toolbox 預設版本不是這裡寫的；這裡不修改，請通知部署線。"};
@@ -3291,10 +3326,11 @@ async function loadTeamConnectors(revision,agent){
 }
 function connectorChoice(controls){
   return {read_approval:controls.read.value==="always"?"always":"never",
-    write_approval:controls.write.value==="never"?"never":"always"};
+    ...(controls.write?{write_approval:controls.write.value==="never"?"never":"always"}:{})};
 }
 function connectorApprovals(choice){
-  return `讀取：${CONNECTOR_APPROVAL[choice.read_approval]}；寫入：${CONNECTOR_APPROVAL[choice.write_approval]}。`;
+  return `讀取：${CONNECTOR_APPROVAL[choice.read_approval]}`+
+    (choice.write_approval?`；寫入：${CONNECTOR_APPROVAL[choice.write_approval]}`:"")+"。";
 }
 function connectorCommand(card,enabled,choice){
   return {schema_version:"fa-team-connector-change-v1",request_id:crypto.randomUUID().replaceAll("-",""),
@@ -3388,11 +3424,12 @@ function connectorControls(card){
   };
   const saved=card.settings||{read_approval:"never",write_approval:"always"};
   const secret=document.createElement("input");secret.type="password";secret.setAttribute("autocomplete","new-password");
-  secret.setAttribute("aria-label",`${card.display_name} 的 Entra 應用程式用戶端密碼`);
+  secret.setAttribute("aria-label",`${card.display_name} 的 ${CONNECTOR_SECRET[card.connector_id]||"Entra 應用程式用戶端密碼"}`);
   secret.addEventListener("input",syncTeamConnectorButtons);
   controls={secret,buttons:{},
     read:select([["never","不用批准，直接讀取"],["always","每次讀取都要我批准"]],saved.read_approval,`${card.display_name} 讀取前要不要先問你`),
-    write:select([["always","每次寫入都要我批准（建議）"],["never","不用批准，直接寫入"]],saved.write_approval,`${card.display_name} 寫入前要不要先問你`)};
+    write:card.read_only?null:
+      select([["always","每次寫入都要我批准（建議）"],["never","不用批准，直接寫入"]],saved.write_approval,`${card.display_name} 寫入前要不要先問你`)};
   teamConnectorControls.set(card.connector_id,controls);
   return controls;
 }
@@ -3409,7 +3446,7 @@ function buildTeamConnectorCards(manage){
       "用你的帳號同意一次；每位助理各要同意一次。只有實際呼叫成功，才知道當次連得上。";
     revoke.textContent=CONNECTOR_REVOKE[card.connector_id]||"停用不會撤銷授權；要撤銷，請到服務本身的授權設定。";
     about.append(summary,added,revoke);
-    if(/^https:\/\/[^\s/?#]+\/?$/.test(card.revoke_url)){
+    if(/^https:\/\/[^\s/?#]+(\/[^\s?#]*)?$/.test(card.revoke_url)){
       const link=document.createElement("a");link.href=card.revoke_url;link.target="_blank";link.rel="noopener noreferrer";
       link.textContent=card.connector_id in CONNECTOR_REVOKE?"開啟 Entra 系統管理中心":"開啟撤銷授權的頁面";about.append(link);
     }
@@ -3420,10 +3457,11 @@ function buildTeamConnectorCards(manage){
     }
     if(card.status!=="foreign"&&manage){
       const controls=connectorControls(card),actions=document.createElement("div");actions.className="actions";
-      row.append(connectorField("讀取（查訊息、找檔案）前要不要先問你",controls.read),
-        connectorField("寫入（發訊息、建立或修改內容）前要不要先問你",controls.write));
+      row.append(connectorField("讀取（查訊息、找檔案）前要不要先問你",controls.read));
+      if(controls.write)row.append(connectorField("寫入（發訊息、建立或修改內容）前要不要先問你",controls.write));
       if(card.status==="not-added"||retrying&&teamConnectorRetry.secret)
-        row.append(connectorField("Entra 應用程式的用戶端密碼（只送出一次；頁面不保存、不顯示，送出後清空）",controls.secret));
+        row.append(connectorField(`${CONNECTOR_SECRET[card.connector_id]||"Entra 應用程式的用戶端密碼"}（只送出一次；頁面不保存、不顯示，送出後清空）`,
+          controls.secret));
       if(retrying&&teamConnectorRetry.secret){
         const again=document.createElement("p");again.className="reason";
         again.textContent="上一個加入的結果未確認：請再輸入一次用戶端密碼，再按上方「用原編號重送」。";row.append(again);
@@ -3442,7 +3480,7 @@ function syncTeamConnectorButtons(){
     const controls=teamConnectorControls.get(card.connector_id);
     if(!controls)continue;
     const {add,save,toggle}=controls.buttons,choice=connectorChoice(controls);
-    controls.read.disabled=controls.write.disabled=locked;controls.secret.disabled=!idle;
+    controls.read.disabled=locked;if(controls.write)controls.write.disabled=locked;controls.secret.disabled=!idle;
     if(add)add.disabled=locked||!connectorSecretOk(controls.secret.value);
     if(save)save.disabled=locked||choice.read_approval===card.settings.read_approval&&choice.write_approval===card.settings.write_approval;
     if(toggle)toggle.disabled=locked;
@@ -3490,7 +3528,7 @@ async function agentConnectorsTask(label,work){
 }
 function agentConnectorsView(view){
   if(view.schema_version!=="fa-console-agent-connectors-v1"||!Number.isInteger(view.revision)||!Array.isArray(view.connectors)
-      ||view.applies_to!=="new-conversations-only")throw {code:"AGENT_CONNECTORS_RESPONSE_INVALID"};
+      ||view.applies_to!=="next-turns")throw {code:"AGENT_CONNECTORS_RESPONSE_INVALID"};
   return view;
 }
 async function loadAgentConnectors(revision,agent){
@@ -3516,13 +3554,13 @@ async function sendAgentConnectors(command,message,revision,agent){
 function switchAgentConnector(item,on){
   const view=agentConnectors,name=settingsAgentName()||"這位助理";
   agentConnectorsTask("change",async(revision,agent)=>{
-    if(!await confirmInPage(`${on?"開啟":"關閉"}「${name}」的 ${item.display_name}？\n只影響這位助理之後的新對話；進行中的對話不變。只送一次。`)
+    if(!await confirmInPage(`${on?"開啟":"關閉"}「${name}」的 ${item.display_name}？\n從這位助理每段對話的下一則訊息起生效。只送一次。`)
         ||!agentConnectorsLive(revision,agent))return;
     const disabled=view.connectors.filter(entry=>entry.connector_id===item.connector_id?!on:!entry.on)
       .map(entry=>entry.connector_id).sort();
     const command={schema_version:"fa-agent-connectors-command-v1",request_id:crypto.randomUUID().replaceAll("-",""),
       expected_revision:view.revision,disabled_connector_ids:disabled};
-    await sendAgentConnectors(command,`已${on?"開啟":"關閉"} ${item.display_name}；只影響「${name}」之後的新對話。`,revision,agent);
+    await sendAgentConnectors(command,`已${on?"開啟":"關閉"} ${item.display_name}；從「${name}」每段對話的下一則訊息起生效。`,revision,agent);
   });
 }
 function retryAgentConnectors(){
@@ -3607,8 +3645,9 @@ function renderSkillReviews(ready){
       }
       if(!reviewed){const hint=document.createElement("small");hint.textContent="先查看內容，才能決定。";actions.append(hint)}
     }
-    if(entry.status==="effective")actions.append(skillButton("修改",!idle,()=>editSkill(entry)),
-      skillButton("停用",!idle,()=>deactivateSkill(entry)));
+    // A toolbox pack is updated in Foundry (new skill version) and imported again, never edited here.
+    if(entry.status==="effective"&&!entry.latest_version?.skill_pack)actions.append(skillButton("修改",!idle,()=>editSkill(entry)));
+    if(entry.status==="effective")actions.append(skillButton("停用",!idle,()=>deactivateSkill(entry)));
     actions.append(skillButton("刪除",!idle,()=>deleteSkill(entry)));
     row.append(title,meta,actions);
     if(pending){
@@ -3621,6 +3660,9 @@ function renderSkillReviews(ready){
     if(view?.content){
       const purpose=document.createElement("p"),body=document.createElement("pre");
       purpose.textContent=`用途：${view.content.version.skill_purpose?.description||"（未填）"}`;
+      const pack=view.content.version.skill_pack;
+      if(pack){const source=document.createElement("p");source.className="reason";
+        source.textContent=`來源：Team toolbox skill ${pack.skill} 第 ${pack.skill_version} 版，digest ${pack.pack_sha256}`;row.append(source)}
       body.textContent=view.content.text;row.append(purpose,body);
       for(const ref of view.content.version.skill_resources?.entries||[]){
         const loaded=view.resources.get(ref.name);
@@ -4910,12 +4952,13 @@ function realtimeEvent(raw){
     (state.tasks||[]).some(task=>task.task_id===event.request_id&&task.thread_id===selectedThread);
   const here=ownTurn&&(mine||!agentMode)||mine&&cid!==null&&event.conversation_id===cid;
   if(event.type.startsWith("hitl.")){
-    // A decided, answered or closed card is taken off the Team list by its ID (the Team entry would otherwise outlast
-    // the open conversation's own read); only a new card elsewhere is read.
-    const settled=event.type==="hitl.closed"||typeof event.status==="string"&&event.status!=="pending";
+    // A decided or answered card is taken off the Team list by its ID (the Team entry would otherwise outlast the open
+    // conversation's own read); only a new card elsewhere is read. A closed turn may leave a detached card open
+    // (ADR-0028 step 2), so the list is read again rather than dropping the turn's cards.
+    const closed=event.type==="hitl.closed",settled=!closed&&typeof event.status==="string"&&event.status!=="pending";
     if(settled)dropTeamCards(event);
     if(here)realtimeReadProgress();
-    else if(!settled){realtime.teamDue=true;scheduleTeamAttention()}
+    if(closed||!here&&!settled){realtime.teamDue=true;scheduleTeamAttention()}
     return;
   }
   if(event.type==="agent.environment"){
@@ -4947,10 +4990,9 @@ function dropTeamCards(event){
   if(!teamHitlView)return;
   const items=teamHitlView.items.filter(entry=>{
     const ref=attentionRef(entry.item);
-    return event.type==="hitl.closed"?!(ref.call.request_id===event.request_id&&ref.call.agent_id===event.agent_id):
-      !(event.type==="hitl.approval"&&ref.pending_id===event.pending_id||
-        event.type==="hitl.question"&&ref.question_id===event.question_id||
-        event.type==="hitl.consent"&&ref.consent_id===event.consent_id);
+    return !(event.type==="hitl.approval"&&ref.pending_id===event.pending_id||
+      event.type==="hitl.question"&&ref.question_id===event.question_id||
+      event.type==="hitl.consent"&&ref.consent_id===event.consent_id);
   });
   if(items.length!==teamHitlView.items.length){teamHitlView={...teamHitlView,items};render()}
 }
@@ -5429,10 +5471,12 @@ function hitlWhyLines(entry){
     "純讀，不是批准，也不代表效果已完成。");
   return lines;
 }
+// A detached card outlives its turn (ADR-0028 step 2); any other card's wait ends with it.
+function hitlWaitEnded(view){return view?.turn_closed===true&&view.pending?.command?.wait!=="detached"}
 function hitlCanDecide(value,target=null){
   const view=value?.readback;
   return hitlReady()&&hitlTargetReady(target)&&teamReferenceCurrent(view?.approval,target)&&
-    value?.can_approve===true&&view?.status==="pending"&&!view.expired&&!view.turn_closed
+    value?.can_approve===true&&view?.status==="pending"&&!view.expired&&!hitlWaitEnded(view)
     &&!view.authorization&&!view.decision&&Date.parse(view.pending?.expires_at)>Date.now();
 }
 function hitlTime(value){return new Date(value).toLocaleString("zh-TW",{timeZone:"Asia/Taipei",hour12:false})+"（台灣時間）"}
@@ -5603,7 +5647,7 @@ function renderHitlCard(reference,label,thread,item=null,entry=null){
   note.textContent=error?friendlyError(error)+routineCheck:!view?
     (hitlActive("pending:"+pid)?"正在讀取這次要做的操作…":"尚未讀到操作內容，請重新讀取。"):
     view.status!=="pending"?(states[view.status]||"正在核對這次操作的狀態。"):
-    view.turn_closed?"這一回合已結束，不能再批准。":
+    hitlWaitEnded(view)?"這一回合已結束，不能再批准。":
     view.expired||Date.parse(view.pending.expires_at)<=Date.now()?"這次批准已到期。":
     view.authorization?"這次操作已獲允許，結果請看助理回覆。":
     // Neal 2026-10-10: a card from the person's own turn waits for them; only background cards show their expiry.

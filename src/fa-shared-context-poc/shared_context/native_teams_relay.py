@@ -17,18 +17,40 @@ until Hosted has admitted it (docs/teams-chat-design.md rule 7).
 
 With ``FA_TEAMS_RELAY_IMAGES=1`` (docs/adr/0021-teams-reply-images.md) a message's own completed reply names the
 screenshots its turn delivered, and ``/images`` hands their bytes to the relay that sent that message, in that chat.
-An approval decision's final reply names the decided turn's screenshots too, and a suggestion press's its turn's, each
-with that turn's ``request_id``, which ``/images`` then reads for the Agent's owner (the ADR's 2026-12-05 addendum: a
+An approval decision's final reply names the decided turn's screenshots too, with that turn's ``request_id``, which ``/images`` then reads for the Agent's owner (the ADR's 2026-12-05 addendum: a
 wider read than one message's turn).
 
-With ``FA_TEAMS_RELAY_APPROVAL_BUTTONS=1`` (ADR-0020 補充) a reply waiting for interactive approval cards also lists
+Unless ``FA_TEAMS_RELAY_APPROVAL_BUTTONS=0`` (ADR-0020 補充; on by default since Neal 2026-12-08) a reply waiting for interactive approval cards also lists
 their codes (``approvals``) so a one-to-one chat can show buttons, and only the Teams message that decided a card gets
 its turn's reply; any other decision on it is already handled.
 
-With ``FA_ALERT_SUGGESTION_CARD=1`` (ADR-0020 補充) ``/suggestions`` takes a press on an alert result's suggestion card: the
-owner's choice, or what the owner typed, becomes the owner's next turn in that alert's conversation, found from the
-result's ``ResultNotice`` row, never from the body. A ``SuggestionUse`` row, created once by the first press, makes the
-card one-shot; the turn's RID comes from the notice, so that press's polls resolve to the same turn.
+ADR-0028 step 2: alert suggestion cards are gone. ``/suggestions`` stays only to answer a press of one still sitting in
+an owner's chat with a fixed reply; it starts no turn and reads nothing.
+
+After any message the API sends to the owner's chat on its own about a turn that ended (an alert's result or close-out,
+a background result; Neal 2026-12-11: the newest one wins; an alert's facts go out while its turn runs, so they never
+move the chat: typed messages would wait there until UNCONFIRMED), or a question card sent or answered, a
+``TeamsChatFollow`` row (``tf-``, per ``TeamsChat`` key) points the one-to-one chat's typed messages at the conversation
+that message is about for FOLLOW_SECONDS (ADR-0020 補充, Neal 2026-12-06): only the call that sent that
+message, that turn or that answer writes it, and only for a Responses lane conversation; each message sent there extends
+it, a reset ends it (the key changes), and an approval code shown there works from the chat. A resent message keeps the
+conversation it first went to, since its RID is read first. Only read while one of those flows is on.
+
+With ``FA_NATIVE_HITL_CARD_NOTICE=1`` (ADR-0020 補充, Neal 2026-12-06) ``/answers`` takes a press on an unattended turn's
+question card (``native_question_notice``): the owner's choice, or what the owner typed, is written as the owner's
+answer to that question until the notice's ``answer_by``. It never reaches the model and never approves anything.
+Dev 2026-12-07: a message typed in that one-to-one chat instead of a press answers the card too. A
+``TeamsChatQuestion`` row (``tg-``, per ``TeamsChat`` key) names the newest card sent there. While that card still
+takes an answer, a choice's number or its exact text, or (only where the question allows one) any other text, is
+written as the answer. A command (``/...``) never is, and neither is a message after another answer was saved; those
+are sent as usual. A ``TeamsTypedAnswer`` row (``tw-``, per message) binds a message to the question it answered on
+its first poll, so its later polls never answer a newer question.
+
+Neal 2026-12-11: any open question on a turn a reply here shows is in that reply, with its numbered choices. In a
+one-to-one chat with card notices on, an interactive question shown there also gets its ``QuestionNotice`` row, created
+``sent`` by this relay with ``answer_by`` = the question's expiry, and the chat's ``tg-`` row for at most
+FOLLOW_SECONDS, so typing answers it as above; the reply to that answer is then 已送出你的回答 and the asking turn's
+reply. A background question's row stays Hosted's report's.
 """
 
 import hashlib
@@ -65,11 +87,14 @@ from .errors import Problem
 from .models import ID_PATTERN
 from .native_hitl_attention import approval_code, find_approval_ids
 from .native_hitl_wire import (
-    CARD_NOTICE_ENV, RESULT_NOTICE_ENV, NativeHitlDecision, NativeHitlPendingQuery, NativeHitlTurn, _switch,
-    card_notice_enabled, result_notice_enabled,
+    CARD_NOTICE_ENV, RESULT_NOTICE_ENV, NativeHitlAnswer, NativeHitlDecision, NativeHitlPendingQuery, NativeHitlTurn,
+    _switch, _switch_default_on, card_notice_enabled, result_notice_enabled,
 )
 from .native_image_wire import MAX_TURN_IMAGES, EncodedImage, ImageVersion, NativeImageRead, NativeImagesRead
-from .native_result_notice import ResultNotices, opening, result_root, result_text, suggestion_card_enabled
+from .native_result_notice import (
+    ALERT_RESULT_NOTICE_ENV, QUESTION_PREVIEW_CHARS, ResultNotices, opening, preview, result_root, result_text,
+    waiting_on,
+)
 from .native_teams_reach import RelayReference, TeamsReach, notify_relays, reach_key
 from .toolbox_card_targets import arm_resource_hint
 from .native_responses_wire import NATIVE_RESPONSES_PROFILE
@@ -85,9 +110,13 @@ RESETS_PATH = "/teams-relay/v1/resets"
 IMAGES_ENV = "FA_TEAMS_RELAY_IMAGES"
 IMAGES_PATH = "/teams-relay/v1/images"
 APPROVAL_BUTTONS_ENV = "FA_TEAMS_RELAY_APPROVAL_BUTTONS"
+# The relay shows buttons for at most this many listed approvals (its ``MAX_APPROVAL_CARDS``); past it, the text keeps
+# every typed command pair.
+RELAY_BUTTON_CARDS = 3
 SUGGESTIONS_PATH = "/teams-relay/v1/suggestions"
-# What a suggestion card press names: the alert result's ``ResultNotice`` key.
-NOTICE_KEY = r"^hr-[0-9a-f]{40}$"
+ANSWERS_PATH = "/teams-relay/v1/answers"
+# What a question card press names: the question's ``QuestionNotice`` key.
+QUESTION_KEY = r"^qn-[0-9a-f]{40}$"
 # What the owner may type under 「其他」, in characters; the turn's text must fit InstructionSubmit's transport.
 OTHER_CHARS = 2_000
 # The relay's promise to acknowledge carried replies. Without it nothing is recorded or added: an older relay never acks,
@@ -102,8 +131,19 @@ RESET_SCHEMA = "fa-teams-chat-reset-v1"
 RESET_KEYS = frozenset({"schema", "key", "agent_id", "resets"})
 LATEST_SCHEMA = "fa-teams-chat-latest-v1"
 LATEST_KEYS = frozenset({"schema", "key", "agent_id", "rid", "at"})
-USE_SCHEMA = "fa-alert-suggestion-use-v1"
-USE_KEYS = frozenset({"schema", "key", "agent_id", "by"})
+FOLLOW_SCHEMA = "fa-teams-chat-follow-v1"
+FOLLOW_KEYS = frozenset({"schema", "key", "agent_id", "conversation_id", "until"})
+# Neal 2026-12-06: after an alert result or a question card answer, what the owner types in
+# that one-to-one chat continues the alert turn's conversation for this long, and each such message extends it. A
+# press polls many times; a pointer to the same conversation with at most FOLLOW_REFRESH_SECONDS less left stays.
+FOLLOW_SECONDS = 30 * 60
+FOLLOW_REFRESH_SECONDS = 60
+QUESTION_SCHEMA = "fa-teams-chat-question-v1"
+QUESTION_KEYS = frozenset({"schema", "key", "agent_id", "notice", "until"})
+# How much of a typed answer its reply quotes.
+TYPED_QUOTE_CHARS = 40
+TYPED_SCHEMA = "fa-teams-typed-answer-v1"
+TYPED_KEYS = frozenset({"schema", "key", "agent_id", "question_id"})
 # A message named newest holds the next one until Hosted's slot names it. While it has no receipt its relay refreshes
 # ``at`` on each poll (at most every LATEST_REFRESH_SECONDS); a name older than LATEST_STALE_SECONDS no longer holds
 # anyone. Each Hosted call is bounded at 120 s (behavior_foundry), so a live relay normally polls well inside it; one
@@ -131,19 +171,27 @@ WAITING_HEADING = "先前的訊息還在等你處理："
 CATCH_UP_SEPARATOR = "——"
 CATCH_UP_CUT = "……（太長，完整內容在工作台）"
 
+# Cards whose code is shown only in their own notice (ADR-0020 §3, ADR-0028 step 2), never with a turn's reply.
+NOTICE_WAITS = frozenset({"background", "detached"})
 TEXT = {
     "refused": "這個助理只回應它的主人。",
     "retired": "這個助理已經退役，這則訊息沒有送給它。",
     "running": "這一輪還在跑，完成後結果在工作台。",
     "running_catch_up": "這一輪還在跑；完成後，回覆會附在你下一則訊息的回覆前面，也可以先到工作台看。",
-    "question": "助理有問題要問你，請到工作台回答，結果會在工作台。",
+    "question": "助理有問題要問你：",
+    "question_typed": "直接回覆{how}就會送出你的回答，也可以到工作台回答。",
+    "question_workbench": "請到工作台回答，結果會在工作台。",
     "connect": "需要連線，請到工作台處理，結果會在工作台。",
     "busy": "Agent 正在忙，請稍後再傳。",
-    "busy_waiting": "前一則還在等你處理（請到工作台，或回「允許 代碼」）；這則沒有送出，處理完後請再傳一次。",
+    # Dev 2026-12-12: a question left open a day held an alert turn overnight; the owner needs to see why and the way out.
+    # Filled by ``waiting_on`` for the holder's open card, whose own text (and how to clear it) follows on the next line.
+    "busy_waiting": ("這則沒有送出：助理在{asked} {what}，還在等你{act}。{act}前，助理的其他工作（包括告警）都排在後面；"
+                     "沒{act}的話，{it}會在{expires} 過期。{act}完再傳一次這則。"),
     "failed": "這一輪沒有完成，請到工作台查看。",
     "approval_workbench": "這一步需要你批准，請到工作台處理，批准後結果會在工作台。",
     "background_workbench": "這一步需要你批准，請到工作台處理。",
     "approval_again": "這一輪又有一步需要你批准，內容和代碼會另外送到這裡；也可以到工作台處理。",
+    "approval_buttons": "這一步需要你批准，請按下面卡片的「允許」或「拒絕」；卡片沒出現時，請到工作台處理。",
     "no_chat": "找不到這段對話的待批准項目，請到工作台處理。",
     "no_card": "這個代碼沒有對應的待批准項目（可能已處理或過期）。",
     "duplicate": "代碼重複，請到工作台處理。",
@@ -151,6 +199,12 @@ TEXT = {
     "expired": "這個項目已過期。",
     "retry": "這次沒有送成，請再傳一次同樣的指令。",
     "denied": "已拒絕，這一步沒有執行。",
+    # The relay cannot know Hosted's outcome: the new turn may still not run the step (approved, not executed).
+    "detached_allowed": "已允許。平台會另開一輪嘗試執行這一步一次；那一輪有跑完，它的回報會送到這段聊天；被擋下沒跑的，請到工作台查看。",
+    # The executor runs, but its reply does not come to Teams (no alert result notice): ADR-0028.
+    "detached_allowed_workbench": "已允許。平台會另開一輪嘗試執行這一步一次；結果與是否執行請到工作台查看。",
+    # ADR-0028 step 2: no executor turn follows this allow (the API's executor is off).
+    "detached_allowed_unrun": "已允許，但這一步不會自動執行，所以沒有執行。",
     "result_later": "已允許，這一輪還在跑；完成後結果會送到這段聊天，也可以先到工作台看。",
     "result_workbench": "已允許，這一輪還在跑，完成後結果在工作台。",
     "result_elsewhere": "已允許。結果另外送到這段聊天。",
@@ -158,12 +212,12 @@ TEXT = {
     "earlier_busy": "（當時助理在忙，這一則沒有執行；需要的話請再傳一次。）",
     "earlier_more": "還有更早的回覆，會附在你下一則訊息的回覆裡，也可以到工作台查看。",
     "new_chat": "已開新對話，下一則訊息會從新的對話開始；先前的對話留在工作台。",
-    "suggestion_used": "這張卡已經用過（每張只能選一次）；要再交代，請到工作台的這段告警對話。",
-    "suggestion_busy": "Agent 正在忙，這次沒有處理；這張卡已經用過，要再交代，請到工作台的這段告警對話。",
-    "suggestion_gone": "找不到這張卡對應的告警結果，請到工作台處理。",
+    # ADR-0028 step 2: a press of an old suggestion card.
+    "suggestion_retired": "這張建議卡已停用，按了不會做任何事。現在修復改由批准卡處理：助理要改東西時，會另外送一張批准卡給你。",
+    "answered": "已送出你的回答，助理會接著做。",
+    "typed_answer": "✅ 已送出你的回答：「{answer}」。",
+    "question_gone": "找不到這張卡對應的問題，請到工作台查看。",
 }
-# The owner's turn in the alert's conversation, as the owner chose or typed it on the card.
-PICKED = {"pick": "我選擇建議：{text}", "other": "我不採用上面的建議，我的指示：{text}"}
 # ADR-0009 §8 sentences, kept exactly as written there (three await Neal's confirmation; the workbench page holds the
 # same literals). The relay forwards only ``text``, so the API adds the sentence to a final reply's text.
 NOTICE_TEXT = {
@@ -177,15 +231,16 @@ log = logging.getLogger(__name__)
 _IDENTIFIER = re.compile(ID_PATTERN)
 
 
+# The one §8 notice a Teams reply carries: it asks the owner to act (send the interrupted message again).
+TEAMS_NOTICE_KINDS = frozenset({"environment_rolled_back"})
+
+
 def notice_text(notice):
-    """The §8 sentence Teams shows for ``notice``, or None. A compatible same-session drift
-    (``platform_version_changed``) and U3's veto (``environment_upgrade_vetoed``) have none: ADR-0009 M4.2/M4.6 show
-    them only in the workbench status field, never in chat text (a Teams user never knew an update was pending), so
-    Teams neither shows nor clears them. 已退回 without its work files adds the no-files sentence (M4 #1)."""
-    sentence = NOTICE_TEXT.get(notice.kind)
-    if sentence is not None and notice.without_files:
-        sentence += NOTICE_TEXT["environment_switched_without_files"]
-    return sentence
+    """The §8 sentence Teams shows for ``notice``, or None. Only 已退回 (``TEAMS_NOTICE_KINDS``), without the no-files
+    sentence. The others are the workbench's only, so Teams neither shows nor clears them: drift and U3's veto (ADR-0009
+    M4.2/M4.6), and from 2026-12-07 the switch and work-file sentences, which every dev deploy left at the end of the
+    next Teams reply, often an alert follow-up it had nothing to do with (ADR-0009 §8 補充)."""
+    return NOTICE_TEXT[notice.kind] if notice.kind in TEAMS_NOTICE_KINDS else None
 
 
 def _this_chat(message):
@@ -222,24 +277,25 @@ class RelayDecision(WireModel):
     _chat = model_validator(mode="after")(_this_chat)
 
 
-class RelayPick(WireModel):
-    """One press on an alert result's suggestion card: ``pick`` a listed item (its text as the card showed it) or
-    ``other`` with what the owner typed. The relay sends the same body on every poll; the conversation comes from the
-    notice, never from here."""
+class RelayAnswer(WireModel):
+    """One press on an unattended turn's question card: ``pick`` a choice by its number, or ``other`` with what the
+    owner typed in ``text``. The question and its choices come from the notice, never from here."""
 
     activity_id: Annotated[str, Field(min_length=1, max_length=256)]
     chat_id: Annotated[str, Field(min_length=1, max_length=512)]
     user_oid: Annotated[str, Field(max_length=64)] | None = None
-    notice: Annotated[str, Field(pattern=NOTICE_KEY)]
-    pick: Literal["1", "2", "3", "other"]
-    text: Annotated[str, Field(min_length=1, max_length=OTHER_CHARS)]
+    notice: Annotated[str, Field(pattern=QUESTION_KEY)]
+    pick: Literal["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "other"]
+    text: Annotated[str, Field(min_length=1, max_length=OTHER_CHARS)] | None = None
     reference: RelayReference | None = None
 
     _chat = model_validator(mode="after")(_this_chat)
 
-    @property
-    def content(self):
-        return PICKED["other" if self.pick == "other" else "pick"].format(text=self.text)
+    @model_validator(mode="after")
+    def _typed_only_for_other(self):
+        if (self.text is None) != (self.pick != "other"):
+            raise ValueError("only an own reply carries text")
+        return self
 
 
 class RelayAck(WireModel):
@@ -262,8 +318,7 @@ class RelayReset(WireModel):
 class RelayImageRead(WireModel):
     """One screenshot of the turn a Teams message started: the same ``activity_id`` and ``chat_id`` the relay sent.
 
-    ``request_id``: a decision's reply names the turn it decided, and a suggestion press's the turn it started, neither
-    of them this message's, so the relay sends the ``request_id`` the reply gave and the read follows it (ADR-0021
+    ``request_id``: a decision's reply names the turn it decided, not this message's, so the relay sends the ``request_id`` the reply gave and the read follows it (ADR-0021
     addendum); without it the turn is the one this message started."""
 
     activity_id: Annotated[str, Field(min_length=1, max_length=256)]
@@ -277,7 +332,7 @@ class RelayImage(WireModel):
     version_id: ImageVersion
     media_type: Literal["image/png"]
     byte_length: Annotated[int, Field(ge=1)]
-    # Only on a decision's or a suggestion press's reply: the turn the image belongs to, which the relay sends back to
+    # Only on a decision's reply: the turn the image belongs to, which the relay sends back to
     # ``IMAGES_PATH``.
     request_id: Annotated[str, Field(pattern=ID_PATTERN)] | None = Field(
         default=None, exclude_if=lambda value: value is None)
@@ -303,17 +358,17 @@ class RelayReply(WireModel):
     text: str
     # Request IDs whose reply this text carries and that this chat still records; the relay acknowledges them.
     confirm: tuple[str, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
-    # ADR-0009 §4 end: a final owner reply carries the Agent's pending switch notice (its sentence is also the last
-    # line of ``text``, which is all the relay forwards); the route clears it after this reply is written. Never the
-    # drift notice: M4.2 shows that only in the workbench status field.
+    # ADR-0009 §4 end: a final owner reply carries the Agent's pending notice only when Teams has a sentence for it
+    # (``TEAMS_NOTICE_KINDS``; the sentence is also the last line of ``text``, which is all the relay forwards); the
+    # route clears it after this reply is written. Switch, drift and veto notices stay for the workbench (§8 補充).
     environment_notice: NativeEnvironmentNotice | None = Field(default=None, exclude_if=lambda value: value is None)
     # This poll took nothing (a ``_BeforeAdmission``), so the relay never counts it as running: no poll's answer proves
     # an earlier poll's send was not taken, so a message no poll confirmed ends unconfirmed. An older relay ignores it.
     not_dispatched: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
-    # What a pressed button card now is, so the relay can mark it: a decision's card (ADR-0020 §3), or a suggestion
-    # card (``sent``: this press's turn is the card's; ``used``: another press's is). None means nothing was decided on
-    # a card (no card, retry, refused, ...) and the buttons stay usable. An older relay ignores it.
-    card: Literal["allowed", "denied", "handled", "expired", "sent", "used"] | None = Field(
+    # What a pressed button card now is, so the relay can mark it: a decision's card (ADR-0020 §3) or a question card's.
+    # None means nothing was decided on a card (no card, retry, refused, ...) and the buttons stay usable. An older
+    # relay ignores it.
+    card: Literal["allowed", "denied", "handled", "expired", "answered"] | None = Field(
         default=None, exclude_if=lambda value: value is None)
     # ``FA_TEAMS_RELAY_IMAGES``: only on a completed turn's reply or an approval decision's, in the turn's order; the relay fetches each
     # through IMAGES_PATH. ``workbench_url`` comes with them when configured. An older relay ignores both.
@@ -321,13 +376,16 @@ class RelayReply(WireModel):
         default=None, exclude_if=lambda value: value is None)
     workbench_url: str | None = Field(default=None, exclude_if=lambda value: value is None)
     # ``FA_TEAMS_RELAY_APPROVAL_BUTTONS``: only on a reply of this message's own turn (never a carried earlier one), the
-    # interactive cards whose command pairs ``text`` already shows, in its order. An older relay ignores it.
+    # interactive cards in ``text``'s order. To a relay that acknowledges (a one-to-one chat, which shows the buttons)
+    # ``text`` then only points at the cards; otherwise it keeps the command pairs.
     approvals: tuple[RelayApproval, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 HANDLED = RelayReply(state="failed", text=TEXT["handled"], card="handled")
-USED = RelayReply(state="failed", text=TEXT["suggestion_used"], card="used")
+# No card state: the old card keeps its buttons, and every press gets the same words.
+SUGGESTION_RETIRED = RelayReply(state="failed", text=TEXT["suggestion_retired"])
 EXPIRED = RelayReply(state="failed", text=TEXT["expired"], card="expired")
+ANSWERED = RelayReply(state="done", text=TEXT["answered"], card="answered")
 
 
 def teams_relay_agents(environ) -> dict[str, str] | None:
@@ -353,6 +411,21 @@ def _id(prefix, *parts):
     return prefix + hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:40]
 
 
+def _partition(scope):
+    return CHAT_PARTITION.format(tenant=scope.tenant_id, team=scope.team_id)
+
+
+def follow_chat(chat, conversation_id, now, *, keep_other=False):
+    """Point ``chat``'s typed messages at ``conversation_id`` for FOLLOW_SECONDS from ``now``: a Responses lane
+    conversation (the only lane a Teams message runs on) of a turn this call just started or answered, so a later poll
+    never points it back after a reset or a newer alert. ``keep_other``: a pointer at another conversation stays. A
+    failed write never changes the caller's reply."""
+    try:
+        chat.follow(conversation_id, int(now) + FOLLOW_SECONDS, keep_other=keep_other)
+    except Problem as error:
+        log.warning("FA_TEAMS_CHAT_FOLLOW_SKIPPED code=%s", error.body["error"]["code"])
+
+
 def _pending(records, scope, relay_oid, agent_id, clock):
     """The owner's late replies for this relay: ``tp-`` + relay, Agent and owner, never another owner's or Team's."""
     return Pending(records, scope, agent_id, _id("tp-", relay_oid, agent_id, scope.human_oid), clock)
@@ -375,11 +448,6 @@ def _instruction(rid, conversation_id, text):
         raise Problem(422, "NATIVE_REQUEST_INVALID", "the Teams message is not one bounded text turn") from None
 
 
-def _pick_rid(relay_oid, notice):
-    """The one turn a suggestion card can start: every press of it names this RID."""
-    return _id(RELAY_PREFIX, relay_oid, notice)
-
-
 def _decision_id(pid, command, revision, etag):
     """One decision ID per Teams message and rules version: polls repeat it, a rules change or a message typed again
     makes a new one."""
@@ -397,11 +465,12 @@ def _summary(pending):
 
 class TeamsRelay:
     def __init__(self, composition, agents, records, hitl=None, clock=time.time, notify=None, card_notice=False,
-                 result_notice=False, workbench=None, images=False, approval_buttons=False):
+                 result_notice=False, workbench=None, images=False, approval_buttons=False, follow=False):
         self.composition, self.agents, self.records, self.hitl = composition, agents, records, hitl
         self.clock, self.notify, self.card_notice = clock, notify or {}, card_notice
         self.result_notice, self.workbench, self.images = result_notice, workbench, images
-        self.approval_buttons = approval_buttons
+        # Whether a flow that writes the chat's follow pointer is on (``follow_chat``); off, it is never read.
+        self.approval_buttons, self.follow = approval_buttons, follow
 
     def _reach(self, scope, relay_oid, agent_id, reference):
         """After the owner check: keep the owner's personal-chat address for the Agent's registered notify relay only.
@@ -450,7 +519,13 @@ class TeamsRelay:
             # same deterministic RID answers it (503 not_dispatched: the relay polls and sends it again).
             if error.body["error"]["code"] not in {"NATIVE_RID_MISSING", "NATIVE_SESSION_CHANGED"}:
                 raise
-            conversation_id = chat.conversation_id()
+            if self.card_notice and catch_up:
+                # Only a one-to-one chat (``catch_up``) gets question cards; a typed answer is never sent as a turn.
+                typed = self._typed_answer(gateway, owner, scope, agent_id, relay_oid, chat, rid, turn.text)
+                if typed is not None:
+                    return typed
+            followed = self._followed(chat, catch_up)
+            conversation_id = followed or chat.conversation_id()
             previous = self._claim(gateway, owner, chat, rid, conversation_id)
             if previous is _WAIT:
                 return RelayReply(state="running", text=TEXT["running"], not_dispatched=True)
@@ -462,7 +537,8 @@ class TeamsRelay:
                 # The row is written here too, since this message's later polls no longer read that receipt.
                 conversation_id = previous.conversation_id
                 chat.remember(conversation_id)
-            held = self._held(gateway, owner, conversation_id, rid)
+            held, holder = self._held(gateway, owner, conversation_id, rid,
+                                      chat if catch_up and self.card_notice else None)
             if held is not None and held.state == "running":
                 return held
             if held is not None:
@@ -471,7 +547,7 @@ class TeamsRelay:
                 self._release(chat, rid)
                 pending = _pending(self.records, scope, relay_oid, agent_id, self.clock)
                 return self._noticed(gateway, agent_id, self._settle(gateway, owner, pending, rid, held, None, True,
-                                                                     catch_up=catch_up))
+                                                                     catch_up=catch_up, skip=holder))
             try:
                 original, submitted = self._submit(gateway, owner, rid, conversation_id, turn.text)
             except Problem as error:
@@ -484,6 +560,8 @@ class TeamsRelay:
                 # send was taken (NATIVE_RID_MISSING "does not prove nonacceptance"; a moved session hides the RID), so
                 # Teams never says to resend here (rule 7).
                 return RelayReply(state="running", text=TEXT["running"], not_dispatched=True)
+            if followed is not None and submitted and original.status != "busy_refused":
+                follow_chat(chat, followed, self.clock(), keep_other=True)
         else:
             if original.command.content != turn.text:
                 raise Problem(409, "NATIVE_RID_CONFLICT", "the Teams message differs from its original turn")
@@ -497,17 +575,16 @@ class TeamsRelay:
                 chat.remember(original.conversation_id)
             else:
                 chat.repair(original.conversation_id)
-        reply = self._reply(gateway, owner, original)
-        reply = self._with_images(gateway, owner, original, reply)
+        reply = self._with_images(gateway, owner, original, self._reply(gateway, owner, original, chat, catch_up))
         reply = self._settle(gateway, owner, _pending(self.records, scope, relay_oid, agent_id, self.clock), rid, reply,
-                             original.request_id, original.status in TERMINAL, catch_up=catch_up)
+                             rid, original.status in TERMINAL, catch_up=catch_up)
         return self._noticed(gateway, agent_id, reply)
 
-    def suggestion(self, relay_oid, command: RelayPick, *, catch_up=False) -> RelayReply:
-        """A press on an alert result's suggestion card: the owner's turn in that alert's conversation, answered like a
-        message's turn (``card`` ``sent``, or ``used`` when Hosted refused it as busy), once per card. Another press of
-        the same card gets ``USED`` and nothing is sent. A press while the conversation's turn still runs waits, as a
-        message does, before the card is used."""
+    def answer(self, relay_oid, command: RelayAnswer) -> RelayReply:
+        """A press on an unattended turn's question card: the owner's answer, written once and only while the notice
+        this relay sent still takes one (``answer_by``), so a late press is told 已過期 rather than dropped after the
+        turn stopped waiting. A repeat of the same press is the same answer; any other answer already saved, or a
+        closed turn, is 已處理過. Never reaches the model, never approves anything."""
         agent_id = self.agents[relay_oid]
         scope = self._scope(agent_id)
         if scope is None:
@@ -517,67 +594,129 @@ class TeamsRelay:
         self._reach(scope, relay_oid, agent_id, command.reference)
         owner = BehaviorPrincipal(str(scope.tenant_id), scope.human_oid, scope.team_id, "human", None,
                                   frozenset({"read", "submit"}))
-        gateway = NativeTurnGateway(self.composition.for_agent(agent_id), enabled=configured_native_turns())
-        partition = CHAT_PARTITION.format(tenant=scope.tenant_id, team=scope.team_id)
-        notice, _ = ResultNotices(self.records, partition).read(command.notice)
-        # Only a result this relay sent for this Agent: its RID names the alert's conversation.
-        if notice is None or notice.state != "sent" or (notice.agent_id, notice.relay_oid) != (agent_id, relay_oid):
-            return RelayReply(state="failed", text=TEXT["suggestion_gone"])
-        use = SuggestionUse(self.records, partition, agent_id, command.notice)
-        key = _id(RELAY_PREFIX, relay_oid, command.chat_id, command.activity_id)
-        rid = _pick_rid(relay_oid, command.notice)
-        holder = use.holder()
-        if holder not in {None, key}:
-            return USED
+        notice, view = self._question(owner, scope, agent_id, relay_oid, command.notice)
+        if notice is None:
+            return RelayReply(state="failed", text=TEXT["question_gone"])
+        asked = view.question.command.question
+        freeform = command.pick == "other"
+        if freeform and (not asked.allow_freeform or not command.text.strip()) or not freeform and int(
+                command.pick) > len(asked.choices):
+            raise Problem(422, "TEAMS_ANSWER_INVALID", "the press names no choice or permitted reply of this question")
+        text = command.text.strip() if freeform else asked.choices[int(command.pick) - 1]
+        return self._answer(owner, Chat(self.records, scope, agent_id, relay_oid, command.chat_id), notice, view,
+                            _id("ta-", notice.question_id, command.pick, text), text, freeform)
+
+    def _question(self, owner, scope, agent_id, relay_oid, key):
+        """The question notice ``key`` this relay sent for ``agent_id`` and its question's readback, or Nones."""
+        from .native_question_notice import read_notice  # it imports CHAT_PARTITION from this module
+
+        notice, _ = read_notice(self.records, _partition(scope), key)
+        if (self.hitl is None or notice is None or notice.state != "sent"
+                or (notice.agent_id, notice.relay_oid) != (agent_id, relay_oid)):
+            return None, None
+        return notice, self.hitl.read_question(owner, notice.question_id)
+
+    def _typed_answer(self, gateway, owner, scope, agent_id, relay_oid, chat, rid, text):
+        """The final reply when this message (``rid``) answers the question waiting in this chat, else None: the
+        message is then sent as usual. Its answer's ID adds ``rid``, so this message's polls all get the same reply,
+        while a later message, or one after a press, finds the question 已處理過 and is sent. Its first match binds it
+        to that question (``Chat.bind``), so a later poll never answers a question asked since."""
+        from .native_question_notice import question_notice_key  # it imports CHAT_PARTITION from this module
+
+        words = text.strip()
+        if not words or words.startswith("/"):
+            return None
         try:
-            original, _ = self._read(gateway, owner, rid)
+            bound = chat.bound(rid)
+            if bound is None:
+                key, until, _ = chat.asked()
+                # Past ``answer_by`` the answer reads EXPIRED anyway.
+                if key is None or self.clock() >= until + LEASE_SECONDS:
+                    return None
+                # Decided on a message's first poll: one an earlier poll sent on as usual (it is the chat's newest)
+                # never answers a card sent since. A message that answered wrote no ``tq-``, so its polls still answer.
+                if chat.latest()[0] == rid:
+                    return None
+            else:
+                key = question_notice_key(bound)
+            notice, view = self._question(owner, scope, agent_id, relay_oid, key)
+            picked = None if notice is None else _typed_pick(view.question.command.question, words)
+            if picked is None:
+                return None
+            if bound is None and chat.bind(rid, notice.question_id) != notice.question_id:
+                # Another poll of this message bound it first: only that question may take it.
+                return self._typed_answer(gateway, owner, scope, agent_id, relay_oid, chat, rid, text)
         except Problem as error:
-            if error.body["error"]["code"] == "NATIVE_SESSION_CHANGED":
-                # The selected version has no session yet, so the alert's receipt cannot be read either: the relay
-                # polls again, and the card stays unused until the session is there.
-                return RelayReply(state="running", text=TEXT["running"], not_dispatched=True)
-            if error.body["error"]["code"] != "NATIVE_RID_MISSING":
+            # A 5xx is polled again rather than sending a message that may be this card's answer.
+            code = error.body["error"]["code"]
+            if error.status >= 500 and not code.endswith("_INVALID"):
                 raise
-            alert, _ = self._read(gateway, owner, notice.request_id)
-            if alert.state_profile != NATIVE_RESPONSES_PROFILE:
-                # A Teams turn runs only on the Responses lane (_submit, reconcile): the card stays unused.
-                return RelayReply(state="failed", text=TEXT["suggestion_gone"])
-            held = self._held(gateway, owner, alert.conversation_id, rid)
-            if held is not None and held.state == "running":
-                return held
-            if held is not None:
-                pending = _pending(self.records, scope, relay_oid, agent_id, self.clock)
-                return self._noticed(gateway, agent_id, self._settle(gateway, owner, pending, key, held, None, True,
-                                                                     catch_up=catch_up))
-            # Words Hosted would refuse are refused before the card is used, so the owner can type them again.
-            _instruction(rid, alert.conversation_id, command.content)
-            if holder is None and not use.claim(key):
-                return USED
-            original, _ = self._submit(gateway, owner, rid, alert.conversation_id, command.content)
-            if original is None:
-                return RelayReply(state="running", text=TEXT["running"], not_dispatched=True)
-        else:
-            if holder is None and not use.claim(key):
-                return USED
-            if original.command.content != command.content:
-                raise Problem(409, "NATIVE_RID_CONFLICT", "the press differs from the card's original turn")
-            if original.status == "accepted":
-                original, _ = reconcile(gateway, owner, original.command)
-        reply = self._reply(gateway, owner, original)
-        if original.status == "busy_refused":
-            # Hosted did not take the pick, yet its RID is spent: the card is used, not sent.
-            reply = reply.model_copy(update={"text": TEXT["suggestion_busy"]})
+            log.warning("FA_TEAMS_TYPED_ANSWER_SKIPPED code=%s", code)
+            return None
+        pick, answer = picked
+        reply = self._answer(owner, chat, notice, view, _id("ta-", notice.question_id, pick, answer, rid), answer,
+                             pick == "other")
+        if reply.card in {"handled", "expired"}:
+            return None
+        if reply != ANSWERED:
+            return reply
+        quote = answer if len(answer) <= TYPED_QUOTE_CHARS else answer[:TYPED_QUOTE_CHARS - 1] + "…"
+        said = TEXT["typed_answer"].format(answer=quote)
+        if view.question.command.wait == "interactive":
+            # No one else sends an interactive turn's result here: this message's polls carry it, as a decision's do.
+            return self._asker(gateway, owner, scope, agent_id, relay_oid, chat, rid,
+                               view.question.command.question.call.request_id, said)
+        return RelayReply(state="done", text=said)
+
+    def _asker(self, gateway, owner, scope, agent_id, relay_oid, chat, key, request_id, said):
+        """The reply of the turn ``request_id`` whose question Teams message ``key`` answered, as ``_decided`` gives
+        an interactive card's: its result once it ended, else the running text or what it waits for next; each led
+        by ``said``, before catch-up composes it, so its size counts."""
+        def lead(reply):
+            return reply.model_copy(update={"text": said + "\n" + reply.text})
+
+        original, _ = self._read(gateway, owner, request_id)
+        pending = _pending(self.records, scope, relay_oid, agent_id, self.clock)
+        reply = lead(self._reply(gateway, owner, original, chat, True))
         reply = self._with_images(gateway, owner, original, reply, named=True)
-        reply = self._settle(gateway, owner, _pending(self.records, scope, relay_oid, agent_id, self.clock), key, reply,
-                             original.request_id, original.status in TERMINAL, catch_up=catch_up)
-        card = "used" if original.status == "busy_refused" else "sent"
-        return self._noticed(gateway, agent_id, reply).model_copy(update={"card": card})
+        settled = self._settle(gateway, owner, pending, key, reply, original.request_id, original.status in TERMINAL,
+                               catch_up=True, first=True)
+        # A recorded running turn's text is replaced by the catch-up promise, which drops ``said``.
+        return lead(settled) if settled.text == TEXT["running_catch_up"] else settled
+
+    def _answer(self, owner, chat, notice, view, rid, text, freeform):
+        """Write ``text`` as the owner's answer ``rid`` to ``notice``'s question while it still takes one: ANSWERED
+        (also when ``rid`` is the answer already saved), HANDLED, EXPIRED, or a retry when another write won."""
+        asked = view.question.command.question
+        for attempt in range(2):
+            if view.answer is not None:
+                return ANSWERED if view.answer.request_id == rid else HANDLED
+            if view.observed_at >= notice.answer_by or view.expired:
+                return EXPIRED
+            if view.turn_closed:
+                return HANDLED
+            if attempt:
+                # Another write won the same commit and nothing was saved: the owner presses again.
+                return RelayReply(state="failed", text=TEXT["retry"])
+            try:
+                self.hitl.submit(owner, NativeHitlAnswer(
+                    request_id=rid, question_id=notice.question_id, question_digest=view.reference.question_digest,
+                    answer=text, was_freeform=freeform))
+                if self.follow:
+                    # The turn goes on in its own conversation: what the owner types next continues there too.
+                    self._follow_turn(owner, notice.agent_id, chat, asked.call.request_id)
+                return ANSWERED
+            except Problem as error:
+                code = error.body["error"]["code"]
+                if not code.startswith("NATIVE_HITL_") and not (error.status == 412 and code == "BEHAVIOR_CONFLICT"):
+                    raise
+            view = self.hitl.read_question(owner, notice.question_id)
 
     def _with_images(self, gateway, owner, original, reply, *, named=False):
         """``reply`` naming the screenshots ``original`` delivered. Their read never changes the text reply: without
         it Teams gets the text alone, as a relay without image support does, and the workbench still has them.
 
-        ``named``: ``reply`` answers an approval decision or a suggestion press, whose turn is not the one this message
+        ``named``: ``reply`` answers an approval decision, whose turn is not the one this message
         started, so each image names the turn it belongs to (``request_id``) for ``image``."""
         if not self.images or original.status != "completed" or named and reply.state != "done":
             return reply
@@ -597,7 +736,7 @@ class TeamsRelay:
     def image(self, relay_oid, command: RelayImageRead) -> RelayImageContent:
         """One screenshot of a completed turn. Without ``request_id`` it is the turn this relay's message started in
         this chat: the RID comes from the caller's own oid and the chat it names, so a relay reads only its own
-        messages' turns. With ``request_id`` (an approval decision's or a suggestion press's reply) the RID comes from
+        messages' turns. With ``request_id`` (an approval decision's reply) the RID comes from
         the body: any completed turn of this Agent, for its owner only (ADR-0021 addendum)."""
         agent_id = self.agents[relay_oid]
         scope = resolve_agent_scope(self.composition.runtime.store, self.composition.config, agent_id)
@@ -633,9 +772,9 @@ class TeamsRelay:
 
     @staticmethod
     def _noticed(gateway, agent_id, reply):
-        """ADR-0009 §4 end: only a final reply (the one Teams shows) carries the pending switch notice, read from the
-        binding row here, on the read path too; a running poll's text is never shown, so it carries nothing. A drift
-        notice has no Teams sentence (M4.2) and stays pending for the workbench."""
+        """ADR-0009 §4 end: only a final reply (the one Teams shows) carries the pending notice, read from the binding
+        row here, on the read path too; a running poll's text is never shown, so it carries nothing. Only
+        ``TEAMS_NOTICE_KINDS`` have a Teams sentence; the rest stay pending for the workbench (§8 補充)."""
         if reply.state in {"running", "refused"}:
             return reply
         notice = gateway.owner_notice(agent_id)
@@ -650,8 +789,29 @@ class TeamsRelay:
         NativeTurnGateway(self.composition.for_agent(agent_id), enabled=configured_native_turns()).clear_notice(
             agent_id, notice)
 
-    def _held(self, gateway, owner, conversation_id, rid):
-        """A reply that keeps this message unsent while Hosted would refuse it, else None (send it now).
+    def _follow_turn(self, owner, agent_id, chat, rid):
+        """``follow_chat`` to turn ``rid``'s conversation when a Teams message can continue it (the Responses lane)."""
+        gateway = NativeTurnGateway(self.composition.for_agent(agent_id), enabled=configured_native_turns())
+        try:
+            turn, _ = self._read(gateway, owner, rid)
+        except Problem as error:
+            log.warning("FA_TEAMS_CHAT_FOLLOW_SKIPPED code=%s", error.body["error"]["code"])
+            return
+        if turn.state_profile == NATIVE_RESPONSES_PROFILE:
+            follow_chat(chat, turn.conversation_id, self.clock())
+
+    def _followed(self, chat, personal):
+        """The alert turn's conversation this chat's typed message continues, or None: only in a one-to-one chat
+        (``personal``: the relay acknowledges only there), and only before the pointer's ``until``."""
+        if not (self.follow and personal):
+            return None
+        conversation_id, until, _ = chat.followed()
+        return conversation_id if conversation_id is not None and self.clock() < until else None
+
+    def _held(self, gateway, owner, conversation_id, rid, chat):
+        """``(reply, holder)``: a reply that keeps this message unsent while Hosted would refuse it, else None (send it
+        now); ``holder``: the turn whose open card the reply shows, so the earlier replies skip it (it may be an alert
+        or routine turn whose result the API sends, so it is never recorded for this chat), else None.
 
         Neal 2026-12-02: a second Teams message waits for the first instead of 「正在忙」. Hosted refuses a human turn
         while a Responses holder of the current session has not ended (``turn_order``'s ``slot:``), so only then is
@@ -659,33 +819,45 @@ class TeamsRelay:
         A holder another session left is accepted behind by Hosted, so this message is sent. An owner's holder not
         sent yet is sent again first (``reconcile``, as its own poll does), since a held message no longer advances it
         through Hosted's refusal. A holder waiting for the owner (a card or a question) does not end by itself, so
-        that answers at once."""
+        that answers at once, naming the card, when it was made and expires, and how to clear it. A question is shown
+        again with this reply (``_asked``), so typing in ``chat`` answers it even after its typing window ended."""
         if conversation_id is None:
-            return None
+            return None, None
         try:
             conversation, _ = gateway.read(owner, NativeConversationRead(conversation_id=conversation_id))
             current, holder_id = conversation.execution_hosted_session_id, conversation.inflight_request_id
             if current is None or holder_id is None:
-                return None
+                return None, None
             holder, _ = gateway.read(owner, NativeRead(request_id=holder_id))
             if holder.hosted_session_id != current or holder.status not in {"accepted", "started"}:
-                return None
+                return None, None
             if holder.status == "accepted":
                 if not holder.human_origin:
-                    return None  # sent as before: Hosted's refusal path advances a peer or routine holder
+                    return None, None  # sent as before: Hosted's refusal path advances a peer or routine holder
                 try:
                     reconcile(gateway, owner, holder.command)
                 except Problem as error:
                     # A 5xx (e.g. the platform took it but Hosted has not confirmed yet) still holds; the next poll
                     # tries again. A 4xx is a real conflict: send as before.
                     if error.status < 500:
-                        return None
+                        return None, None
         except Problem:
-            return None  # the submit answers as it did before this check
-        if self._waiting(owner, holder) is not None:
-            return RelayReply(state="busy", text=TEXT["busy_waiting"])
+            return None, None  # the submit answers as it did before this check
+        waiting, item = self._attention(owner, holder)
+        if waiting == "needs_approval":
+            try:
+                cards = self._approvals(owner, holder)
+            except Problem:
+                cards = None  # the card itself is unreadable now: point to the workbench rather than fail this poll
+            # None: a card whose code only its own notice shows, which may not have reached this chat.
+            body = TEXT["background_workbench"] if cards is None else _approval_text(cards)
+        else:
+            # None: no card, or the question was answered or expired since ``_attention`` read it.
+            body = self._asked(owner, holder, chat) if waiting == "question" else TEXT.get(waiting)
+        if body is not None:
+            return RelayReply(state="busy", text=waiting_on(TEXT["busy_waiting"], item) + "\n" + body), holder.request_id
         # Not sent, so nothing confirms receipt: past the wait bound the relay says so rather than promise anything.
-        return RelayReply(state="running", text=TEXT["running"], not_dispatched=True)
+        return RelayReply(state="running", text=TEXT["running"], not_dispatched=True), None
 
     def _claim(self, gateway, owner, chat, rid, conversation_id):
         """Name this message the chat's newest before it is sent; ``_WAIT`` until Hosted's slot names the one before.
@@ -766,15 +938,16 @@ class TeamsRelay:
         reached = self._reach(scope, relay_oid, agent_id, command.reference)
         approver = BehaviorPrincipal(str(scope.tenant_id), scope.human_oid, scope.team_id, "human", None,
                                      frozenset({"read", "approve"}))
-        conversation_id = Chat(self.records, scope, agent_id, relay_oid, command.chat_id).conversation_id()
+        chat = Chat(self.records, scope, agent_id, relay_oid, command.chat_id)
+        conversation_id, followed = chat.conversation_id(), self._followed(chat, catch_up)
         pending = _pending(self.records, scope, relay_oid, agent_id, self.clock)
         # A code shown with an earlier message (another conversation's card, carried here) works where it is shown.
         recorded = _recorded(pending) if catch_up else frozenset()
         # A notified background card is found without this chat's conversation (an alert opens its own).
-        if self.hitl is None or (conversation_id is None and not recorded and not self.card_notice):
+        if self.hitl is None or (conversation_id is None and followed is None and not recorded and not self.card_notice):
             return RelayReply(state="failed", text=TEXT["no_chat"])
         result, background = self._decide(approver, agent_id, conversation_id, command, recorded, relay_oid,
-                                          personal=catch_up)
+                                          personal=catch_up, followed=followed)
         owner = BehaviorPrincipal(str(scope.tenant_id), scope.human_oid, scope.team_id, "human", None,
                                   frozenset({"read", "submit"}))
         gateway = NativeTurnGateway(self.composition.for_agent(agent_id), enabled=configured_native_turns())
@@ -794,7 +967,8 @@ class TeamsRelay:
             # ADR-0020 §3: a background deny never carries the turn's result, even one that already ended.
             return RelayReply(state="done", text=TEXT["denied"])
         original, _ = gateway.read(owner, NativeRead(request_id=result.request_id))
-        reply, done = self._reply(gateway, owner, original), original.status in TERMINAL
+        chat = Chat(self.records, scope, original.agent_id, relay_oid, command.chat_id)
+        reply, done = self._reply(gateway, owner, original, chat, catch_up), original.status in TERMINAL
         if background:
             # Never recorded in TeamsPending: a background result is not held for the owner's next message.
             if self.result_notice and catch_up:
@@ -877,11 +1051,11 @@ class TeamsRelay:
             marked = sum(notices.acknowledge(rid, relay_oid, now) for rid in command.request_ids if rid not in cleared)
         return RelayAckResult(cleared=len(cleared) + marked)
 
-    def _settle(self, gateway, owner, pending, key, reply, main_rid, main_done, *, catch_up, first=False):
+    def _settle(self, gateway, owner, pending, key, reply, main_rid, main_done, *, catch_up, first=False, skip=None):
         """Record a turn whose reply Teams has not got; add the earlier replies that ended to a final reply.
 
         ``key`` is the Teams message being answered (its ``tr-`` ID) and ``main_rid`` the turn whose state ``reply``
-        shows. The relay shows a running text only when it stops waiting, so a ``running`` reply carries nothing; it
+        shows; ``skip``: a turn ``reply`` also shows, left out of the earlier replies but never recorded here. The relay shows a running text only when it stops waiting, so a ``running`` reply carries nothing; it
         says the reply comes with the next message. ``catch_up`` is false for a relay that never acknowledges: it gets
         ``reply`` unchanged and nothing is recorded. ``reply`` comes first (``first``, a decision's result) or when it
         asks for approval, so its codes stay at the top; otherwise the earlier replies come first, in time order.
@@ -893,6 +1067,10 @@ class TeamsRelay:
         """
         if not catch_up or reply.state == "refused":
             return reply
+        if reply.state == "needs_approval" and reply.approvals and len(reply.approvals) <= RELAY_BUTTON_CARDS:
+            # A one-to-one chat (``catch_up``) gets a button card per listed approval right after this text, each
+            # naming the step and its code, so the text no longer repeats them (Neal 2026-12-08).
+            reply = reply.model_copy(update={"text": TEXT["approval_buttons"]})
         now = int(self.clock())
         recorded = True
         if main_rid is not None and not main_done:
@@ -917,7 +1095,7 @@ class TeamsRelay:
         for entry in entries:
             # Only an ended reply is ever handed to a message, so one handed elsewhere recently is not read again.
             item = (self._earlier(gateway, owner, entry["rid"])
-                    if entry["rid"] != main_rid and _available(entry, key, now) else None)
+                    if entry["rid"] not in {main_rid, skip} and _available(entry, key, now) else None)
             if item is not None:
                 (ready if item[3] else waiting).append(item[:3])
         _, shown = _compose(ready, waiting, reply.text, first=first)
@@ -964,8 +1142,11 @@ class TeamsRelay:
                 waiting = self._waiting(owner, original)
                 if waiting is None:
                     return None
-                body = _approval_text(self._approvals(owner, original)) if waiting == "needs_approval" else TEXT[
-                    waiting]
+                body = (_approval_text(self._approvals(owner, original)) if waiting == "needs_approval" else
+                        TEXT[waiting] if waiting == "connect" else
+                        self._asked(owner, original, cut=QUESTION_PREVIEW_CHARS))
+                if body is None:
+                    return None
         except Problem as error:
             # An unreadable earlier turn never blocks this message's reply; the next final reply tries it again.
             log.warning("FA_TEAMS_RELAY_CATCH_UP_UNREADABLE code=%s", error.body["error"]["code"])
@@ -973,40 +1154,51 @@ class TeamsRelay:
         return rid, opening(original.command.content), body, ended
 
     def _decide(self, approver, agent_id, conversation_id, command, recorded=frozenset(), relay_oid=None, *,
-                personal):
+                personal, followed=None):
         """``(outcome, background)``: the original turn once this choice is recorded on the one matching card, else a
-        fixed refusal reply; ``background`` when card notices are on and that card is a background one.
+        fixed reply; ``background`` when card notices are on and that card is a background one. A detached card's
+        recorded choice is a fixed reply too: its turn ended without waiting, so that turn's result is not this
+        choice's outcome (ADR-0028 step 2).
 
-        An interactive card matches when it is this Agent's and belongs to this chat's conversation or to a turn this
+        An interactive card matches when it is this Agent's and belongs to this chat's conversation, the alert
+        conversation its typed messages continue (``followed``), or to a turn this
         owner's relay records (``recorded``): its code was shown with a later message, maybe in a new conversation.
-        With card notices on, a background card matches only when this relay sent its notice with the code shown
-        (ADR-0020 §3), wherever its turn runs, and only from a one-to-one chat (``personal``: the relay acknowledges
-        only there); any other is answered from the workbench."""
+        With card notices on, a background or detached card matches only when this relay sent its notice with the code
+        shown (ADR-0020 §3), wherever its turn runs, and only from a one-to-one chat (``personal``: the relay
+        acknowledges only there); any other is answered from the workbench."""
         found, hidden = [], False
         for pid in find_approval_ids(self.hitl, approver, command.code):
             readback = self.hitl.read(approver, pid)
             call = readback.approval.call
             if call.agent_id != agent_id:
                 continue
-            if self.card_notice and readback.pending.command.wait == "background":
+            if self.card_notice and readback.pending.command.wait in NOTICE_WAITS:
                 if personal and self._notified(approver, pid, relay_oid):
                     found.append(readback)
                 else:
                     hidden = True
-            elif call.conversation_id == conversation_id or call.request_id in recorded:
+            elif call.conversation_id in {conversation_id, followed} or call.request_id in recorded:
                 found.append(readback)
         if not found:
             text = ("background_workbench" if hidden else
-                    "no_chat" if conversation_id is None and not recorded else "no_card")
+                    "no_chat" if conversation_id is None and followed is None and not recorded else "no_card")
             return RelayReply(state="failed", text=TEXT[text]), False
         if len(found) > 1:
             return RelayReply(state="failed", text=TEXT["duplicate"]), False
         readback = found[0]
-        background = self.card_notice and readback.pending.command.wait == "background"
+        wait = readback.pending.command.wait
+        noticed = self.card_notice and wait in NOTICE_WAITS
         # A button and the typed command decide the same card: only the message that decided it gets the turn's reply.
         # Buttons are only in a one-to-one chat; a group chat or channel keeps answering a repeat with the turn.
-        once = self.approval_buttons and personal and not background
-        return self._choose(approver, readback, command, once), background
+        once = self.approval_buttons and personal and not noticed
+        outcome = self._choose(approver, readback, command, once)
+        # A detached card's turn ended without waiting: its result is not this choice's outcome.
+        if wait == "detached" and not isinstance(outcome, RelayReply):
+            executor = getattr(self.hitl, "detached_executor", None)
+            text = ("denied" if command.choice == "deny" else "detached_allowed_unrun" if executor is None else
+                    "detached_allowed" if executor.results() is not None else "detached_allowed_workbench")
+            outcome = RelayReply(state="done", text=TEXT[text], card="denied" if command.choice == "deny" else "allowed")
+        return outcome, noticed and wait == "background"
 
     def _notified(self, approver, pid, relay_oid):
         """Whether ``relay_oid`` sent this card's notice to the owner with its code shown (ADR-0020 §5)."""
@@ -1064,16 +1256,23 @@ class TeamsRelay:
             return NativeHitlTurn(agent_id=call.agent_id, conversation_id=call.conversation_id,
                                   request_id=call.request_id)
         if readback.status == "pending":
-            return EXPIRED if readback.expired or readback.turn_closed else None
+            return EXPIRED if readback.expired or readback.wait_ended else None
         if readback.status in ("expired", "interrupted"):
             return EXPIRED
         # effect_unknown or allow without a decision: a rule already let the call run.
         return HANDLED
 
-    def _reply(self, gateway, owner, original):
+    def _reply(self, gateway, owner, original, chat=None, personal=False):
+        """``original`` as this message's reply shows it; ``chat``: the chat it goes to, where a question it shows
+        can be answered by typing (``_show``) when that is a one-to-one chat (``personal``)."""
         if original.status in TERMINAL:
             return ended_reply(gateway, owner, original)
         waiting = self._waiting(owner, original)
+        if waiting == "question":
+            asked = self._asked(owner, original, chat if personal and self.card_notice else None)
+            # None: the question was answered or expired since ``_waiting`` read it.
+            return RelayReply(state="running", text=TEXT["running"]) if asked is None else RelayReply(
+                state="needs_approval", text=asked)
         if waiting != "needs_approval":
             return RelayReply(state="running", text=TEXT["running"]) if waiting is None else RelayReply(
                 state="needs_approval", text=TEXT[waiting])
@@ -1084,18 +1283,78 @@ class TeamsRelay:
 
     def _waiting(self, owner, original):
         """The TEXT key of an open approval card, question or Connect card on this turn, else None."""
+        return self._attention(owner, original)[0]
+
+    def _attention(self, owner, original):
+        """``(key, item)``: ``_waiting``'s key and the first open attention item of that kind, else ``(None, None)``."""
         if self.hitl is None:
-            return None
+            return None, None
         query = NativeHitlPendingQuery(turn=NativeHitlTurn(
             agent_id=original.agent_id, conversation_id=original.conversation_id, request_id=original.request_id))
         reads = (("needs_approval", self.hitl.pending), ("question", self.hitl.questions),
                  ("connect", self.hitl.consents))
-        return next((key for key, read in reads if read(owner, query).attention), None)
+        for key, read in reads:
+            attention = read(owner, query).attention
+            if attention:
+                return key, attention[0]
+        return None, None
+
+    def _asked(self, owner, original, chat=None, *, cut=None):
+        """The first open question on ``original`` as Teams shows it: its text (at most ``cut`` characters, then no
+        choices) and numbered choices, and how to answer: by typing in ``chat`` when ``_show`` made that work there.
+        None when no question is open any more."""
+        query = NativeHitlPendingQuery(turn=NativeHitlTurn(
+            agent_id=original.agent_id, conversation_id=original.conversation_id, request_id=original.request_id))
+        attention = self.hitl.questions(owner, query).attention
+        if not attention:
+            return None
+        item = attention[0]
+        if cut is not None:
+            return "\n".join((TEXT["question"], preview(item.text, cut), TEXT["question_workbench"]))
+        if chat is not None and self._show(chat, item):
+            how = ("選項編號或你的回答" if item.allow_freeform else "選項編號") if item.choices else "你的回答"
+            last = TEXT["question_typed"].format(how=how)
+        else:
+            last = TEXT["question_workbench"]
+        choices = (f"{n}. {choice}" for n, choice in enumerate(item.choices, 1))
+        return "\n".join((TEXT["question"], item.text, *choices, last))
+
+    def _show(self, chat, item):
+        """Make question ``item`` answerable by typing in ``chat`` (``_typed_answer``): an interactive question gets
+        its ``QuestionNotice`` row here, created ``sent`` by this relay; a background one only when Hosted's report
+        and this relay already sent it. True once the chat names it; a failed read or write is only logged."""
+        from .native_question_notice import QuestionNotice, question_notice_key, read_notice
+
+        key, relay_oid = question_notice_key(item.item_id), chat.chat[0]
+        try:
+            notice, _ = read_notice(self.records, chat.partition, key)
+            if notice is None and item.wait == "interactive":
+                try:
+                    self.records.create(chat.partition, key, QuestionNotice(
+                        question_id=item.item_id, agent_id=chat.agent_id, answer_by=item.expires_at, state="sent",
+                        attempts=1, relay_oid=relay_oid,
+                        sent_at=datetime.fromtimestamp(self.clock(), timezone.utc)).model_dump(mode="json"))
+                except Problem as error:
+                    if error.body["error"]["code"] != "ALREADY_EXISTS":
+                        raise
+                notice, _ = read_notice(self.records, chat.partition, key)
+            if (notice is None or notice.state != "sent"
+                    or (notice.agent_id, notice.relay_oid) != (chat.agent_id, relay_oid)):
+                return False
+            until = int(notice.answer_by.timestamp())
+            if item.wait == "interactive":
+                # An interactive question waits a day: a message typed hours later is a new request, not its answer.
+                until = min(until, int(self.clock()) + FOLLOW_SECONDS)
+            chat.ask(key, until)
+        except Problem as error:
+            log.warning("FA_TEAMS_QUESTION_SHOW_SKIPPED code=%s", error.body["error"]["code"])
+            return False
+        return True
 
     def _approvals(self, owner, original):
         """``(code, summary)`` of each open interactive approval card on this turn; routine cards stay workbench-only.
-        None when one is a background card: its code is shown only in its notice, with the card's full content
-        (ADR-0020 §3)."""
+        None when one is a background or detached card: its code is shown only in its notice, with the card's full
+        content (ADR-0020 §3)."""
         query = NativeHitlPendingQuery(turn=NativeHitlTurn(
             agent_id=original.agent_id, conversation_id=original.conversation_id, request_id=original.request_id))
         cards = []
@@ -1104,10 +1363,22 @@ class TeamsRelay:
             pending = self.hitl.read(owner, pid).pending
             if pending.command.action.category == "routine":
                 continue
-            if self.card_notice and pending.command.wait == "background":
+            if self.card_notice and pending.command.wait in NOTICE_WAITS:
                 return None
             cards.append((approval_code(pid), _summary(pending)))
         return cards
+
+
+def _typed_pick(asked, words):
+    """``(pick, answer)`` when ``words`` answer question ``asked``: a choice's number or exact text, or any other text
+    where the question allows its own reply; else None."""
+    named = {**{choice.strip(): n for n, choice in enumerate(asked.choices, 1)},
+             **{str(n): n for n in range(1, len(asked.choices) + 1)}}
+    if words in named:
+        return str(named[words]), asked.choices[named[words] - 1]
+    if asked.allow_freeform and len(words) <= OTHER_CHARS:
+        return "other", words
+    return None
 
 
 def _approval_text(cards):
@@ -1171,8 +1442,17 @@ class Chat:
     the reset row once: a submit writes the conversation it opened under the key it read."""
 
     def __init__(self, records, scope, agent_id, relay_oid, chat_id):
-        self.records, self.agent_id, self.chat = records, agent_id, (relay_oid, chat_id)
-        self.partition = CHAT_PARTITION.format(tenant=scope.tenant_id, team=scope.team_id)
+        self._open(records, _partition(scope), agent_id, relay_oid, chat_id)
+
+    @classmethod
+    def in_partition(cls, records, partition, agent_id, relay_oid, chat_id):
+        """The same chat for a caller that holds the Team's partition (from the owner's principal), not a scope."""
+        chat = cls.__new__(cls)
+        chat._open(records, partition, agent_id, relay_oid, chat_id)
+        return chat
+
+    def _open(self, records, partition, agent_id, relay_oid, chat_id):
+        self.records, self.partition, self.agent_id, self.chat = records, partition, agent_id, (relay_oid, chat_id)
         self.reset_key = _id("tn-", relay_oid, chat_id)
         self._resets = None
 
@@ -1230,6 +1510,122 @@ class Chat:
             self.remember(conversation_id)
 
     @property
+    def follow_key(self):
+        """``tf-``: the conversation this chat's typed messages continue for a while; a reset changes the key, so it
+        ends there."""
+        return _id("tf-", self.key)
+
+    def followed(self):
+        """``(conversation_id, until, etag)`` of that pointer, or Nones when there is none."""
+        try:
+            record = self.records.get(self.partition, self.follow_key)
+        except Problem as error:
+            if error.body["error"]["code"] != "NOT_FOUND":
+                raise
+            return None, None, None
+        stored = record.payload
+        if (not isinstance(stored, dict) or set(stored) != FOLLOW_KEYS
+                or (stored["schema"], stored["key"], stored["agent_id"]) != (FOLLOW_SCHEMA, self.follow_key, self.agent_id)
+                or not isinstance(stored["conversation_id"], str) or not _IDENTIFIER.fullmatch(stored["conversation_id"])
+                or type(stored["until"]) is not int):
+            raise Problem(502, "TEAMS_CHAT_INVALID", "the stored Teams chat follow does not match its key")
+        return stored["conversation_id"], stored["until"], record.etag
+
+    def follow(self, conversation_id, until, *, keep_other=False):
+        """Point the pointer at ``conversation_id`` until ``until`` by compare-and-swap; one already there with nearly
+        as long left changes nothing, and with ``keep_other`` neither does one at another conversation."""
+        for _ in range(CAS_ATTEMPTS):
+            named, at, etag = self.followed()
+            if named == conversation_id and at >= until - FOLLOW_REFRESH_SECONDS or keep_other and named not in {
+                    None, conversation_id}:
+                return
+            payload = {"schema": FOLLOW_SCHEMA, "key": self.follow_key, "agent_id": self.agent_id,
+                       "conversation_id": conversation_id, "until": until}
+            try:
+                if etag is None:
+                    self.records.create(self.partition, self.follow_key, payload)
+                else:
+                    self.records.replace(self.partition, self.follow_key, payload, etag)
+            except Problem as error:
+                if error.body["error"]["code"] not in {"ETAG_CONFLICT", "ALREADY_EXISTS"}:
+                    raise
+                continue
+            return
+        raise Problem(503, "TEAMS_CHAT_BUSY", "the Teams chat kept changing")
+
+    @property
+    def question_key(self):
+        """``tg-``: the newest question card sent to this chat, which its typed messages may answer; a reset changes
+        the key, so it ends there."""
+        return _id("tg-", self.key)
+
+    def asked(self):
+        """``(notice, until, etag)``: that card's ``QuestionNotice`` key and ``answer_by``, or Nones."""
+        try:
+            record = self.records.get(self.partition, self.question_key)
+        except Problem as error:
+            if error.body["error"]["code"] != "NOT_FOUND":
+                raise
+            return None, None, None
+        stored = record.payload
+        if (not isinstance(stored, dict) or set(stored) != QUESTION_KEYS
+                or (stored["schema"], stored["key"], stored["agent_id"]) != (QUESTION_SCHEMA, self.question_key,
+                                                                             self.agent_id)
+                or not isinstance(stored["notice"], str) or not re.fullmatch(QUESTION_KEY, stored["notice"])
+                or type(stored["until"]) is not int):
+            raise Problem(502, "TEAMS_CHAT_INVALID", "the stored Teams chat question does not match its key")
+        return stored["notice"], stored["until"], record.etag
+
+    def ask(self, notice, until):
+        """Name ``notice`` the card this chat's typed messages answer until ``until`` by compare-and-swap; the card
+        sent last wins."""
+        for _ in range(CAS_ATTEMPTS):
+            named, at, etag = self.asked()
+            if (named, at) == (notice, until):
+                return
+            payload = {"schema": QUESTION_SCHEMA, "key": self.question_key, "agent_id": self.agent_id,
+                       "notice": notice, "until": until}
+            try:
+                if etag is None:
+                    self.records.create(self.partition, self.question_key, payload)
+                else:
+                    self.records.replace(self.partition, self.question_key, payload, etag)
+            except Problem as error:
+                if error.body["error"]["code"] not in {"ETAG_CONFLICT", "ALREADY_EXISTS"}:
+                    raise
+                continue
+            return
+        raise Problem(503, "TEAMS_CHAT_BUSY", "the Teams chat kept changing")
+
+    def bound(self, rid):
+        """The question ID typed message ``rid`` answered (``tw-``), or None before its first answer."""
+        key = _id("tw-", rid)
+        try:
+            stored = self.records.get(self.partition, key).payload
+        except Problem as error:
+            if error.body["error"]["code"] != "NOT_FOUND":
+                raise
+            return None
+        if (not isinstance(stored, dict) or set(stored) != TYPED_KEYS
+                or (stored["schema"], stored["key"], stored["agent_id"]) != (TYPED_SCHEMA, key, self.agent_id)
+                or not isinstance(stored["question_id"], str) or not re.fullmatch(r"[0-9a-f]{64}", stored["question_id"])):
+            raise Problem(502, "TEAMS_CHAT_INVALID", "the stored Teams typed answer does not match its key")
+        return stored["question_id"]
+
+    def bind(self, rid, question_id):
+        """Bind typed message ``rid`` to ``question_id``, once; the question it is bound to, since a concurrent first
+        write wins."""
+        key = _id("tw-", rid)
+        try:
+            self.records.create(self.partition, key, {"schema": TYPED_SCHEMA, "key": key, "agent_id": self.agent_id,
+                                                      "question_id": question_id})
+        except Problem as error:
+            if error.body["error"]["code"] != "ALREADY_EXISTS":
+                raise
+            return self.bound(rid)
+        return question_id
+
+    @property
     def latest_key(self):
         """``tq-``: the newest message of this chat (since its last reset) that is about to be sent."""
         return _id("tq-", self.key)
@@ -1284,41 +1680,6 @@ class Chat:
                 continue
             return
         raise Problem(503, "TEAMS_CHAT_BUSY", "the Teams chat kept changing; send the same request again")
-
-
-class SuggestionUse:
-    """``SuggestionUse``: which press used an alert result's suggestion card (its ``tr-`` key), keyed by the result's
-    ``hr-`` key in the Agent's Team partition. Created once before that press's turn is sent and never changed, so any
-    other press finds it taken; the same press's later polls find it theirs."""
-
-    def __init__(self, records, partition, agent_id, notice):
-        self.records, self.partition, self.agent_id = records, partition, agent_id
-        self.key = _id("hs-", notice)
-
-    def holder(self):
-        """The press that used the card, or None while it is unused."""
-        try:
-            stored = self.records.get(self.partition, self.key).payload
-        except Problem as error:
-            if error.body["error"]["code"] != "NOT_FOUND":
-                raise
-            return None
-        if (not isinstance(stored, dict) or set(stored) != USE_KEYS
-                or (stored["schema"], stored["key"], stored["agent_id"]) != (USE_SCHEMA, self.key, self.agent_id)
-                or not isinstance(stored["by"], str) or not _IDENTIFIER.fullmatch(stored["by"])):
-            raise Problem(502, "TEAMS_SUGGESTION_INVALID", "the stored suggestion card use does not match its key")
-        return stored["by"]
-
-    def claim(self, by):
-        """True when the card is ``by``'s: this call created the row, or it already names ``by``."""
-        try:
-            self.records.create(self.partition, self.key, {
-                "schema": USE_SCHEMA, "key": self.key, "agent_id": self.agent_id, "by": by})
-        except Problem as error:
-            if error.body["error"]["code"] != "ALREADY_EXISTS":
-                raise
-            return self.holder() == by
-        return True
 
 
 class Pending:
@@ -1444,7 +1805,6 @@ def install_teams_relay_routes(app, composition, *, environ=None, records=None, 
     agents = teams_relay_agents(environ)
     # Parsed even with relays off, so a map naming a relay that is not allowlisted stops startup either way.
     notify = notify_relays(environ, agents)
-    suggestions = suggestion_card_enabled(environ)
     if agents is None:
         return
     if records is None and getattr(app.state, "team_data", None) is not None:
@@ -1452,7 +1812,7 @@ def install_teams_relay_routes(app, composition, *, environ=None, records=None, 
     if records is None or composition.runtime.work_policy is None:
         raise ValueError(ENABLED_ENV + " requires native turns and the Team data Table")
     card_notice, result_notice, workbench = card_notice_enabled(environ), result_notice_enabled(environ), None
-    images, approval_buttons = _switch(IMAGES_ENV, environ), _switch(APPROVAL_BUTTONS_ENV, environ)
+    images, approval_buttons = _switch(IMAGES_ENV, environ), _switch_default_on(APPROVAL_BUTTONS_ENV, environ)
     if result_notice and not card_notice:
         raise ValueError(RESULT_NOTICE_ENV + " requires " + CARD_NOTICE_ENV + "=1")
     if result_notice or images:
@@ -1461,7 +1821,8 @@ def install_teams_relay_routes(app, composition, *, environ=None, records=None, 
         workbench = workbench_url(environ)
     service = TeamsRelay(composition, agents, records, hitl=getattr(app.state, "native_hitl", None), clock=clock,
                          notify=notify, card_notice=card_notice, result_notice=result_notice, workbench=workbench,
-                         images=images, approval_buttons=approval_buttons)
+                         images=images, approval_buttons=approval_buttons,
+                         follow=card_notice or _switch(ALERT_RESULT_NOTICE_ENV, environ))
     tokens = composition.verifier.tokens
 
     async def relay_identity(request):
@@ -1494,19 +1855,23 @@ def install_teams_relay_routes(app, composition, *, environ=None, records=None, 
         log.warning("FA_TEAMS_RELAY_DECISION agent_id=%s choice=%s state=%s", agents[relay_oid], command.choice, reply.state)
         return _response(reply)
 
-    if suggestions:
-        @app.post(SUGGESTIONS_PATH)
-        async def relay_suggestion(request: Request):
+    # ADR-0028 step 2: answered here, not in the relay, because every relay version posts a press here, including
+    # one not yet redeployed. The body is not read: nothing in it is used.
+    @app.post(SUGGESTIONS_PATH)
+    async def relay_suggestion(request: Request):
+        relay_oid = await relay_identity(request)
+        log.warning("FA_TEAMS_RELAY_SUGGESTION_RETIRED agent_id=%s", agents[relay_oid])
+        return _response(SUGGESTION_RETIRED)
+
+    if card_notice:
+        @app.post(ANSWERS_PATH)
+        async def relay_answer(request: Request):
             relay_oid = await relay_identity(request)
-            command = await _body(request, RelayPick)
-            reply = await run_in_threadpool(partial(service.suggestion, catch_up=_acknowledges(request)), relay_oid,
-                                            command)
-            log.warning("FA_TEAMS_RELAY_SUGGESTION agent_id=%s pick=%s state=%s card=%s", agents[relay_oid],
+            command = await _body(request, RelayAnswer)
+            reply = await run_in_threadpool(service.answer, relay_oid, command)
+            log.warning("FA_TEAMS_RELAY_ANSWER agent_id=%s pick=%s state=%s card=%s", agents[relay_oid],
                         command.pick, reply.state, reply.card)
-            response = _response(reply)
-            if reply.environment_notice is not None and reply.environment_notice.kind in SLOT_NOTICE_KINDS:
-                response.background = BackgroundTask(service.clear_notice, relay_oid, reply.environment_notice)
-            return response
+            return _response(reply)
 
     @app.post(RESETS_PATH)
     async def relay_reset(request: Request):

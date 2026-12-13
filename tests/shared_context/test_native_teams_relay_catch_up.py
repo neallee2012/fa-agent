@@ -11,7 +11,7 @@ from shared_context.behavior_native_turn_wire import NATIVE_REQUEST, NativeRecei
 from shared_context.behavior_team_registry import resolve_agent_scope
 from shared_context.errors import Problem
 from shared_context.native_teams_relay import CATCH_UP_CUT, CHAT_PARTITION, LEASE_SECONDS, REPLY_UTF16_BYTES, Chat
-from test_native_teams_relay import RELAY, STRANGER, complete, relay, rid
+from test_native_teams_relay import RELAY, STRANGER, answered_after_one_read, complete, relay, rid
 from test_native_responses_api import responses_api
 from test_native_turn_api import native_api
 from test_conversation_transfer_startup import synthetic_standing_v1
@@ -259,6 +259,8 @@ def test_a_long_earlier_reply_is_cut_with_a_workbench_pointer_and_the_rest_waits
 
 
 APPROVAL = "這一步需要你批准（shell）。允許請回覆「允許 301355」，拒絕請回覆「拒絕 301355」；也可以到工作台處理。"
+# A one-to-one chat's own waiting reply: its listed cards come as buttons right after, so the text only points at them.
+BUTTONS = "這一步需要你批准，請按下面卡片的「允許」或「拒絕」；卡片沒出現時，請到工作台處理。"
 
 
 def test_a_recorded_turn_that_waits_for_approval_shows_its_codes_until_handled(chat):
@@ -282,6 +284,28 @@ def test_a_recorded_turn_that_waits_for_approval_shows_its_codes_until_handled(c
     assert last["confirm"] == [rid("act-5"), rid("act-1")]
 
 
+def test_a_recorded_turn_that_asks_a_question_shows_the_question_cut_short(chat, monkeypatch):
+    monkeypatch.setattr("shared_context.native_teams_relay.QUESTION_PREVIEW_CHARS", 8)
+    assert chat.post("act-1", "查 CPU").json()["state"] == "running"
+    chat.later()
+    assert chat.post("act-2", "下一步？").json()["state"] == "running"
+    chat.finish("act-2", "先寫測試。")
+    chat.waits.append("question")  # After the relay stopped waiting, act-1's turn asks the owner (this fake: any turn).
+    reply = chat.post("act-2", "下一步？").json()
+    assert reply["text"] == ("先前的訊息還在等你處理：\n「查 CPU」\n助理有問題要問你：\n要看最近 1 …\n"
+                             "請到工作台回答，結果會在工作台。\n\n——\n先寫測試。")
+
+
+def test_an_earlier_question_gone_between_two_reads_is_not_carried(chat):
+    assert chat.post("act-1", "查 CPU").json()["state"] == "running"
+    chat.later()
+    assert chat.post("act-2", "下一步？").json()["state"] == "running"
+    chat.finish("act-2", "先寫測試。")
+    chat.waits.append("question")
+    answered_after_one_read(chat.hitl)
+    assert chat.post("act-2", "下一步？").json()["text"] == "先寫測試。"
+
+
 def test_a_fixed_decision_answer_is_never_buried_under_earlier_replies(chat):
     assert chat.post("act-1", "今天的待辦？").json()["state"] == "running"
     chat.later()
@@ -298,8 +322,10 @@ def test_approval_codes_and_a_decision_result_come_before_earlier_replies(chat):
     assert chat.post("act-2", "寄信？").json()["state"] == "running"
     chat.hitl.card("a" * 64, rid("act-2"))
     asking = chat.post("act-2", "寄信？").json()
-    assert asking == {"state": "needs_approval", "text": f"{APPROVAL}\n\n——\n{HEADING}\n「今天的待辦？」\n三件事。",
-                      "confirm": [rid("act-1")]}
+    assert asking == {"state": "needs_approval", "text": f"{BUTTONS}\n\n——\n{HEADING}\n「今天的待辦？」\n三件事。",
+                      "confirm": [rid("act-1")],
+                      # The approval buttons are on by default (2026-12-08), for this message's own turn only.
+                      "approvals": [{"code": "301355", "summary": "（shell）"}]}
     assert chat.ack(asking["confirm"]).json() == {"cleared": 1}
     assert chat.post("act-3", "另一件？").json()["state"] == "running"
     chat.later()
@@ -384,3 +410,14 @@ def test_a_card_neither_in_this_conversation_nor_recorded_is_still_not_found(cha
     assert no_card == {"state": "failed", "text": "這個代碼沒有對應的待批准項目（可能已處理或過期）。"}
     assert chat.decide("698122", activity="act-3", chat="conv_teams_c").json() == no_card
     assert chat.hitl.submitted == []
+
+
+def test_a_message_held_by_a_recorded_turn_s_approval_shows_its_codes_once(chat):
+    """The held reply names the holder's card itself, so the earlier replies leave that recorded turn out."""
+    assert chat.post("act-1", "寄信給 Neal？").json()["state"] == "running"
+    chat.later()
+    chat.hitl.card("a" * 64, rid("act-1"))
+    chat.env.state.update(holder=rid("act-1"))
+    held = chat.post("act-2", "下一步？").json()
+    assert held["state"] == "busy" and held["text"].count(APPROVAL) == 1 and "先前的訊息" not in held["text"]
+    assert chat.pending() == [rid("act-1")]

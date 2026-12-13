@@ -667,6 +667,57 @@ def test_a_wait_survives_a_few_failed_first_reads_but_not_endless_ones(hitl, tmp
     asyncio.run(check())
 
 
+def test_a_lost_read_right_after_the_card_is_created_is_read_again(hitl, tmp_path):
+    case = setup_gate(hitl, tmp_path)
+    original, failed = case.client.read, []
+
+    async def read(pending_id):
+        if len(failed) < 2:
+            failed.append(pending_id)
+            raise Problem(503, "NATIVE_HITL_AUTHORITY_UNAVAILABLE", "OFFLINE connect timeout")
+        return await original(pending_id)
+
+    async def check():
+        case.client.read = read
+        waiting = asyncio.create_task(permit(case))
+        async with asyncio.timeout(10):
+            while len(failed) < 2:
+                await asyncio.sleep(0.005)
+        case.client.read = original
+        view = await pending_view(case)
+        assert not waiting.done()
+        human_decide(case, view)
+        assert (await asyncio.wait_for(waiting, 10))[0]
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("failure,allowed", [(503, True), (502, True), (403, False)])
+def test_an_approval_wait_polls_through_lost_reads_but_not_through_a_refusal(hitl, tmp_path, failure, allowed):
+    case = setup_gate(hitl, tmp_path)
+
+    async def check():
+        waiting = asyncio.create_task(permit(case))
+        view = await pending_view(case)
+        original, failed = case.client.read, []
+
+        async def read(pending_id):
+            if len(failed) < 3:
+                failed.append(pending_id)
+                raise Problem(failure, "NATIVE_HITL_AUTHORITY_UNAVAILABLE" if failure >= 500 else "BEHAVIOR_ACCESS_DENIED",
+                              "OFFLINE connect timeout" if failure >= 500 else "OFFLINE refused")
+            return await original(pending_id)
+
+        case.client.read = read
+        async with asyncio.timeout(10):
+            while not failed:
+                await asyncio.sleep(0.005)
+        human_decide(case, view)
+        result = await asyncio.wait_for(asyncio.gather(waiting, return_exceptions=True), 10)
+        granted = not isinstance(result[0], BaseException) and bool(result[0][0])
+        assert granted is allowed and (len(failed) == 3 or not allowed)
+    asyncio.run(check())
+
+
 def test_unconfirmed_result_never_reexecutes_and_unknown_is_not_erased_by_expiry(hitl, tmp_path):
     case = setup_gate(hitl, tmp_path)
     ran = []

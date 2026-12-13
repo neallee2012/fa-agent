@@ -27,7 +27,7 @@ from shared_context.team_models import (
 )
 from shared_context.team_models_api import PREFIX, deployments_view, install_team_models_routes
 from test_behavior_store import FakeTable, SCOPE
-from test_m3_auth import CLIENT_ID, HUMAN_OID, jwk_client, signing_key, token  # noqa: F401
+from test_m3_auth import CLIENT_ID, HUMAN_OID, jwk_client, signing_key, token
 
 ROOT = Path(__file__).resolve().parents[2] / "src" / "fa-shared-context-poc"
 NOW = datetime(2026, 11, 27, tzinfo=timezone.utc)
@@ -418,7 +418,7 @@ def test_a_broken_or_duplicated_reference_is_refused(tmp_path):
 
 
 @pytest.fixture
-def api(auth, jwk_client, signing_key):  # noqa: F811
+def api(auth, jwk_client, signing_key):
     models, image = team_models(), builtin()
     foundry = SimpleNamespace(items=list(FOUNDRY), fail=False)
 

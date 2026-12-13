@@ -100,7 +100,7 @@ stage 實測：Skills API zip 裡的 `SKILL.md` 是 999 bytes，sha256 與第 6 
 
 ### 第一版不做
 
-- **多檔 skill。** zip 裡除了 `SKILL.md` 還有別的檔案時，標成不可匯入並說明。現有 Team Skill 支援最多 4 個附檔，之後要做可以對應過去。
+- **多檔 skill。** zip 裡除了 `SKILL.md` 還有別的檔案時，標成不可匯入並說明。2026-12-07 起改為支援，見「多檔 skill 包」。
 - **來源紀錄與漂移提醒。** 第一版不記「這份來自哪個 toolbox 版本、哪個 digest」。要提醒「toolbox 上的版本比已匯入的新」時，再加一個新的 `ArtifactSource` 種類。那會動到儲存格式，要先讓讀取端認得新種類再上線（AGENTS 第 8 條：未知 shape 明確拒絕）。
 - **組織 toolbox（例如 `fa-org-tools`）上的 skill。** Team Skill 只能由 Team 主人批准，組織層由誰批准還沒定。
 - **SDK `skill_provider`。** 現有 `read_skill` 工具已能用；`skill_provider` 是 Experimental，換過去沒有使用者看得到的好處。
@@ -113,6 +113,18 @@ toolbox skill 的名稱成為 Team Skill 的標題，不是識別碼。草稿的
 - toolbox 上的 skill 改了內容再匯入，會產生**另一份同標題的新草稿**，不是 409 [原始碼推論]。
 
 更新的做法是：重新匯入產生新草稿，再用工作台現有的「批准新版、停用舊版」流程（`index.html:2560` 一帶）。不另寫同名規則。
+
+## 多檔 skill 包
+
+2026-12-07 依 [ADR-0024](0024-official-azure-skills.md) 加入，給 Microsoft 官方 Azure skill 這類多檔 skill 用。單檔 skill 和主人自己寫的草稿，上限與流程都不變。
+
+- **列出。** `GET /team-mcp/v1/skills` 對多檔 skill 不回內文，只回 `pack`：檔案數、總 bytes、`pack_sha256`。`pack_sha256` 是所有檔案（含 `SKILL.md`）的路徑、大小、sha256 依路徑排序後的 digest。這樣 8 個 skill 仍在 256 KiB 回應上限內。
+- **拒收而不略過。** `scripts/`、`hooks/` 底下的檔案，或 `.sh`、`.ps1`、`.py`、`.js` 這類可執行檔，整份標成不可匯入。`.md`、`.txt`、`.json` 以外的檔案也一樣。絕對路徑、`..`、反斜線都拒絕。zip 項目帶可執行權限位元算腳本，是 symlink 算不安全路徑；壓縮法不是 stored 或 deflate（例如 BZIP2、LZMA）就不解壓，整份標成 `unavailable`，因為只有這兩種的解壓輸出受讀取長度限制。
+- **上限。** `SKILL.md` 16 KiB、子檔最多 64 個、每個 64 KiB、整包 512 KiB。zip 讀取上限 1 MiB，解壓前先看每個檔案宣告的大小。
+- **用途。** Foundry 的 description 常帶很長的觸發詞清單。取第一個 `WHEN:` 或 `USE FOR:` 之前的文字當用途，仍超過 512 bytes 就標成不可匯入。
+- **匯入在 API 端。** 主人選一筆後，工作台送 `POST /team-skills/v1/toolbox-imports`，只帶名稱、skill 版本與 `pack_sha256`。API 確認這個參照掛在 Team toolbox 目前的預設版本上，依版本重新下載、解析，digest 不同就回 `409 TEAM_TOOLBOX_SKILL_CHANGED`，不存任何東西。相同的就存成主人草稿：`SKILL.md` 是 skill 本文，每個子檔是一個附檔 artifact，以相對路徑為名。版本中繼資料多一個 `skill_pack`（toolbox、skill 名稱、skill 版本、`pack_sha256`），所以既有批准的 `metadata_sha256` 會一起綁住它們。
+- **之後不變。** 主人用既有的批准按鈕批准，到助理設定選用。助理用 `read_skill_resource` 依相對路徑讀子檔，每次讀都核對 sha256。
+- **不能在工作台修改。** 這種 skill 的來源是 toolbox，要更新就在 Foundry 出新的 skill 版本、掛到 toolbox 新版本，再匯入並批准。
 
 ## 順手要修的
 

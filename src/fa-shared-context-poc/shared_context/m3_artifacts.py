@@ -9,13 +9,14 @@ from .auth import Actor
 from .errors import Problem
 from .m3_auth import ApprovalSettings, HumanApprover
 from .m3_models import (
-    MAX_ARTIFACT_BYTES, MAX_ARTIFACT_VERSIONS, MAX_SKILL_RESOURCE_BYTES, MAX_SKILL_REVIEW_ENTRIES, OWNER_AUTHOR,
+    MAX_ARTIFACT_BYTES, MAX_ARTIFACT_VERSIONS, MAX_SKILL_REVIEW_ENTRIES, OWNER_AUTHOR, PACK_BODY_PATH,
     PNG_SIGNATURE, ApprovalInput,
     ApprovalRecord, ArtifactDocument, ArtifactSource, ArtifactVersion, BlobReceipt, CreateArtifact, ETag, PendingVersion,
     NativeArtifactSource, OwnerArtifactSource,
     SkillDeactivationInput, SkillDeactivationRecord, SkillDeletionInput, SkillDeletionRecord, SkillResourceRead,
     SkillResourceReference, SkillReviewEntry,
-    SkillReviewList, VersionInput, policy_text_is_visible, skill_metadata_sha256, skill_resource_text, validate_id,
+    SkillReviewList, VersionInput, policy_text_is_visible, skill_metadata_sha256, skill_pack_sha256, skill_resource_text,
+    validate_id,
 )
 from .service import ContextService, now
 from .storage import Record
@@ -198,8 +199,9 @@ class ArtifactService:
                 document.kind != "deliverable" or data[:8] != PNG_SIGNATURE or data[12:16] != b"IHDR"):
             raise Problem(422, "M3_IMAGE_FORMAT", "only PNG deliverables may use image/png")
         if document.kind in ("sop", "skill"):
-            if metadata.media_type not in ("text/plain", "text/markdown") or len(data) > MAX_POLICY_BYTES:
-                raise Problem(422, "M3_POLICY_FORMAT", "this POC accepts policy text up to 8 KiB")
+            limit = metadata.skill_bounds.body_bytes if document.kind == "skill" else MAX_POLICY_BYTES
+            if metadata.media_type not in ("text/plain", "text/markdown") or len(data) > limit:
+                raise Problem(422, "M3_POLICY_FORMAT", f"this POC accepts policy text up to {limit // 1024} KiB")
             try:
                 text = data.decode("utf-8")
             except UnicodeDecodeError as exc:
@@ -218,7 +220,8 @@ class ArtifactService:
 
     def _resource_version(self, principal: Principal, team: str, source_work: str | None,
                           reference: SkillResourceReference, *,
-                          native_source: ArtifactSource | None = None) -> ArtifactVersion:
+                          native_source: ArtifactSource | None = None, limit: int) -> ArtifactVersion:
+        """The exact resource version a manifest names, within the owning skill version's per-resource ``limit``."""
         _, document = self._load(principal, team, reference.artifact_id)
         version = next((item for item in document.versions if item.version_id == reference.version_id), None)
         source_matches = version is not None and (
@@ -228,13 +231,15 @@ class ArtifactService:
         if (document.kind != "deliverable" or version is None or not source_matches
                 or version.sha256 != reference.sha256
                 or version.media_type not in {"text/plain", "text/markdown", "application/json"}
-                or version.blob.bytes > MAX_SKILL_RESOURCE_BYTES):
+                or version.blob.bytes > limit):
             raise Problem(403, "M3_SKILL_RESOURCE_DENIED",
                           "skill resources must name an exact small text deliverable from the same original source")
         return version
 
-    def _validate_resources(self, principal: Principal, team: str, metadata: VersionInput,
+    def _validate_resources(self, principal: Principal, team: str, metadata: VersionInput, body_bytes: int,
                             *, verify_content: bool = False, native_source: ArtifactSource | None = None) -> None:
+        """Holds a skill version to its own kind's ``skill_bounds`` and a pack to its digest; the wire bound is the
+        largest kind's."""
         if metadata.skill_tools is not None:
             from .behavior_capabilities import BUILTIN_CAPABILITIES
 
@@ -245,19 +250,30 @@ class ArtifactService:
         if metadata.skill_resources is not None:
             if (metadata.source_work is None) == (native_source is None):
                 raise Problem(422, "M3_SKILL_RESOURCE_DENIED", "resource metadata requires one original source")
-            for reference in metadata.skill_resources.entries:
+            bounds, entries = metadata.skill_bounds, metadata.skill_resources.entries
+            if len(entries) > bounds.resources:
+                raise Problem(422, "M3_SKILL_RESOURCE_DENIED", f"this skill version holds at most {bounds.resources} resources")
+            files, total = [(PACK_BODY_PATH, body_bytes, metadata.sha256)], body_bytes
+            for reference in entries:
                 resource = self._resource_version(principal, team, metadata.source_work, reference,
-                                                  native_source=native_source)
+                                                  native_source=native_source, limit=bounds.resource_bytes)
+                files.append((reference.name, resource.blob.bytes, reference.sha256))
+                total += resource.blob.bytes
+                if total > bounds.total_bytes:
+                    raise Problem(422, "M3_SKILL_RESOURCE_DENIED",
+                                  f"this skill version holds at most {bounds.total_bytes} bytes in total")
                 if verify_content:
                     verified, raw = self.download(principal, team, reference.artifact_id, reference.version_id, resource.blob.etag)
                     if (verified != resource
                             or self._resource_version(principal, team, metadata.source_work, reference,
-                                                      native_source=native_source) != resource):
+                                                      native_source=native_source, limit=bounds.resource_bytes) != resource):
                         raise Problem(409, "M3_SKILL_RESOURCE_CHANGED", "resource changed while validating manifest approval")
                     try:
-                        skill_resource_text(raw, reference.sha256)
+                        skill_resource_text(raw, reference.sha256, bounds.resource_bytes)
                     except (UnicodeError, ValueError):
                         raise Problem(422, "M3_SKILL_RESOURCE_FORMAT", "resource text is not valid complete UTF-8 data") from None
+            if metadata.skill_pack is not None and skill_pack_sha256(files) != metadata.skill_pack.pack_sha256:
+                raise Problem(422, "M3_SKILL_PACK_MISMATCH", "the pack digest must name exactly this body and these resources")
 
     def _finish_upload(self, record: Record, document: ArtifactDocument, receipt: BlobReceipt) -> Record:
         pending = document.pending
@@ -289,9 +305,9 @@ class ArtifactService:
         if existing is not None:
             if (existing.filename, existing.media_type, existing.sha256, existing.blob.bytes,
                     existing.source_work, existing.native_source, existing.skill_purpose, existing.skill_resources,
-                    existing.skill_tools) != (
+                    existing.skill_tools, existing.skill_pack) != (
                 metadata.filename, metadata.media_type, metadata.sha256, len(data), source_work,
-                native_source, metadata.skill_purpose, metadata.skill_resources, metadata.skill_tools,
+                native_source, metadata.skill_purpose, metadata.skill_resources, metadata.skill_tools, metadata.skill_pack,
             ):
                 raise Problem(409, "M3_VERSION_CONFLICT", "a version ID cannot be reused for different content")
             return record
@@ -305,7 +321,7 @@ class ArtifactService:
             if source.payload["owner"] != actor.actor:
                 raise Problem(403, "NOT_OWNER", "only the source work owner can submit its artifact version")
             source_revision = source.payload["revision"]
-        self._validate_resources(principal, team, metadata, native_source=native_source)
+        self._validate_resources(principal, team, metadata, len(data), native_source=native_source)
         document.pending = PendingVersion(
             **metadata.model_dump(), version_id=version_id, bytes=len(data), created_by_oid=actor.oid,
             source_work_revision=source_revision, native_source=native_source, created_at=now(),
@@ -370,7 +386,8 @@ class ArtifactService:
             raise Problem(409, "M3_ALREADY_DECIDED", "a decided version cannot be changed; submit a new version")
         self._verify_blob(document, version.version_id, version.blob, version.sha256, version.blob.bytes)
         if body.decision == "approve":
-            self._validate_resources(principal, team, version, verify_content=True, native_source=version.native_source)
+            self._validate_resources(principal, team, version, version.blob.bytes, verify_content=True,
+                                     native_source=version.native_source)
         version.approval = ApprovalRecord(**body.model_dump(), approver_oid=principal.oid, decided_at=now())
         if body.decision == "approve":
             document.effective_version_id = version.version_id
@@ -469,7 +486,9 @@ class ArtifactService:
         reference = next((item for item in version.skill_resources.entries if item.name == resource_name), None)
         if reference is None:
             raise Problem(403, "M3_SKILL_RESOURCE_DENIED", "only the current approved manifest's resource names are readable")
-        resource = self._resource_version(principal, team, version.source_work, reference, native_source=version.native_source)
+        limit = version.skill_bounds.resource_bytes
+        resource = self._resource_version(principal, team, version.source_work, reference,
+                                          native_source=version.native_source, limit=limit)
         verified, raw = self.download(principal, team, reference.artifact_id, reference.version_id, resource.blob.etag)
         if verified != resource:
             raise Problem(409, "M3_SKILL_RESOURCE_CHANGED", "resource version changed during the read")
@@ -477,13 +496,13 @@ class ArtifactService:
             result = SkillResourceRead(
                 skill_artifact_id=artifact, skill_version_id=version_id,
                 skill_metadata_sha256=version.metadata_sha256, resource=reference,
-                media_type=resource.media_type, text=skill_resource_text(raw, reference.sha256),
+                media_type=resource.media_type, text=skill_resource_text(raw, reference.sha256, limit),
             )
         except (UnicodeError, ValueError):
             raise Problem(422, "M3_SKILL_RESOURCE_FORMAT", "resource must be complete valid UTF-8 data without control characters") from None
         if (self.effective(principal, team, artifact) != version
                 or self._resource_version(principal, team, version.source_work, reference,
-                                          native_source=version.native_source) != resource):
+                                          native_source=version.native_source, limit=limit) != resource):
             raise Problem(409, "M3_SKILL_RESOURCE_CHANGED", "skill or resource changed during the read")
         return result
 

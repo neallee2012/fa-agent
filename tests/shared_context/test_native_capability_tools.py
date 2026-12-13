@@ -181,7 +181,7 @@ def test_tools_stop_with_the_turn_and_never_report_a_refusal_or_unknown_as_succe
     assert offline_mcp == [] and len(upstream.calls) == served
     with pytest.raises(ToolFailure) as refused:
         loop.run_until_complete(skill.handler(packet("read_skill", {"name": "not-selected"}, "s")))
-    assert refused.value.public_code == REFUSED and REFUSED in CAPABILITY_TOOL_GUIDANCE
+    assert refused.value.public_code == "SKILL_NAME_ARGUMENTS" and REFUSED in CAPABILITY_TOOL_GUIDANCE
     upstream.status = 503
     with pytest.raises(ToolFailure) as unconfirmed:
         loop.run_until_complete(web.handler(packet(web.name, {"query": "fa"}, "web-unknown")))
@@ -210,9 +210,10 @@ def test_an_empty_skill_selection_binds_read_skill_without_reading_any_skill(ski
     tools = bind(loop, context_for(case, started(case, (SKILLS,))), upstream)
     skill = tools["read_skill"][0]
     assert '"entries":[]' in skill.description and "enum" not in skill.parameters["properties"]["name"]
-    with pytest.raises(ToolFailure) as refused:
-        loop.run_until_complete(skill.handler(packet("read_skill", {"name": "receipt-guide"}, "s")))
-    assert refused.value.public_code == REFUSED and upstream.calls == []
+    for arguments in ({"name": "receipt-guide"}, {"name": ["receipt-guide"]}):
+        with pytest.raises(ToolFailure) as refused:
+            loop.run_until_complete(skill.handler(packet("read_skill", arguments, "s")))
+        assert refused.value.public_code == "SKILL_NAME_ARGUMENTS" and upstream.calls == []
 
 
 def test_thirty_two_captured_skills_bind_and_assemble(skilled_http, offline_mcp, monkeypatch):
@@ -456,7 +457,7 @@ def test_a_failed_or_schema_spoofed_skill_read_never_discloses_the_body_or_the_p
     served = list(transport.paths)
     with pytest.raises(ToolFailure) as failed:
         loop.run_until_complete(skill.handler(packet("read_skill", arguments, "refused-read")))
-    assert failed.value.public_code == (REFUSED if failure == "schema-spoof" else UNKNOWN)
+    assert failed.value.public_code == ("SKILL_NAME_ARGUMENTS" if failure == "schema-spoof" else UNKNOWN)
     shown = json.dumps([str(failed.value), *map(str, failed.value.args)])
     assert BODY not in shown and "PRIVATE_SOURCE_EXCEPTION_CANARY" not in shown
     assert transport.paths[len(served):] == ([] if failure == "schema-spoof" else

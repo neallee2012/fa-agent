@@ -13,10 +13,10 @@ from shared_context.behavior_session_files import SessionFiles
 from shared_context.errors import Problem
 from shared_context.native_binding import NativeBindingSession, NativeBindingStore
 import test_native_abandon_source as abandon
-from test_native_abandon_source import binding_rows  # noqa: F401 (autouse fixture)
-from test_native_cut import cut, enforcing, operations, ready, sessions, replace_retried, set_admitting, state  # noqa: F401 (autouse fixture)
+from test_native_abandon_source import binding_rows  # autouse fixture
+from test_native_cut import cut, enforcing, operations, ready, sessions, replace_retried, set_admitting, state  # autouse fixture
 from test_native_follow_no_wake import source_calls
-from test_native_files_api import (  # noqa: F401 (fixtures)
+from test_native_files_api import (  # fixture
     file_api, file_loops, instruction_models, jwk_client, local_env, native_api, signing_key, synthetic_standing_v1,
     token,
 )

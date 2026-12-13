@@ -79,9 +79,8 @@ def pinned_to(capture, build):
     return capture.model_copy(update={"sdk_start_code_sha256": build})
 
 
-def _skills(authority, policy, template):
-    if not template.skills:
-        return
+def _approved_refs(authority, policy, template):
+    """The Team's current approved version of each skill ``template`` selects (a missing one is left out)."""
     binding = policy.template
     actor = authority.actors.get(binding.agent_oid)
     if (actor is None or actor.team != binding.team_id or actor.oid != binding.agent_oid
@@ -91,10 +90,27 @@ def _skills(authority, policy, template):
         actor, binding.team_id, tuple(item.name for item in template.skills),
         schema_version="fa-approved-skill-catalog-v2",
     )
-    refs = tuple(TemplateSkill(name=item.name, version_id=item.version_id, sha256=item.sha256,
-                              metadata_sha256=item.metadata_sha256) for item in catalog.entries)
+    return tuple(TemplateSkill(name=item.name, version_id=item.version_id, sha256=item.sha256,
+                               metadata_sha256=item.metadata_sha256) for item in catalog.entries)
+
+
+def _skills(authority, policy, template, *, current=False):
+    """``template`` once its selected skill versions are the Team's approved ones. ``current`` (an alert turn, which
+    opens its own conversation; ADR-0028) takes the current approved version of each selected skill instead."""
+    if not template.skills:
+        return template
+    refs = _approved_refs(authority, policy, template)
+    if current and tuple(ref.name for ref in refs) == tuple(item.name for item in template.skills):
+        return type(template).model_validate({**template.model_dump(), "skills": refs})
     if refs != template.skills:
         raise Problem(409, "PROFILE_SELECTION_SOURCES_CHANGED", "the original selected Team skills changed")
+    return template
+
+
+def _same_selection(selected, captured):
+    """An alert conversation keeps its selection with newer approved skill versions; ``_skills`` checks those."""
+    return (selected.model_dump(mode="json", exclude={"skills"}) == captured.model_dump(mode="json", exclude={"skills"})
+            and tuple(item.name for item in selected.skills) == tuple(item.name for item in captured.skills))
 
 
 def resolve_capture(control, authority, principal, command, *, conversation=None):
@@ -126,13 +142,14 @@ def resolve_agent_capture(control, authority, principal, recipient, command, *, 
                             require_submit=require_submit)
 
 
-def resolve_routine_capture(control, authority, command, *, conversation, authorize):
-    """The checked producer/definition callback replaces owner identity, not the original capture rules."""
+def resolve_routine_capture(control, authority, command, *, conversation, authorize, current_skills=False):
+    """The checked producer/definition callback replaces owner identity, not the original capture rules.
+    ``current_skills``: an alert turn, which opens its own conversation, takes the current approved skill versions."""
     command = NativeAgentCommand.model_validate_json(command.model_dump_json())
     if command.attachments or command.files:
         raise Problem(422, "NATIVE_ROUTINE_INVALID", "routine input uses its approved text and trigger data")
     return _resolve_capture(control, authority, None, command, conversation=conversation,
-                            require_submit=authorize)
+                            require_submit=authorize, current_skills=current_skills)
 
 
 def resolve_continuation_capture(control, authority, principal, original, command, conversation):
@@ -192,7 +209,7 @@ def system_prompt_inputs(control, authority, principal):
         grants = capture(
             template.settings.capabilities, () if head is None else head.command.template.settings.capabilities,
             None if head is None else head.selection_id, runtime_grants(control.runtime))
-        connectors = resolve_connectors(control, policy, template, None)
+        connectors = resolve_connectors(control, policy, template)
         grants = turn_grants(grants, () if connectors is None else connectors.grants)
         role = captured_role_prompt(control.store, policy, template.role.profile)
         return template, None if head is None else head.selection_id, grants, role
@@ -201,7 +218,7 @@ def system_prompt_inputs(control, authority, principal):
     return _read_conflicts(lambda: control.store.consistent_read(read), phase="system_prompt")
 
 
-def _resolve_capture(control, authority, principal, command, *, conversation, require_submit):
+def _resolve_capture(control, authority, principal, command, *, conversation, require_submit, current_skills=False):
     require_submit()
     if authority is None or authority.runtime is not control.runtime:
         raise Problem(503, "AGENT_TEMPLATE_DISABLED", "the original settings and source readers are required")
@@ -225,9 +242,9 @@ def _resolve_capture(control, authority, principal, command, *, conversation, re
             selection_id, template = conversation.capture.profile_selection_id, conversation.capture.template
             if selection_id is not None:
                 original = read_selection(control.store, policy, selection_id)
-                if original.command.template != template:
+                if not _same_selection(original.command.template, template):
                     raise Problem(409, "NATIVE_CAPTURE_CHANGED", "the original conversation selection differs")
-        _skills(authority, policy, template)
+        template = _skills(authority, policy, template, current=current_skills)
         settings = template.settings
         if command.attachments and settings.text_attachment_profile is None:
             raise Problem(403, "ATTACHMENTS_DISABLED", "the original settings do not enable source attachments")
@@ -254,7 +271,7 @@ def _resolve_capture(control, authority, principal, command, *, conversation, re
             role_prompt=captured_role_prompt(control.store, policy, template.role.profile),
             attached_text=attached, count_tokens=control.runtime.dep.memory._count,
             team_memory=team_memory_capture(policy.template.tenant_id, policy.template.team_id),
-            connectors=resolve_connectors(control, policy, template, None if conversation is None else conversation.capture),
+            connectors=resolve_connectors(control, policy, template),
         )
         require_submit()
         return NativeSubmit(command=command, capture=value).capture if isinstance(command, InstructionSubmit) else value

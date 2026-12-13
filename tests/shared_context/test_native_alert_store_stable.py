@@ -14,13 +14,13 @@ import pytest
 
 from shared_context.behavior_native_turn_wire import NativeRead, NativeRoutineSubmit
 from shared_context.native_routine_wire import NativeRoutineOrigin, store_stable
-from instruction_flow_helpers import instruction_models  # noqa: F401  fixture
-from test_native_alert_ingress import (  # noqa: F401  fixtures
+from instruction_flow_helpers import instruction_models  # fixture
+from test_native_alert_ingress import (  # fixture
     INSTRUCTION, SCOPE, VM, WEBHOOK, alert, alert_api, alert_responses, bind, jwk_client, native_api, post,
     responses_api, routine_api, signing_key, synthetic_standing_v1, token, view_of, webhook_token)
-from test_native_responses import responses  # noqa: F401  fixture
+from test_native_responses import responses  # fixture
 from test_native_routine_wire import routine_origin
-from test_native_turns import IDENTITY, local_env, native_retry_policy  # noqa: F401  fixtures
+from test_native_turns import IDENTITY, local_env, native_retry_policy  # fixture
 
 
 def as_numbers_return(value):

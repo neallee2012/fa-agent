@@ -187,8 +187,10 @@ def test_each_agent_connector_switch_reads_and_writes_only_that_agent(connectors
 
     def shown(revision, on):
         return {"schema_version": "fa-console-agent-connectors-v1", "revision": revision,
-                "applies_to": "new-conversations-only", "can_manage": True,
-                "connectors": [{"connector_id": "teams", "display_name": "Microsoft Teams", "on": on}]}
+                "applies_to": "next-turns", "can_manage": True,
+                "connectors": [{"connector_id": "teams", "display_name": "Microsoft Teams", "on": on},
+                               {"connector_id": "arm", "display_name": "Azure Resource Manager", "on": True},
+                               {"connector_id": "github", "display_name": "GitHub", "on": True}]}
 
     assert read(c.headers) == shown(0, True) and read(a_headers) == shown(0, True)
     off = post("b" * 32, 0, ["teams"])

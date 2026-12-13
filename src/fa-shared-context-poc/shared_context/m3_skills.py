@@ -12,8 +12,8 @@ from pydantic import Field, TypeAdapter, field_validator, model_validator
 from .behavior_wire import Digest, Identifier, WireModel
 from .errors import Problem
 from .m3_models import (
-    ArtifactDocument, ArtifactVersion, SkillPurpose, SkillResources, SkillToolRequirement, SkillToolRequirements,
-    VersionId, check_artifact_source, policy_text_is_visible,
+    PACK_SKILL_BOUNDS, ArtifactDocument, ArtifactVersion, SkillPurpose, SkillResources, SkillToolRequirement,
+    SkillToolRequirements, VersionId, check_artifact_source, policy_text_is_visible,
 )
 
 if TYPE_CHECKING:
@@ -61,7 +61,8 @@ class SkillEntry(WireModel):
     kind: Literal["skill"] = "skill"
     version_id: VersionId
     sha256: Digest
-    byte_length: Annotated[int, Field(ge=1, le=8192)]
+    # A toolbox skill pack's SKILL.md may reach 16 KiB; storage still holds every other skill to 8192.
+    byte_length: Annotated[int, Field(ge=1, le=PACK_SKILL_BOUNDS.body_bytes)]
     team: Identifier
     source: Literal["m3-human-approved-artifact"] = "m3-human-approved-artifact"
     source_work: Identifier | None = Field(default=None, exclude_if=lambda value: value is None)

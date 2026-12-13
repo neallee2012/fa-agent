@@ -7,6 +7,11 @@ An Agent without a registered relay, or an owner without a ``TeamsReach`` row, e
 
 ``CardNotice`` lives in the Team data Table partition ``TeamsPending`` uses, never on the HITL control guard row, so a
 report cannot conflict with a decision on the same card. It is created once and changed only by ETag compare-and-swap.
+
+ADR-0028 step 2: a detached card's turn ends without waiting, so no Hosted reports it. The API claims its notice itself
+right after ``/pending`` saves the card (``announce``), at once rather than after 60 s; the same one row means a card
+reused by a retry, or a resent create, sends nothing more. A card whose notice alone would not show it in full is
+refused before it exists (``refuse_unshown``).
 """
 
 import hashlib
@@ -37,7 +42,7 @@ from .native_hitl_wire import (
     CARD_NOTICE_ENV, CARD_NOTICE_PATH, NATIVE_HITL_ERRORS, NATIVE_HITL_PREFIX, card_notice_enabled,
 )
 from .native_teams_reach import NOTIFY_RELAYS_ENV, TeamsReach, notify_relays, reach_key
-from .native_teams_relay import CHAT_PARTITION, teams_relay_agents
+from .native_teams_relay import CHAT_PARTITION, NOTICE_WAITS, teams_relay_agents
 
 # Neal 2026-12-03 21:00: a background card waits this long before Teams hears of it.
 WAITED = timedelta(seconds=60)
@@ -148,12 +153,16 @@ def visible(value):
                    for char in value)
 
 
+def shown_arguments(card):
+    """The arguments as canonical JSON (``canonical_bytes``): the exact material the card's digest binds."""
+    return json.dumps(card.arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
 def notice_text(cards, more, workbench_url):
     """The text the relay sends for these fields (ADR-0020 section 3 「看得見」)."""
     blocks = [NOTICE_HEAD.format(count=len(cards) + more)]
     blocks += [NOTICE_CARD.format(index=index, tool=visible(card.tool), target=visible(card.target),
-                                  minutes=card.minutes_left, code=card.code,
-                                  arguments=visible(json.dumps(card.arguments, ensure_ascii=False)))
+                                  minutes=card.minutes_left, code=card.code, arguments=visible(shown_arguments(card)))
                for index, card in enumerate(cards, 1)]
     if more:
         blocks.append(NOTICE_MORE.format(more=more))
@@ -188,6 +197,15 @@ def workbench_url(environ):
             or len(raw) > 512 or any(character.isspace() for character in raw)):
         raise ValueError(WORKBENCH_URL_ENV + " must be an https URL without credentials, query or fragment")
     return raw
+
+
+def owner_reference(hitl, records, principal, relay, agent_id):
+    """The owner's stored personal-chat address for this relay, or None before the owner wrote to it."""
+    owner = hitl.resolve_agent(agent_id).human_oid
+    reach = TeamsReach(records, CHAT_PARTITION.format(tenant=principal.tenant_id, team=principal.team), agent_id,
+                       reach_key(relay.relay_oid, agent_id, owner))
+    stored, _ = reach.load()
+    return None if stored is None else stored["reference"]
 
 
 class NotifyRelayClient:
@@ -238,8 +256,8 @@ class CardNotices:
     def _waiting(self, principal, pid):
         """The card's readback while it still waits for the owner; the Agent's own card only (``read`` checks it)."""
         view = self.hitl.read(principal, pid)
-        if view.pending.command.wait != "background":
-            raise Problem(409, "CARD_NOTICE_NOT_BACKGROUND", "only a background approval card is announced")
+        if view.pending.command.wait not in NOTICE_WAITS:
+            raise Problem(409, "CARD_NOTICE_NOT_BACKGROUND", "only a background or detached approval card is announced")
         if view.expired:
             raise Problem(410, "NATIVE_HITL_EXPIRED", "the original waiting window has expired")
         if view.attention is None:
@@ -274,7 +292,8 @@ class CardNotices:
             raise Problem(403, "NATIVE_HITL_AGENT_ONLY", "only the Agent waiting on the card reports it")
         view = self._waiting(principal, pid)
         now = view.observed_at
-        if now - view.pending.created_at < WAITED:
+        # A detached card's turn is already ending: nobody would report it again after the wait.
+        if view.pending.command.wait == "background" and now - view.pending.created_at < WAITED:
             return CardNoticeReply(state="not_yet"), 0
         left = view.pending.expires_at - now
         agent_id = view.pending.command.action.call.agent_id
@@ -328,14 +347,6 @@ class CardNotices:
             log.warning("FA_CARD_NOTICE_LEASE_SPENT attempt=%d", attempt)
             return False
         return True
-
-    def _reference(self, principal, relay, agent_id):
-        """The owner's stored personal-chat address for this relay, or None before the owner wrote to it."""
-        owner = self.hitl.resolve_agent(agent_id).human_oid
-        reach = TeamsReach(self.records, CHAT_PARTITION.format(tenant=principal.tenant_id, team=principal.team),
-                           agent_id, reach_key(relay.relay_oid, agent_id, owner))
-        stored, _ = reach.load()
-        return None if stored is None else stored["reference"]
 
     def _merge(self, principal, trigger, now):
         """ADR-0020 section 5 step 4: the Agent's other background cards that have waited 60 s, have a minute left,
@@ -393,7 +404,7 @@ class CardNotices:
                 return
             agent_id = view.pending.command.action.call.agent_id
             relay = self.relays.get(agent_id)
-            reference = None if relay is None else self._reference(principal, relay, agent_id)
+            reference = None if relay is None else owner_reference(self.hitl, self.records, principal, relay, agent_id)
             if reference is None:
                 self._give_up(principal, pid, attempt, "no_reference")
                 return
@@ -407,7 +418,8 @@ class CardNotices:
             # Before merging: a stale claim must not create claims on other cards it will never send.
             if not self._still_ours(principal, pid, attempt):
                 return
-            views = [view, *self._merge(principal, view, now)]
+            # The merge scan is bounded by the background wait; a detached card is announced on its own, at once.
+            views = [view, *(self._merge(principal, view, now) if view.pending.command.wait == "background" else ())]
             claims = {item.pending.pending_id: attempt if item is view else 1 for item in views}
             cards = {item.pending.pending_id: NoticeCard(
                 code=approval_code(item.pending.pending_id), tool=item.pending.command.action.tool,
@@ -438,6 +450,30 @@ class CardNotices:
             log.warning("FA_CARD_NOTICE_UNSETTLED code=%s", type(error).__name__)
 
 
+    def announce(self, principal, pid):
+        """ADR-0028 step 2: claim and send a detached card's notice right after ``/pending`` saved it, or its
+        reconcile read it back. Never raises: the card is already saved and stays in the workbench's attention list
+        whatever happens here."""
+        try:
+            _, attempt = self.report(principal, pid)
+        except Problem as error:
+            log.warning("FA_CARD_NOTICE_UNSETTLED code=%s", error.body["error"]["code"])
+            return
+        except Exception as error:  # the type only, as in deliver
+            log.warning("FA_CARD_NOTICE_UNSETTLED code=%s", type(error).__name__)
+            return
+        if attempt:
+            self.deliver(principal, pid, attempt)
+
+    def refuse_unshown(self, action):
+        """ADR-0028 step 2: before a detached card exists, refuse one whose notice alone would not show it with its
+        code, by the same ``fit`` its notice uses, at the card's longest ``minutes_left``."""
+        card = NoticeCard(code="000000", tool=action.tool, target=action.target, arguments=action.arguments,
+                          minutes_left=self.hitl.wait_seconds["detached"] // 60)
+        if not fit({"card": card}, self.workbench):
+            raise Problem(413, "NATIVE_HITL_CARD_TOO_LARGE", "the card's notice would not show its full arguments")
+
+
 def install_card_notice_routes(app, composition, *, environ=None, records=None, credential=None, relay_transport=None):
     environ = os.environ if environ is None else environ
     if not card_notice_enabled(environ):
@@ -455,6 +491,8 @@ def install_card_notice_routes(app, composition, *, environ=None, records=None, 
             raise ValueError(NOTIFY_RELAYS_ENV + " requires the API managed identity")
         sender = NotifyRelayClient(credential, relay_transport)
     service = CardNotices(hitl, records, relays=relays, sender=sender, workbench=workbench_url(environ))
+    # native_hitl_api's /pending, installed earlier, finds it here when a detached card is created.
+    app.state.card_notices = service
     identity = _principal_dependency(composition.verifier)
 
     @app.post(NATIVE_HITL_PREFIX + CARD_NOTICE_PATH)

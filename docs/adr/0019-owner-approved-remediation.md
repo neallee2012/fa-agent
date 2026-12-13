@@ -235,8 +235,8 @@ FA 已經有一套「用主人帳號連外部服務」的機制，第一個用�
   - ARM MCP 文件也寫「Client-side tool approvals and Azure authorization serve different purposes」[文件，governance]。
 - **排程與告警回合**：
   - 預設也出卡等真人。
-  - 卡片 600 秒過期（`FA_NATIVE_HITL_TTL_SECONDS`，`native_hitl_wire.py:24,134`）[原始碼]。
-  - FA 目前不會主動通知真人有卡片在等（SRE 對照缺口 7：主動通知），沒人看就過期。
+  - 卡片期限由 API 的 `FA_NATIVE_HITL_TTL_SECONDS` 決定（`native_hitl_wire.py:25,135`、`native_hitl.py:497`）[原始碼]；12-03 寫本節時是 600 秒，各環境現在的值見 [ADR-0020](0020-pending-card-notify.md) 「現況」第 6 點。
+  - 寫本節時 FA 不會主動通知真人有卡片在等（SRE 對照缺口 7），沒人看就過期；之後由 [ADR-0020](0020-pending-card-notify.md) 補上 Teams 通知。
   - **過期不執行，記為 EXPIRED**（V6，[dev 實測，12-03]）。效果和拒絕一樣：不送出、不重試。但紀錄是 `NATIVE_HITL_EXPIRED`，不是 `NATIVE_HITL_HUMAN_DENIED`，助理回覆也寫「不是人類否決」。
   - 工作台用私有 bridge 時沒有即時推送：排程回合的卡片要按「更新全 Team 待辦」或重新載入頁面才看得到 [dev 實測，12-03]。
 
@@ -370,7 +370,7 @@ V1 若失敗（toolbox 接不上 ARM MCP，或 OAuth 走不通），Azure 資源
   - 拿掉 RBAC：最多約 10 分鐘 [文件紀錄，ADR-0017 依據第 11 列]。
 - **費用**（推論，未查帳單）：
   - ARM MCP 本身收不收費，[未確認]。
-  - 小 MCP 用 ACA consumption、`minReplicas 0`，閒置時不收費 [文件紀錄，ADR-0017 第 7 節]。
+  - 小 MCP 用 ACA consumption、`minReplicas 0`，閒置時不收費 [文件紀錄，ADR-0017 第 7 節]。2026-12-09 起 stage 與 dev 的 aksmcp 都改成 `minReplicas 1`，因為冷啟動會讓整個回合拿不到工具（ADR-0017 第 8 節）。
   - dev 待驗：demo VM 約每天 2.3 美元，AKS 開著約每天 1～2 美元；真模型原估 10～15 回合，每回合約 1 美元以內（估計）。實際跑了 18 回合（A 15、B 3），V6 超出上限約 2～3 個，總協調已知會 Neal。
   - 12 月停損是整個訂用帳戶月累計 USD 800，執行前先讀一次。
 

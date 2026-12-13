@@ -620,6 +620,10 @@ class NativeRoutineService:
         principal.require(scope.team_id, "execute")
         control = self.owner.for_agent(scope.target.agent_id).runtime.work_policy
         if control.store.read_record(routine_key(control, "intent", command.request_id)) is None:
+            # ADR-0028 step 2: an executor turn's RID is fixed by its card and saved by the executor, not a routine.
+            executor = getattr(self.owner, "detached_executor", None)  # FA_NATIVE_HITL_DETACHED_EXECUTOR
+            if executor is not None and (current := executor.check(control, scope.target.agent_id, command)) is not None:
+                return current
             # ADR-0018: an alert turn is a routine turn of its binding, whose intent is in the Team's store.
             from .native_alerts import NativeAlertService, alert_ingress_settings
             settings = alert_ingress_settings()
@@ -680,6 +684,26 @@ class NativeRoutineService:
             raise Problem(503, "NATIVE_ROUTINE_UNCONFIRMED",
                           "the original environment is not ready; its routine was not resubmitted",
                           request_id=rid, environment_code=error.body["error"]["code"]) from None
+
+    def _session_now(self, composition, raw_client, agent_id, current, rid, unconfirmed):
+        """An alert's or executor turn's Agent session; after a release, moved in this request as a due routine would
+        be (2d-i). Without the enforced guard a changing environment is 503 ``unconfirmed``: nothing is sent yet."""
+        from .behavior_native_sessions import native_sessions
+        from .behavior_native_turn_wire import NativeEnvironmentCommand
+
+        sessions = native_sessions(composition)
+        try:
+            return sessions.current(raw_client, checked_since=monotonic())
+        except Problem as error:
+            if error.body["error"]["code"] not in {"NATIVE_SESSION_CHANGED", "AGENT_VERSION_FOLLOWING"}:
+                raise
+            if not sessions.guard.enforce:
+                raise Problem(503, unconfirmed, "the Agent's environment is changing; not sent yet") from None
+        version = sessions.selected_version(raw_client)
+        command = NativeEnvironmentCommand(
+            request_id=material_digest({"routine_environment": agent_id, "version": version}),
+            expected_agent_version=version, idle_only=True)
+        return self._switched(sessions, raw_client, command, current, rid)
 
     def trigger(self, clock, agent_id, command):
         from .behavior_team_registry import resolve_agent_scope
@@ -790,7 +814,7 @@ class NativeRoutineService:
             request_id=run.rid, conversation_id=definition.conversation_id, content=definition.content,
             model=home.capture.model.id)
         # Settings come from the conversation the owner approved the routine in, never the Team's current
-        # new-conversation template: role, skills, capabilities, connectors and channel stay the approved ones.
+        # new-conversation template: role, skills, capabilities and channel stay the approved ones.
         capture = resolve_routine_capture(
             control, composition.assistant.authority, submitted, conversation=home, authorize=current)
         return self._reserve(control, run.agent_id, definition, NativeRoutineSubmit(

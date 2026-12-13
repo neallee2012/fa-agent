@@ -10,7 +10,7 @@
 | 在助理 VM 裡跑一個本機（stdio）MCP server | 加 `tool_catalog/*.json`，並把執行檔裝進 Hosted 映像 | 要，重建映像並發布新的 Hosted 版本 |
 | 寫一個 skill（流程說明） | 「Agent Team 設定」→ Team Skills → 新增，再由 Team 主人批准 | 不用 |
 | 裝 plugin | FA 沒有 plugin 機制，見下方「Plugin」 | — |
-| 接一個用 Entra OAuth 登入的服務（像 Teams） | 在 connector registry 加一筆 | 要改程式，也要 Entra app |
+| 接一個用 OAuth 登入的服務（像 Teams 用 Entra、GitHub 用 GitHub App） | 在 connector registry 加一筆 | 要改程式，也要該服務的 OAuth app |
 
 `azd up` 不需要 Microsoft Teams、Work IQ 或 GitHub。部署完成時 Team MCP 是開的（還沒有任何 server），connector 是關的。
 
@@ -81,7 +81,7 @@ FA 沒有 plugin 機制。Copilot SDK 的 plugin 目錄在 FA 是關的（`plugi
 
 ## Connector
 
-connector 是用 Entra OAuth 代 Team 主人登入外部服務的 MCP。每個 Team 有自己的 toolbox `fa-connector-{team}-{connector}`，讀和寫分成兩個 entry，各自設批准（`shared_context/team_connector_wire.py:1-7`）。registry 有 Microsoft Teams（經 Work IQ MCP）與 Azure Resource Manager（ARM MCP，[ADR-0019](adr/0019-owner-approved-remediation.md)），見 `shared_context/connector_registry.py`。GitHub connector 還在設計（[設計](connector-design.md)），程式裡沒有。
+connector 是用 OAuth 代 Team 主人登入外部服務的 MCP。每個 Team 有自己的 toolbox `fa-connector-{team}-{connector}`，讀和寫分成兩個 entry，各自設批准；server 沒有寫入工具時只有讀取 entry（`shared_context/team_connector_wire.py` 檔頭）。registry 有 Microsoft Teams（經 Work IQ MCP）、Azure Resource Manager（ARM MCP，[ADR-0019](adr/0019-owner-approved-remediation.md)），兩者用 Entra app；以及 GitHub（GitHub 遠端 MCP 的 `/readonly`，只有讀取 entry，用 Team 主人自建的 GitHub App，[ADR-0025](adr/0025-sre-peripherals-github.md)，未在 dev 驗證），見 `shared_context/connector_registry.py`。
 
 ### 開啟 Teams connector
 
@@ -96,7 +96,7 @@ connector 是用 Entra OAuth 代 Team 主人登入外部服務的 MCP。每個 T
    後兩件和 Team MCP 新增金鑰 connection 用的是同一套。azd 環境預設 `FA_ENABLE_TEAM_MCP_CONNECTIONS=true`，已經有了（`deploy/azd/profile.py:106-111`、`infra/azd/main.bicep:82-83,262`）。
 2. Team 主人在「Agent Team 設定」→「Connectors」加入 Teams，貼一次 client secret。secret 只經過送往 API 的那一個請求，由 API 寫進 Foundry 的 OAuth connection。沒設 client ID 時，加入會回 `TEAM_MCP_CONNECTION_CREATE_UNAVAILABLE`（`shared_context/team_connector.py:100-103`）。
 3. 把這個 connection 的 redirect URI 加進 Entra app。redirect URI 由 Foundry 指定（`shared_context/team_mcp.py:260-261`），格式像 `https://global.consent.azure-apim.net/redirect/<id>`，每條 connection 的 `<id>` 不同。connection 名稱每個 Team 固定一個（`shared_context/team_connector.py:36-38`），所以每個 Team 第一次加入時做一次。這是改 Entra app 的租用戶寫入，要有該 app 的擁有者或管理員權限。依據是 dev 10-10 的實跑：新 connection 的 redirect 不在 app 裡，要另外加進去（[紀錄](progress.md#connector-m1-dev-1010)）；FA 程式不會替你加，其他租用戶是否一樣沒有驗證過。
-4. 加入後，Team 的每位助理預設都帶這個 connector（`shared_context/team_connector_narrowing.py:1-7`）；不想讓某位助理用，到它的 ⚙ →「MCP」關掉，只影響之後的新對話。同意是每位助理各自的（`shared_context/team_connector.py:5-6`）：
+4. 加入後，Team 的每位助理預設都帶這個 connector（`shared_context/team_connector_narrowing.py:1-7`）；不想讓某位助理用，到它的 ⚙ →「MCP」關掉，從它每段對話的下一則訊息起生效。同意是每位助理各自的（`shared_context/team_connector.py:5-6`）：
    - 還沒同意的助理，在工作台由真人送出的回合裡，回合一開始、模型還沒動之前列工具時就會出「需要連線」卡，不管這則訊息要不要用 Teams（`shared_context/native_toolbox.py:680-693`）。回合停在卡上等主人。主人在卡上的連結同意後按「我連好了，繼續」，同一回合接著跑；之後這位助理的對話不再問。
    - 按「先不用」，這個對話之後的回合不再出卡，Teams 工具只回報尚未連線，其他工具照常。這個決定隨對話存在 API 的 `consent-declined` 紀錄裡（Agent、對話、toolbox 為 key），換版本或 VM 重啟後仍有效；同一個對話內不能撤回；主人在其他對話連好 Teams 後，這個對話的 Teams 工具也會變成可用（連線每位 Agent 一份）；若仍未連線，新對話會再出卡。VM 程序內另有 `_DECLINED` 只省一趟來回（`shared_context/native_toolbox.py`）。
    - 已同意的連線被撤銷時，會出同一種卡，要求重新連線（呼叫工具時見 `shared_context/native_toolbox.py:809-818`）。
@@ -113,10 +113,10 @@ connector 是用 Entra OAuth 代 Team 主人登入外部服務的 MCP。每個 T
 ### 加一種新的 connector
 
 - **服務用金鑰驗證**：不需要 connector，用上面的 Team MCP。
-- **服務用 Entra OAuth**：在 [`connector_registry.py`](../src/fa-shared-context-poc/shared_context/connector_registry.py) 仿照 `TEAMS` 加一個 `ConnectorRef`，放進最後一行的 `CONNECTORS`：
+- **服務用 OAuth（自帶 OAuth app）**：在 [`connector_registry.py`](../src/fa-shared-context-poc/shared_context/connector_registry.py) 仿照 `TEAMS`（Entra）或 `GITHUB`（其他服務）加一個 `ConnectorRef`，放進最後一行的 `CONNECTORS`：
   - `id`：小寫英數，16 字內；`server_url`：https。
-  - `authentication`：`CustomOAuth2`，`app_setting` 是 API 環境變數名稱，格式 `FA_CONNECTOR_<名稱>`，以及 scopes。這是目前唯一的驗證方式（`connector_registry.py:37-43`）；Foundry 代管 OAuth（例如 GitHub 的 `foundrygithubmcp`）還不支援。
-  - `read`、`write`：各一個 toolbox entry，列出工具與預設批准。一個工具只能是讀或寫；兩邊都沒列的工具不開放。
+  - `authentication`：`CustomOAuth2`，`app_setting` 是 API 環境變數名稱，格式 `FA_CONNECTOR_<名稱>`，以及 scopes。不填端點時是 Entra app：URL 依登入者的 tenant 組，client ID 要是 GUID；不是 Entra 的服務填 `authorization_url`、`token_url`（可再填 `refresh_url`，沒填等於 token URL），client ID 只檢查英數與 `.`（`connector_registry.py` 的 `CustomOAuth2`、`team_connector.py` 的 `_ensure_connection`）。這是目前唯一的驗證方式；Foundry 代管 OAuth（例如 GitHub 的 `foundrygithubmcp`）還不支援。
+  - `read`、`write`：各一個 toolbox entry，列出工具與預設批准。一個工具只能是讀或寫；兩邊都沒列的工具不開放。server 沒有寫入工具時 `write=None`，變更就不帶 `write_approval`，工作台也不顯示寫入批准。
   - `revoke_url`、`disclosure`：工作台卡片顯示的撤銷入口與資料範圍說明。
 
   Connectors 頁會列出 registry 的每一項（`shared_context/team_connector.py` 的 `view`），撤銷提示的文字沒有對應時用通用說明。接著照「開啟 Teams connector」設環境變數，並為新的 connector 補測試（參考 `tests/shared_context/test_team_connector_api.py`）。只改設定不能新增 connector：API 會拒絕 registry 裡沒有的 `connector_id`（`shared_context/team_connector_wire.py:62-67`）。新 connector 還沒有人實際做過。

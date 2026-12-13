@@ -18,7 +18,6 @@ from shared_context.native_card_notice import WORKBENCH_URL_ENV
 from shared_context.native_image_wire import NativeImageContent, NativeTurnImages
 from shared_context.native_teams_relay import AGENTS_ENV, ENABLED_ENV, IMAGES_ENV, IMAGES_PATH
 from shared_context.native_teams_relay import TeamsRelay
-from test_native_alert_suggestion_card import alerted, pick_rid
 from test_native_result_notice import TURN, allow, notified_case
 from test_native_teams_relay import RELAY, STRANGER, complete, relay_case, rid
 from test_native_responses_api import responses_api
@@ -432,18 +431,3 @@ def test_a_background_allow_that_carries_the_result_names_the_turns_images(respo
     assert reply["state"] == "done" and reply["confirm"] == [TURN]
     assert reply["images"] == image_refs([SMALL], turn=TURN)
     assert hosted.asked == [("images", TURN)]
-
-
-# A suggestion press's turn is not the one its message started, so its images name that turn the same way.
-
-
-def test_a_suggestion_press_names_its_turns_images_and_the_relay_reads_them_by_request_id(responses_api, signing_key,
-                                                                                          monkeypatch, hosted):
-    c = alerted(responses_api, signing_key, monkeypatch, **{IMAGES_ENV: "1"})
-    assert c.press().json()["card"] == "sent"
-    complete(c.env, pick_rid(), DONE)
-    hosted.stored[pick_rid()] = [SMALL]
-    assert c.press().json() == {"state": "done", "text": DONE, "card": "sent",
-                                "images": image_refs([SMALL], turn=pick_rid())}
-    reply = fetch(c, signing_key, version(SMALL), activity="press-1", request_id=pick_rid())
-    assert reply.status_code == 200 and base64.b64decode(reply.json()["png_base64"]) == SMALL

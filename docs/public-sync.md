@@ -35,6 +35,7 @@
 | `.github/workflows/`（整個目錄） | 推送 workflow 檔需要 Workflows 權限，只開 Contents 的權杖推不上去；`public-sync.yml`、`deploy-staging.yml` 也只對私有 repo 與 Neal 的 stage 有意義 |
 | `.claude/` | 本機 agent 設定 |
 | `deploy/dev/`（整個目錄） | 作者 dev 環境的部署 profile 與已安裝的 runtime 配置，全是 dev 識別資訊，沒有替換規則（Neal 2026-10-19 決定加 dev profile） |
+| `docs/handoff/`（整個目錄） | 內部工作筆記與腳本，含真實的租戶與資源識別資訊，沒有替換規則（總協調 2026-12-13 決定） |
 
 所以公開 repo **沒有任何 CI workflow**。也因此公開 repo 裡有兩個讀 workflow 檔的測試會失敗：`tests/shared_context/test_stage_ci_deploy_feed.py` 與 `test_stage_version_publication.py` 各一個（讀 `deploy-staging.yml`），目前沒有改。`tests/infra/test_shared_context_avm.py::test_infrastructure_workflow_compiles_without_azure_credentials_or_deployment`（讀 `validate-infrastructure.yml`）在沒有 `.github/workflows/` 目錄時改成跳過並寫明原因；私有 repo 有這個目錄，照常執行。另外 `tests/context_eval/test_context_target_eval.py::test_committed_ledger_preserves_the_historical_strict_failure_and_batch_review` 在公開副本也會失敗（`run content fingerprint differs`）：`docs/context-evaluation-status.json` 目前有 4 個 run 的內容被替換（各自記錄的 `sha256` 原樣保留），重算的指紋對不上；補強替換規則（#786）之前的匯出就已如此。
 

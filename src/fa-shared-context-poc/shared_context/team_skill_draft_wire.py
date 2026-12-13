@@ -25,9 +25,14 @@ class OwnerSkillDraftInput(WireModel):
     @field_validator("title")
     @classmethod
     def printable_title(cls, value):
-        if not value.strip() or value != value.strip() or not policy_text_is_visible(value):
-            raise ValueError("Skill names must be one printable line without surrounding spaces")
-        return value
+        return owner_title(value)
+
+
+def owner_title(value: str) -> str:
+    if (not value.strip() or value != value.strip() or len(value) > OWNER_TITLE_MAX
+            or not policy_text_is_visible(value)):
+        raise ValueError("Skill names must be one printable line without surrounding spaces")
+    return value
 
 
 def owner_material(draft: OwnerSkillDraftInput) -> dict:
@@ -49,3 +54,15 @@ def owner_artifact_id(source: OwnerArtifactSource) -> str:
 
 def owner_version_id(source: OwnerArtifactSource) -> str:
     return source.submit_sha256[:32]
+
+
+def toolbox_source(tenant_id: str, team_id: str, owner_oid: str, *, toolbox: str, name: str, skill_version: str,
+                   pack_sha256: str, purpose: str) -> OwnerArtifactSource:
+    """The owner draft of one Team toolbox skill pack: the same toolbox, skill version, files and purpose always derive
+    the same draft; a changed file or a new skill version derives another one."""
+    from .behavior_native_turn_wire import material_digest
+
+    material = {"kind": "team-toolbox-skill-v1", "toolbox": toolbox, "name": name, "skill_version": skill_version,
+                "pack_sha256": pack_sha256, "purpose": purpose}
+    return OwnerArtifactSource(kind="team-owner", tenant_id=tenant_id, team_id=team_id, owner_oid=owner_oid,
+                               submit_sha256=material_digest(material))

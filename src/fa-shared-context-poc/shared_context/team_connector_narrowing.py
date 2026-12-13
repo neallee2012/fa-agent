@@ -1,10 +1,9 @@
 """Per-Agent connector narrowing and each turn's ``ConnectorCapture``; SDK-independent.
 
 A Team connector is on for every Agent of the Team. The owner can turn one off for one Agent; that choice is one
-``AgentConnectorNarrowing`` row per Agent, replaced at each revision, and applies to that Agent's new conversations
-only. A conversation's first turn captures the Team's enabled connectors minus the Agent's disabled ones. Each later
-turn keeps those of the original connectors the Team still enables, at their current versions, so a conversation
-never gains a connector and a Team disable reaches every conversation on its next turn.
+``AgentConnectorNarrowing`` row per Agent, replaced at each revision. Every turn captures the Team's enabled
+connectors, at their current versions, minus the Agent's disabled ones, so a Team or per-Agent change reaches every
+conversation on its next turn (Neal 2026-12-08: connectors are pre-approved, so an existing conversation gains one too).
 """
 
 from typing import Annotated, Literal
@@ -96,7 +95,10 @@ def save_narrowing(control, principal, command: SelectAgentConnectors, *, attemp
 
     for attempt in range(attempts):
         try:
-            return control.store.transact(request, decide).payload["result"]
+            result = control.store.transact(request, decide).payload["result"]
+            # A replay returns the saved result, which predates applies_to=next-turns if saved before ADR-0027.
+            return AgentConnectorsView(revision=result["revision"],
+                                       disabled_connector_ids=tuple(result["disabled_connector_ids"])).model_dump(mode="json")
         except Problem as error:
             code = error.body["error"]["code"]
             if code == "BEHAVIOR_REQUEST_CONFLICT":
@@ -107,20 +109,15 @@ def save_narrowing(control, principal, command: SelectAgentConnectors, *, attemp
                 raise
 
 
-def resolve_connectors(control, policy, template, original) -> ConnectorCapture | None:
-    """This turn's connectors, read inside the turn's consistent read. ``original`` is the conversation's first
-    capture, or None for a new conversation. None when the deployment has no Team connectors or the selected
-    profile cannot compose organization tools."""
+def resolve_connectors(control, policy, template) -> ConnectorCapture | None:
+    """This turn's connectors, read inside the turn's consistent read. None when the deployment has no Team connectors
+    or the selected profile cannot compose organization tools."""
     if getattr(control.runtime, "team_connectors", None) is None or template.role.profile not in CAPABILITY_BASE_PROFILES:
         return None
     from .team_connector import current_team_connector_grants
 
     team = current_team_connector_grants(control.runtime)
-    if original is None:
-        narrowing = current_narrowing(control.store, policy)
-        off = frozenset(() if narrowing is None else narrowing.disabled_connector_ids)
-        kept = [grant for grant in team if connector_of(grant.entry_id) not in off]
-    else:
-        keep = frozenset() if original.connectors is None else original.connectors.connector_ids
-        kept = [grant for grant in team if connector_of(grant.entry_id) in keep]
+    narrowing = current_narrowing(control.store, policy)
+    off = frozenset(() if narrowing is None else narrowing.disabled_connector_ids)
+    kept = [grant for grant in team if connector_of(grant.entry_id) not in off]
     return ConnectorCapture(grants=tuple(sorted(kept, key=lambda grant: grant.entry_id))) if kept else None

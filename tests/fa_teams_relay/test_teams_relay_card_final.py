@@ -15,7 +15,7 @@ from microsoft_agents.activity import Activity
 from starlette.testclient import TestClient
 
 from test_teams_relay import API, AUDIENCE, OWNER, Credential, card_lines, decided, relay_main
-from test_teams_relay_invoke import (  # noqa: F401 (direct is a fixture)
+from test_teams_relay_invoke import (  # fixture
     ALLOWED, CARD_MESSAGE, USER, WORKING_LINES, direct, invoke_body, lines, teams_error)
 from test_teams_relay_notify import CALLER, CLIENT_ID, NOTICE, REFERENCE, RESULT, Teams
 

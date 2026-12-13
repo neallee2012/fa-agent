@@ -251,6 +251,49 @@ def test_expiry_wrong_session_and_a_new_runtime_never_invent_or_reuse_an_answer(
     asyncio.run(check())
 
 
+def _gate_for(case, **origin):
+    """The same turn with another origin: a routine (alert or schedule) or a relay source."""
+    from shared_context.native_hitl_runtime import NativeHitlRuntime
+    case.context.receipt = case.context.receipt.model_copy(update=origin)
+    gate = NativeHitlRuntime(case.context, case.client, case.gate.reviewer, clock=case.gate.clock, poll_seconds=0.005)
+    case.context.hitl = gate
+    return gate
+
+
+def test_an_alert_or_scheduled_turn_refuses_ask_user_at_once_and_saves_no_question(hitl, tmp_path):
+    """#1440: no one watches an alert or scheduled turn, so it never opens a wait that only expires."""
+    from test_native_routine_wire import routine_origin
+    case = setup_gate(hitl, tmp_path)
+    gate = _gate_for(case, routine=routine_origin())
+
+    async def check():
+        async with asyncio.timeout(1):
+            with pytest.raises(Problem) as refused:
+                await gate.user_input({"question": "Which workspace?"}, {"session_id": SID})
+        assert refused.value.body["error"]["code"] == "NATIVE_HITL_UNATTENDED"
+        assert case.client.observed == []
+        assert page(case.c, gate.turn)["references"] == []
+        await gate.close()
+    asyncio.run(check())
+
+
+def test_a_relay_turn_still_asks_the_owner(hitl, tmp_path):
+    """Another Agent's message is a background wait too, but its question reaches the owner's root task."""
+    case = setup_gate(hitl, tmp_path)
+    gate = _gate_for(case, source=object())  # any relay source: only its presence is read here
+    assert gate.wait == "background"
+
+    async def check():
+        waiting = asyncio.create_task(gate.user_input({"question": "Which colour?"}, {"session_id": SID}))
+        listed = (await _until(lambda: _questions(case)))["attention"][0]
+        assert listed["question"]["call"]["request_id"] == "rid-one" and not waiting.done()
+        waiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiting
+        await gate.close()
+    asyncio.run(check())
+
+
 async def _open_besides(case, identifier):
     value = page(case.c, case.gate.turn)
     return next((item for item in value["attention"] if item["item_id"] != identifier), None)

@@ -46,7 +46,7 @@ _GUIDANCE["AGENT_MESSAGE_RECIPIENT_DENIED"] = (
 _GUIDANCE["AGENT_MESSAGE_ARGUMENTS"] = (
     "訊息沒有送達B，也沒有任何B結果。參數不符合這個回合的工具格式；"
     "收件人只能使用列出的完整ID，內容只限公開工作摘要與明確版本的Team引用。"
-    "不得把A自己的計算或推測說成B的回覆，不要自行重送。"
+    "更正參數後只再呼叫一次；不要原樣重送同一則訊息。不得把A自己的計算或推測說成B的回覆。"
 )
 _GUIDANCE["AGENT_MESSAGE_RESULT_UNCONFIRMED"] = (
     "訊息已接收，B 的結果尚未確認。B 是否已開始處理或已完成，必須依原回條核對；"

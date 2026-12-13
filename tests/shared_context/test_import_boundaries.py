@@ -27,6 +27,7 @@ API_MODULES = {
     "shared_context.native_routine_clock": (),
     "shared_context.native_alerts": (),
     "shared_context.native_card_notice": (),
+    "shared_context.native_question_notice": (),
     "shared_context.native_result_notice": (),
     "shared_context.native_result_event": (),
     "shared_context.native_cut": (),

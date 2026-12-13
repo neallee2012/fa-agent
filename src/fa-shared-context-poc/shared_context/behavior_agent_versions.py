@@ -488,7 +488,13 @@ _ENVIRONMENT_FLAGS = frozenset({
     "FA_NATIVE_HITL_CARD_NOTICE",
     # ADR-0020 background turn's result report (README#result-notice); unset or "0" sends none.
     "FA_NATIVE_HITL_RESULT_NOTICE",
+    # ADR-0020 補充: seconds an unattended turn's question waits in Teams, 0-3600 (native_hitl_wire); unset is 0.
+    "FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS",
+    # ADR-0028 step 2: an alert or scheduled turn leaves a detached approval card; unset or "0" waits as before.
+    "FA_NATIVE_HITL_DETACHED",
 })
+# native_hitl_wire.unattended_ask_seconds's range, in canonical digits.
+UNATTENDED_ASK_SECONDS = r"0|[1-9][0-9]{0,2}|[12][0-9]{3}|3[0-5][0-9]{2}|3600"
 
 
 def _environment_shape_invalid(environment):
@@ -503,7 +509,8 @@ def _environment_shape_invalid(environment):
 
 def _flag_value_invalid(environment):
     switches = _ENVIRONMENT_FLAGS - {"FA_NATIVE_TURNS", "FA_NATIVE_HITL_TTL_SECONDS", "FA_PRIVATE_MEMORY_STORE", "TZ",
-                                     "FA_MEMORY_BACKEND", "FA_MEMORY_EXTRACTION_MODEL", "FA_NATIVE_COMPACTION_PERCENT"}
+                                     "FA_MEMORY_BACKEND", "FA_MEMORY_EXTRACTION_MODEL", "FA_NATIVE_COMPACTION_PERCENT",
+                                     "FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS"}
     return bool(any(key in environment and environment[key] not in {"0", "1"} for key in switches)
                 or "FA_NATIVE_TURNS" in environment and environment["FA_NATIVE_TURNS"] not in ACCEPTED_STATE_PROFILES
                 or environment.get("FA_MEMORY_BACKEND", "foundry") not in {"foundry", "cosmos"}
@@ -511,6 +518,8 @@ def _flag_value_invalid(environment):
                 and re.fullmatch(r"[1-9][0-9]{0,5}", environment["FA_NATIVE_HITL_TTL_SECONDS"]) is None
                 or "FA_NATIVE_COMPACTION_PERCENT" in environment  # behavior_native_turn_wire.native_compaction_threshold
                 and re.fullmatch(r"[1-9]|[1-8][0-9]|9[0-4]", environment["FA_NATIVE_COMPACTION_PERCENT"]) is None
+                or "FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS" in environment
+                and re.fullmatch(UNATTENDED_ASK_SECONDS, environment["FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS"]) is None
                 or any("\x00" in value or "\r" in value or "\n" in value for value in environment.values()))
 
 

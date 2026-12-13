@@ -137,6 +137,8 @@ Neal 2026-10-06 23:3x：「在不違反以下原則的情況下，依照評估�
   同一組版本的下一回合 bind 不再讀 `/skill-catalog`（v17 每回合約 0.63 秒）。取代 2026-10-06「bind 沿用工具清單」修訂中
   「approved skills 不變」一項：版本改變或撤銷時，API 在送出解析 capture 時（既有核對）就回 409 `PROFILE_SELECTION_SOURCES_CHANGED`，
   回合不會被收單；回合中每次讀 skill 本文照舊由 API 核對，改版或撤銷回 `SKILL_SOURCE_CHANGED`。
+  例外（2026-12-10，[ADR-0028](adr/0028-sre-as-application.md)）：告警的第一個回合開自己的對話，改取同名 skill 目前核准的版本（之後同一告警對話沿用它）；
+  skill 被撤銷時照樣 409。排程與人的對話不變。
   送出後、開始前才改版的回合，bind 不再擋，模型看得到舊目錄但讀不到本文。
 - **記憶召回提前並行**：私人／Team 記憶召回不依賴 bind、提醒與 operations 的結果，改在 bind 之前啟動、在原位置取用；
   失敗照舊處理、不重送；回合先失敗時取消未取用的召回。
@@ -1039,7 +1041,7 @@ Neal 10-23 決定：每日排程不需要接續前一天。本節取代「排程
 - 原因：stage A 的每日 routine 每天接在同一個對話，第一次模型呼叫的 input 從 189K 長到 306K tokens，runtime 估的數字沒到壓縮門檻；10-22 撞 `gpt-6.1-sol` 500K TPM 停在 `unknown`。
 - 每次執行開一個新對話：`command.conversation_id` 留空，`routine.conversation_id` 是這次的 CID。API 在保存派送意圖前決定 CID（Responses 先建平台對話），
   CID 隨意圖保存，同一 RID 的重試與重疊的時鐘都送同一 CID；RID 公式、「不補跑」、回條與 `unknown` 契約不變。
-- 設定照舊取自批准排程的那個對話（模型、role、skills、能力、connector、通道），不取 Team 目前的新對話模板；只有對話 ID 是新的、不帶歷史。
+- 設定照舊取自批准排程的那個對話（模型、role、skills、能力、通道），不取 Team 目前的新對話模板；connector 每次執行取 Team 當下啟用的（[ADR-0027](adr/0027-connectors-per-turn.md)）；只有對話 ID 是新的、不帶歷史。
 - 主人在工作台對話選單的「排程」分組看到每個排程一項「排程：內容」（2026-11-30 起；打開最近一次執行，較早的執行按需顯示在上方、各標「排程 MM-DD HH:MM」，最近 30 次），可在打開的那次對話追問；HITL 卡與提醒照原 RID 出現在那裡。
   仍需要處理的那次，批准排程的對話也顯示「排程（MM-DD HH:MM）執行中或等你處理，在『排程 …』對話」（已接單、還沒結束）或「排程（MM-DD HH:MM）需要處理，在『排程 …』對話」（`unknown`）並連過去（只給主人，不進 Agent prompt）。
 - 單向：新意圖與新回條，舊 API／Hosted 讀不懂（舊 startup 讀取回 409），release 後不能只退其中一個 image。
@@ -1496,8 +1498,11 @@ TC S1 的 `auto-no-custom-v1` 已在 live 驗收通過，改成新 native 對話
 H1 `read` 先完成既有 guard／read-set 核對，再判斷 state／decision／grant 的跨列關係。
 合法 owner 寫入穿插 GET 時回原 `BEHAVIOR_CONFLICT`，不把前後兩版混讀當成永久壞資料；
 穩定無效原件仍明拒。H2 只有在已有原 pending、已核原期限、原 call 仍活著時，
-把 **GET 的 exact 412／BEHAVIOR_CONFLICT** 留在原本等待輪詢中再次觀察。
-不重送任何 writer、不換 RID／grant／effect，不捕捉所有 412／record-invalid／5xx；期限到或取消仍停止。
+把 **GET 的 exact 412／BEHAVIOR_CONFLICT** 與 **GET 沒拿到可用回應的 5xx／NATIVE_HITL_AUTHORITY_UNAVAILABLE**
+（連線逾時、閘道 502／504、回應無法解析等；2026-12-08 起，dev 實測一次 ConnectTimeout 就結束了一張主人還沒按的批准卡）
+留在原本等待輪詢中再次觀察，最多到原期限；剛建好卡的第一次讀取也照 `_owner_reply` 短重試 `FIRST_READ_RETRIES` 次。
+不重送任何 writer、不換 RID／grant／effect，不捕捉其他 412／record-invalid／4xx 與其他 5xx 碼（如 `NATIVE_HITL_REVIEW_DENIED`）；
+期限到或取消仍停止，持續失敗會以 `NATIVE_HITL_EXPIRED` 結束。
 
 公開固定碼分開真人 `NATIVE_HITL_HUMAN_DENIED`、系統 `NATIVE_HITL_INTERRUPTED`、
 期限 `NATIVE_HITL_EXPIRED`、效果未知 `NATIVE_HITL_EFFECT_UNKNOWN`；
@@ -1832,7 +1837,7 @@ allow_rule 要真人確認精確文本，滿 20 明拒，可另選 allow_once，
 （2026-10-10 修訂，Neal 決定，對齊 [Grok Bot approvals](https://docs.x.ai/grok-bot/approvals-security-and-privacy)：對話發起的批准等人、背景批准約 10 分鐘過期。）
 批准卡與 ask_user 提問都帶 `wait`：真人自己的回合（`human_origin`）為 `interactive`，等使用者決定、畫面不顯示期限；
 API 只用 `FA_NATIVE_HITL_INTERACTIVE_TTL_SECONDS`（預設 86400 秒）當內部清理上限。排程與其他 Agent 送來的回合為
-`background`，照 `FA_NATIVE_HITL_TTL_SECONDS`（預設 600 秒）過期，過期不執行。舊紀錄沒有 `wait` 欄位，一律當 `background`。
+`background`，照 `FA_NATIVE_HITL_TTL_SECONDS`（預設 600 秒）過期，過期不執行；告警與排程回合的 ask_user 不乾等（#1440）：`FA_NATIVE_HITL_CARD_NOTICE=1` 時問題送到主人的 Teams 個人聊天，最多等 `FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS` 秒（程式預設 0，dev 設 300），沒回答就回「無法回應」；旗標關或秒數是 0 時立即回「無法回應」（ADR-0020 2026-12-06 補充）。舊紀錄沒有 `wait` 欄位，一律當 `background`。
 同對話的新訊息不會自動拒絕等待中的批准；真人訊息也不打斷背景等待。等待一分鐘後 Hosted 讀取間隔從 0.25 秒放寬到 3 秒。
 接續回合（continuation）接手原回合時，原回合還沒決定的卡片收成 `interrupted`；已有的真人決定保留。持久 pending **不是可恢復的 RAM waiter**；
 讀回 allow 或 `NativeHitlOnceGrant.uses=1` 也不是 effect dispatch。H2 才接 SDK await、
@@ -2566,6 +2571,8 @@ capture，用原 M3 批准版本／metadata hash 核定資源；模型不提供 
 改回可自行更正的 `SKILL_RESOURCE_NOT_FOUND` 並列出該 manifest 的 alias（2026-10-04 TOOL-06），其餘拒絕仍回 `NATIVE_CAPABILITY_REFUSED`。
 不合 schema 的參數（例如把資源檔名當 skill name、resource 填路徑或 URL）不送 API，改回可自行更正的
 `SKILL_RESOURCE_ARGUMENTS`；需要的 skill 不在名單時告訴使用者不可用，不改用其他 skill（2026-10-03 SK-12）。
+`read_skill` 的名稱不在本回合目錄（schema enum 擋下；有 budget 或目錄為空、schema 沒有 enum 時由 Hosted reader 擋下）同樣回可更正的
+`SKILL_NAME_ARGUMENTS`：照目錄原樣抄名稱再呼叫一次，不在目錄就告訴使用者不可用；API 的拒絕仍回 `NATIVE_CAPABILITY_REFUSED`（2026-12-12）。
 接點與分批結果見 [SK-07 ①](../src/fa-shared-context-poc/README.md#sk-07-①native-c2-批准附檔codeoffline預設關)。
 
 **2026-10-03 SK-07 ②：既有工具需求（CODE/offline，沿①預設關）。** `X-Artifact-Skill-Tools`
@@ -3444,9 +3451,11 @@ can_follow_up／reset許可、操作批准或ACK。原progress／reply格式與�
 已註冊 JSON schema 判定參數錯誤，回傳該 schema 的約束路徑／類型，讓模型能修正輸入。
 不回傳原提交值、未知 property 名稱或完整 validation exception；沿既有 1024 字元回饋上限。
 只放行本機 validator 產生的診斷，不以訊息字首或 handler 自稱「schema error」作判定。
-`read_skill`／`read_work_memory` 是例外：它們的 schema 包含當前授權 skill／claim alias，
-全部 validation 拒絕仍沿原
-`Authority refused…` 遮罩；不把撤銷／不在目錄或夾帶 path 的拒絕只呈現成普通參數錯誤。
+`read_skill`／`read_work_memory` 等 schema 帶當前授權名單的工具是例外：不回約束路徑，
+改回固定的 `Invalid arguments [TOOL_ARGUMENTS_INVALID]`（有專屬代碼時回該代碼的更正提示），
+說明沒有執行、不是權限拒絕、照名單原樣抄名稱再呼叫一次，名單上沒有就告訴使用者不可用、不改用其他。
+不在目錄的名稱和抄錯的名稱在 schema 分不出來；舊版一律回 `Authority refused…`，
+模型因此放棄調查（dev 2026-12-11、12-12 告警回合）。撤銷、換版等由 API 判定的拒絕仍是 `Authority refused`。
 
 身份／工具集合／操作權限沒有放寬。除下節明列的原話reader固定原因外，handler的`ToolFailure`、
 未知exception或可能已發生效果仍沿原遮罩與「unknown不重送」提醒，不宣稱沒有副作用；

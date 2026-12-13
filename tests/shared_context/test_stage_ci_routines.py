@@ -113,6 +113,21 @@ def test_ci_and_sync_refuse_exactly_the_compaction_percents_the_runtime_would_no
         else:
             assert not refused(environment) and not stops(ci._check_hosted, "agent", environment, 3600), value
 
+def test_ci_and_sync_accept_exactly_the_unattended_ask_seconds_the_runtime_reads_as_written():
+    """FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS: sync and ci_deploy take 0..3600 in canonical digits, which the Hosted
+    runtime reads as that many seconds; anything else they refuse before any Agent is written. Unset asks no one."""
+    from shared_context.native_hitl_wire import unattended_ask_seconds
+    ci = load_ci()
+    assert unattended_ask_seconds({}) == 0
+    for value in ("0", "1", "9", "10", "300", "999", "1000", "2999", "3000", "3599", "3600"):
+        environment = {"FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS": value}
+        assert unattended_ask_seconds(environment) == int(value), value
+        assert not refused(environment) and not stops(ci._check_hosted, "agent", environment, 3600), value
+    for value in ("3601", "4000", "9999", "-1", "0300", "00", " 300", "300s", "1e3", "3.5", "３００", ""):
+        environment = {"FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS": value}
+        assert refused(environment) and stops(ci._check_hosted, "agent", environment, 3600), value
+
+
 def test_ci_and_sync_accept_the_cosmos_memory_overlay_azd_writes():
     # ADR-0011 (deploy/azd/profile.py): private with memory on gives every assistant these two values.
     ci = load_ci()
@@ -406,3 +421,19 @@ def test_check_runs_the_alert_retry_cap_rule_and_dev_json_passes_it():
     assert dev.STAGE["api_environment"]["FA_ALERT_INGRESS"] == "1" and dev.STAGE["hosted_idle_timeout_seconds"] == 900
     dev.api_alert_retry_cap()
 
+
+def test_check_refuses_an_alert_ingress_without_the_approval_card_the_fix_now_runs_through():
+    """ADR-0028: the suggestion card is gone, so an alert's fix runs only through a detached approval card."""
+    ci = load_ci()
+    ci.use_profile(ROOT / "deploy" / "dev" / "dev.json")
+    assert ci.STAGE["api_environment"]["FA_ALERT_INGRESS"] == "1"
+    ci.api_alert_fix_path()
+    ci.STAGE["api_environment"].pop("FA_NATIVE_HITL_DETACHED_EXECUTOR")
+    with pytest.raises(SystemExit, match="缺：api_environment$"):
+        ci.check()
+    ci.STAGE["api_environment"]["FA_NATIVE_HITL_DETACHED_EXECUTOR"] = "1"
+    ci.STAGE["agents"][1]["hosted_environment"]["FA_NATIVE_HITL_DETACHED"] = "0"
+    with pytest.raises(SystemExit, match="缺：fa-context-b$"):
+        ci.api_alert_fix_path()
+    ci.STAGE["api_environment"]["FA_ALERT_INGRESS"] = "0"
+    assert stops(ci.api_alert_fix_path) is False

@@ -81,7 +81,10 @@ def use_profile(config, *, require_runtime=True):
 VERSIONS = APP / "shared_context" / "behavior_agent_versions.py"
 # Overlay keys sync checks by value, not as "0"/"1" switches (behavior_agent_versions._check_environment).
 HOSTED_VALUE_KEYS = frozenset({"FA_NATIVE_TURNS", "FA_NATIVE_HITL_TTL_SECONDS", "FA_PRIVATE_MEMORY_STORE", "TZ",
-                               "FA_MEMORY_BACKEND", "FA_MEMORY_EXTRACTION_MODEL", "FA_NATIVE_COMPACTION_PERCENT"})
+                               "FA_MEMORY_BACKEND", "FA_MEMORY_EXTRACTION_MODEL", "FA_NATIVE_COMPACTION_PERCENT",
+                               "FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS"})
+# behavior_agent_versions.UNATTENDED_ASK_SECONDS, copied: meta cannot import shared_context.
+HOSTED_UNATTENDED_ASK_SECONDS = r"0|[1-9][0-9]{0,2}|[12][0-9]{3}|3[0-5][0-9]{2}|3600"
 # native_responses_wire.ACCEPTED_STATE_PROFILES, copied: meta cannot import shared_context. v3 only from ADR-0009 3d-ii.
 HOSTED_STATE_PROFILES = frozenset({"foundry-native-v3"})
 # ADR-0009 2d-i's one switch (src README#native-2di-switch): the API's FA_NATIVE_SESSION_GUARD_ENFORCE="1" also makes
@@ -153,6 +156,7 @@ def check():
     api_capability_limit()
     api_skill_limit()
     api_alert_retry_cap()
+    api_alert_fix_path()
     realtime()
     feed_config()
     api_secrets()
@@ -509,6 +513,8 @@ def _check_hosted(name, environment, idle_timeout_seconds):
             and re.fullmatch(r"[1-9][0-9]{0,5}", environment["FA_NATIVE_HITL_TTL_SECONDS"]) is None
             or "FA_NATIVE_COMPACTION_PERCENT" in environment
             and re.fullmatch(r"[1-9]|[1-8][0-9]|9[0-4]", environment["FA_NATIVE_COMPACTION_PERCENT"]) is None
+            or "FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS" in environment
+            and re.fullmatch(HOSTED_UNATTENDED_ASK_SECONDS, environment["FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS"]) is None
             or any("\x00" in value or "\r" in value or "\n" in value for value in environment.values())):
         raise SystemExit(f"{name}: hosted_environment accepts only the keys and values Agent sync accepts "
                          f"(shared_context/behavior_agent_versions.py _ENVIRONMENT_FLAGS)")
@@ -606,6 +612,22 @@ def api_alert_retry_cap():
     if environment.get("FA_ALERT_INGRESS") == "1" and cap < idle:
         raise SystemExit(f"api_environment: FA_ALERT_INGRESS=1 needs FA_ALERT_RETRY_BACKOFF_MAX_SECONDS >= the Hosted idle "
                          f"timeout ({idle}); it is {cap}, so a stuck alert could keep the old version from being replaced")
+
+
+def api_alert_fix_path():
+    """ADR-0028: an alert's fix runs only through a detached approval card (the suggestion card is gone), so with the
+    alert ingress on the API runs the card executor and every assistant Agent's Hosted raises detached cards."""
+    environment = STAGE["api_environment"]
+    if environment.get("FA_ALERT_INGRESS") != "1":
+        return
+    missing = [] if environment.get("FA_NATIVE_HITL_DETACHED_EXECUTOR") == "1" else ["api_environment"]
+    missing += [agent.get("name", str(index)) for index, agent in enumerate(STAGE.get("agents") or [])
+                if agent.get("kind") == "assistant"
+                and (agent.get("hosted_environment") or {}).get("FA_NATIVE_HITL_DETACHED") != "1"]
+    if missing:
+        raise SystemExit("FA_ALERT_INGRESS=1 需要 api_environment 的 FA_NATIVE_HITL_DETACHED_EXECUTOR=1 與每個 assistant Agent "
+                         "hosted_environment 的 FA_NATIVE_HITL_DETACHED=1：告警的修復只走批准卡，建議卡已刪。缺："
+                         + "、".join(missing))
 
 
 def api_skill_limit():

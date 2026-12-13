@@ -15,10 +15,10 @@ from shared_context.behavior_native_turn_api import NativeTurnGateway
 from shared_context.behavior_native_turn_wire import NATIVE_REQUEST
 from shared_context.native_binding import NativeBindingStore
 import test_native_abandon_source as abandon
-from test_native_abandon_source import binding_rows  # noqa: F401 (autouse fixture)
+from test_native_abandon_source import binding_rows  # autouse fixture
 from test_native_automatic_environment import advance
 from test_native_follow_no_wake import source_calls
-from test_native_files_api import (  # noqa: F401 (fixtures)
+from test_native_files_api import (  # fixture
     file_api, file_loops, follow, instruction_models, jwk_client, local_env, native_api, signing_key,
     synthetic_standing_v1, token,
 )

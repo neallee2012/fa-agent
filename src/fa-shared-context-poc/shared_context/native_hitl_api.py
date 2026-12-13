@@ -2,6 +2,7 @@
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
 from .behavior_api import _body, _log_request_failure, _principal_dependency, _response
@@ -57,15 +58,21 @@ def _hint(publisher, service, path, principal, command, value):
 
 
 def install_native_hitl_routes(app, composition, *, environ=None):
-    enabled, ttl, interactive_ttl = hitl_settings(environ)
+    enabled, ttl, interactive_ttl, detached_ttl = hitl_settings(environ)
     if not enabled:
         return
     store = composition.runtime.store
     service = NativeHitlService(
         store, composition.verifier, clock=composition.runtime.clock, ttl_seconds=ttl,
-        interactive_ttl_seconds=interactive_ttl,
+        interactive_ttl_seconds=interactive_ttl, detached_ttl_seconds=detached_ttl,
         resolve_agent=lambda agent_id: resolve_agent_scope(store, composition.config, agent_id))
     app.state.native_hitl = service
+    # A registered Agent's app (/agents/<id>/...) has its own service over the same Team store: its allows dispatch to
+    # the one executor of the owner composition, which reads cards through the root service.
+    owner = getattr(composition, "_agent_message_owner", None) or composition
+    service.detached_executor = getattr(owner, "detached_executor", None)
+    if service.detached_executor is not None and owner is composition:
+        service.detached_executor.hitl = service
     from .native_routine_proposals import RoutineProposalDecisions
     proposals = RoutineProposalDecisions(service, composition, environ=environ)
     router = APIRouter()
@@ -89,7 +96,7 @@ def install_native_hitl_routes(app, composition, *, environ=None):
         if hasattr(value, "etag") and value.etag is not None:
             response.headers["ETag"] = value.etag
         if after is not None:
-            after(value)
+            response.background = after(value)
         return response
 
     async def no_body(request, *, queries=()):
@@ -171,7 +178,29 @@ def install_native_hitl_routes(app, composition, *, environ=None):
         command = await _body(request, NativeHitlPendingQuery)
         return await reply(request, lambda: service.consents(principal, command))
 
-    def add(path, model, *, owner, approve=None, before=None):
+    def card_notices(command):
+        """ADR-0028 step 2: the card notice service when this create is a detached card and notices are on here
+        (``native_card_notice`` installs later, only on the API itself)."""
+        return getattr(app.state, "card_notices", None) if command.wait == "detached" else None
+
+    def refuse_unshown(principal, command):
+        if command.wait == "detached" and service.detached_executor is not None:
+            from .native_detached_executor import executor_content
+            if executor_content(command.action) is None:
+                # Never shown, since the executor turn's message could never hold its action (ADR-0028 step 2).
+                raise Problem(413, "NATIVE_HITL_CARD_TOO_LARGE", "the executor turn could not carry the card's action")
+        if (notices := card_notices(command)) is not None:
+            notices.refuse_unshown(command.action)
+
+    def announce(principal, command, value):
+        """A detached card's turn ends without waiting, so the API sends its notice; never for a reused card the
+        owner already decided (its one notice row also stops a second one)."""
+        result = value.payload["result"] if isinstance(value, Record) else {}
+        if (notices := card_notices(command)) is not None and result.get("status") == "pending":
+            return BackgroundTask(notices.announce, principal, result["pending_id"])
+        return None
+
+    def add(path, model, *, owner, approve=None, before=None, background=None):
         def endpoint(reconcile):
             async def handler(request: Request, principal=Depends(identity)):
                 service._authorize(principal, owner=owner, write=not reconcile, approve=approve)
@@ -179,8 +208,13 @@ def install_native_hitl_routes(app, composition, *, environ=None):
                     raise Problem(403, "NATIVE_HITL_AGENT_ONLY", "only the original Agent can propose or close a call")
                 command = await _body(request, model, max_body_bytes=NATIVE_HITL_BODY_BYTES)
                 operation = service.reconcile if reconcile else service.submit
-                after = (None if reconcile or publisher is None
-                         else lambda value: _hint(publisher, service, path, principal, command, value))
+
+                def after(value):
+                    # A reconcile only reads back: no new hint, but a detached card whose create reply was lost
+                    # still gets its one notice (its notice row is created once).
+                    if publisher is not None and not reconcile:
+                        _hint(publisher, service, path, principal, command, value)
+                    return None if background is None else background(principal, command, value)
 
                 def run():
                     if before is not None and not reconcile:
@@ -193,7 +227,7 @@ def install_native_hitl_routes(app, composition, *, environ=None):
                                  endpoint(reconcile), methods=["POST"])
 
     add("/rules", NativeHitlRuleChange, owner=True)
-    add("/pending", NativeHitlPendingCreate, owner=False)
+    add("/pending", NativeHitlPendingCreate, owner=False, before=refuse_unshown, background=announce)
     # An allow on a routine card first writes that card's own definition, daily or interval (native_routine_proposals).
     add("/decisions", NativeHitlDecision, owner=True, before=proposals.before)
     add("/observations", NativeHitlClose, owner=False)

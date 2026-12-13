@@ -359,8 +359,8 @@ Neal：在「Agent Team 設定 → 批准規則」看不到規則細節，控制
 <a id="connectors-settings"></a>
 ## Connectors 設定頁與助理的 connector 開關（C4，2026-10-10，CODE/offline，未部署）
 
-Team 主人在左下 ⚙ →「Agent Team 設定」→ **Connectors** 加入、調整批准、停用與重新啟用 registry 裡的 connector（Microsoft Teams、Azure Resource Manager；後者的卡片寫明能讀能改的範圍等於同意帳號的 Azure 權限，撤銷說明指向 Entra 系統管理中心或拿掉該帳號的角色）；
-每位助理的 ⚙ → MCP 頂端多一個 connector 開關，只影響那位助理之後的新對話。所有權限和寫入仍由 API 決定
+Team 主人在左下 ⚙ →「Agent Team 設定」→ **Connectors** 加入、調整批准、停用與重新啟用 registry 裡的 connector（Microsoft Teams、Azure Resource Manager、GitHub；Azure Resource Manager 的卡片寫明能讀能改的範圍等於同意帳號的 Azure 權限，撤銷說明指向 Entra 系統管理中心或拿掉該帳號的角色）；
+每位助理的 ⚙ → MCP 頂端多一個 connector 開關，從那位助理每段對話的下一則訊息起生效。所有權限和寫入仍由 API 決定
 （C1 `/team-connectors/v1`、C2 `/work-policy/v1/agent-connectors`）；這頁只轉送主人的讀取和一次一個變更。
 Team MCP 分頁不變，不混入 OAuth connector 的表單。
 
@@ -368,15 +368,17 @@ bridge 給頁面的資料（`team_connectors.py`）：
 
 | 路由 | 形狀 | 內容 |
 |---|---|---|
-| `GET /api/team-connectors` | `fa-console-team-connectors-v1` | `can_manage`（目前登入有沒有 `Behavior.Approve`）；每個 connector 一張卡：`connector_id`、`display_name`、`disclosure`、`revoke_url`、`version`（讀到的 toolbox 預設版本）、`status`（`not-added`／`enabled`／`disabled`／`foreign`）、`settings`（`enabled`、`read_approval`、`write_approval`） |
+| `GET /api/team-connectors` | `fa-console-team-connectors-v1` | `can_manage`（目前登入有沒有 `Behavior.Approve`）；每個 connector 一張卡：`connector_id`、`display_name`、`disclosure`、`revoke_url`、`version`（讀到的 toolbox 預設版本）、`status`（`not-added`／`enabled`／`disabled`／`foreign`）、`settings`（`enabled`、`read_approval`、`write_approval`；沒有寫入工具的 connector 沒有 `write_approval`）；沒有寫入工具的 connector（GitHub）多 `read_only: true`，其他卡沒有這個欄位 |
 | `POST /api/team-connectors/changes` | 收 `fa-team-connector-change-v1`（API 的整份期望狀態）；回 `fa-console-team-connector-change-v1` | `request_id`、`state=applied`、`toolbox_version`、同上的卡、`original_request_resent=false` |
-| `GET`／`POST /api/agent-connectors` | 收 `fa-agent-connectors-command-v1`；回 `fa-console-agent-connectors-v1` | `revision`、`applies_to=new-conversations-only`、`can_manage`、`connectors[]`（`connector_id`、`display_name`、`on`） |
+| `GET`／`POST /api/agent-connectors` | 收 `fa-agent-connectors-command-v1`；回 `fa-console-agent-connectors-v1` | `revision`、`applies_to=next-turns`、`can_manage`、`connectors[]`（`connector_id`、`display_name`、`on`） |
 
 頁面看不到 toolbox 或 connection 名稱、client ID、secret、token、consent URL 或 connection ARM 內容。
 
 - **Teams 卡**：資料範圍說明照 API 的原文（能讀的不只 Teams，也可能包含 Microsoft 365 郵件與檔案）；狀態只寫「已加入」或
   「已停用」，連線狀態一律是「要實際使用才知道」，沒有假的綠燈。「說明」展開後寫明「已加入」不代表授權有效、每位助理各要同意一次，
   以及停用不撤銷授權、要撤銷請管理員到 Entra 系統管理中心（會影響整個組織）。讀取預設不問、寫入預設每次問。
+- **GitHub 卡**（[ADR-0025](../../../docs/adr/0025-sre-peripherals-github.md)）：只有讀取批准，沒有寫入批准的選項，確認框與批准文字也只寫讀取；
+  密碼欄寫「GitHub App 的用戶端密碼」；撤銷用通用說明，連到 GitHub 的已授權 App 頁面。
 - **第一次加入**才有用戶端密碼欄（`type=password`）。密碼只在欄位裡和那一個請求裡：按下確認就清空欄位，頁面變數、確認框、
   回應與 bridge log 都沒有它。已加入的卡不再要密碼。
 - **每個變更**（加入、批准、停用、重新啟用、助理開關）先確認一次、送一次，request ID 在送出前決定。結果不明
@@ -1187,7 +1189,7 @@ API 的 negotiate、發布事件、Bicep 與部署由「Web PubSub 即時推送�
 
 | 拿掉／改掉的邏輯 | 參考做法 | FA 現在（連線正常時） |
 |---|---|---|
-| 全 Team 待辦每 60 秒背景重掃 | Web PubSub 的目的就是「Developers no longer need to poll the server by sending repeated HTTP requests at intervals」（[JS client 說明](https://learn.microsoft.com/javascript/api/overview/azure/web-pubsub-client-readme?view=azure-node-latest)，2026-10-06 查閱）；Grok Bot 的批准卡出現在該 Bot 的對話、側欄標「Needs attention」（[settings and notifications](https://docs.x.ai/grok-bot/settings-and-notifications)，2026-10-06 查閱）。 | 載入時讀一次（等連線最多 10 秒，避免讀兩次）。新卡（`status=pending`）事件才讀一次。已決定、已回答或已結束（`hitl.closed`）的卡片依卡片 ID 從清單拿掉，不重掃；目前對話的卡也一樣拿掉，同時讀這段對話。如果拿掉時正好有一次掃描在跑，掃描結束後再讀一次，避免帶回決定前的舊卡。重複事件只處理一次，另有 5 分鐘安全讀；讀取失敗回到 60 秒重試，重連後補讀一次。 |
+| 全 Team 待辦每 60 秒背景重掃 | Web PubSub 的目的就是「Developers no longer need to poll the server by sending repeated HTTP requests at intervals」（[JS client 說明](https://learn.microsoft.com/javascript/api/overview/azure/web-pubsub-client-readme?view=azure-node-latest)，2026-10-06 查閱）；Grok Bot 的批准卡出現在該 Bot 的對話、側欄標「Needs attention」（[settings and notifications](https://docs.x.ai/grok-bot/settings-and-notifications)，2026-10-06 查閱）。 | 載入時讀一次（等連線最多 10 秒，避免讀兩次）。新卡（`status=pending`）事件才讀一次。已決定或已回答的卡片依卡片 ID 從清單拿掉，不重掃；目前對話的卡也一樣拿掉，同時讀這段對話。回合結束（`hitl.closed`）改成重讀一次清單，不依回合拿掉：不等人的批准卡（ADR-0028 第 2 步，`detached`）在回合結束後仍可決定，留在清單上，其他卡由重讀拿掉。如果拿掉時正好有一次掃描在跑，掃描結束後再讀一次，避免帶回決定前的舊卡。重複事件只處理一次，另有 5 分鐘安全讀；讀取失敗回到 60 秒重試，重連後補讀一次。 |
 | 回合進行中每秒讀一次這則狀態 | charter-agent 回合中用串流推到畫面，不輪詢（[bridge.py#L806-L853](https://github.com/MSFT-Innovation-Hub-India/charter-agent/blob/92a44cf3705a53620a9d38db54304396652b1857/desktop-client/charter_client/bridge.py#L806-L853)）。 | 3 秒一次；`turn.finished` 一到立刻讀這一則。 |
 | 等交辦回覆時每秒整段讀一次 | 同上。 | 3 秒一次；`agent.replied` 一到立刻讀。 |
 | 其他 Agent 有新回覆或新收件，要點開才知道 | Grok Bot 在側欄標記需要處理的 Bot（同上連結）。 | 事件只在那位 Agent 的側欄加提示，不讀。目前 Agent 收到新對話（`agent.received`）時，用 `GET /api/instructions/received?request_id=` 匯入那一則，目前的對話不變。 |

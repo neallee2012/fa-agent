@@ -38,9 +38,9 @@
 7. 一個 OAuth connector 使用自己的 Foundry toolbox。P0a 已證明未同意的 OAuth source 會讓該 toolbox 的整份 `tools/list` 失敗。
 8. 不自行建立 connector 目錄。只保存 FA 呼叫所需、Foundry 又不提供的最小 `ConnectorRef`。
 9. Team 停用 connector 不刪 connection、toolbox 或舊版本。
-10. 新對話可以取得新 connector。既有對話不會因新增 connector 自動擴權。
+10. Team 新增的 connector 從所有對話的下一回合起可用（2026-12-08 改，[ADR-0027](adr/0027-connectors-per-turn.md)；原為只給新對話）。
 11. Team 停用 connector 後，所有 Agent 下一個回合都不能再使用它。
-12. per-Agent 關閉 connector 只影響該 Agent 的新對話，和現有 Agent 設定行為一致。
+12. per-Agent 關閉 connector 從該 Agent 每段對話的下一回合起生效（2026-12-08 改，ADR-0027；原為只影響新對話）。
 
 ## 先讀哪些來源
 
@@ -183,7 +183,7 @@ AgentConnectorNarrowing
   etag
 ```
 
-新對話建立 `ConnectorCapture`。內容是當時 Team 已啟用的 connector，扣掉該 Agent 的 disabled 清單。既有對話不因新增 connector 擴權。Team 停用 connector 或 connector 版本失效時，下一個回合從 capture 縮掉。per-Agent 關閉只影響新對話。
+每個回合建立 `ConnectorCapture`。內容是當下 Team 已啟用的 connector，扣掉該 Agent 的 disabled 清單，所以 Team 新增、停用、版本更新與 per-Agent 開關都從下一回合生效（2026-12-08 起，[ADR-0027](adr/0027-connectors-per-turn.md)；原本只在新對話建立、之後只能縮小）。
 
 ### `ConnectorConsentPending`
 
@@ -401,24 +401,23 @@ P0 結論若顯示 app caller 無法使用 owner OAuth，停止 C1 到 G1。另�
 
 - [x] 保留現有 `CapabilityCapture` 的白名單與項數上限（當時是 12 項，2026-11-20 起可由 `FA_CAPABILITY_SELECTION_MAX` 調整）。
 - [x] 新增獨立 `ConnectorCapture`，不占手動 capability 名額。
-- [x] `ConnectorCapture` 只在新對話建立時加入當時已啟用且未被該 Agent 關閉的 connector。
-- [x] 對話內 connector capture 只能縮小，不能因 Team 後來新增 connector 而變大。
+- [x] `ConnectorCapture` 每個回合取當下已啟用且未被該 Agent 關閉的 connector（2026-12-08 起，ADR-0027）。
 - [x] Team disable 在下一個回合讓所有對話移除該 connector。
 - [x] per-Agent narrowing 以 CAS、revision 與原 owner request 保存。
-- [x] per-Agent 關閉只影響新對話。
+- [x] per-Agent 關閉從下一回合生效（2026-12-08 起，ADR-0027）。
 - [x] 未知或已刪除的 connector ID 明確拒絕，不靜默忽略。
 - [x] history reader、migration allowlist 與 current runtime validation 同步支援新 record kind。
 
 **You see.**
 
 - [ ] Team 加入 Teams 後，現有 Agent 的新對話預設看得到 Teams。
-- [ ] 在 Agent 齒輪關閉 Teams 後，該 Agent 下一個新對話看不到 Teams。
+- [ ] 在 Agent 齒輪關閉 Teams 後，該 Agent 的新對話和舊對話的下一則訊息都看不到 Teams（2026-12-08 起，ADR-0027）。
 - [ ] 同 Team 其他 Agent 不受影響。
-- [ ] 舊對話不因新增 Teams 自動取得新工具。
+- [ ] 舊對話的下一則訊息就能用新增的 Teams（2026-12-08 起，ADR-0027；原為舊對話不取得）。
 
 **Verify, unit.**
 
-- [x] default-on、per-Agent off、Team disable、re-enable、對話不增權與 history rebuild 都有 literal expected assertions。
+- [x] default-on、per-Agent off、Team disable、re-enable、每回合重新取（2026-12-08 前為對話不增權）與 history rebuild 都有 literal expected assertions。
 - [x] 執行 `python -X utf8 -m pytest tests\shared_context\test_capability_capture.py tests\shared_context\test_native_capture.py tests\shared_context\test_conversation_profile_selection.py tests\shared_context\test_team_connector_narrowing.py -q`。
 
 **Verify, live.**

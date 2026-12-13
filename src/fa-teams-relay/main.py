@@ -14,9 +14,11 @@ managed identity) and sends it into the owner's one-to-one chat with a proactive
 one Adaptive Card per card with 「允許」「拒絕」 buttons. A press (an adaptiveCard/action invoke, or a message for an
 Action.Submit card) carries only the choice and the code, and goes to the API exactly like the typed 「允許 123456」.
 A reply in a one-to-one chat that lists ``approvals`` (an API with ``FA_TEAMS_RELAY_APPROVAL_BUTTONS``) is followed by
-the same button card for each of them; its text keeps the typed commands. An alert result's 「建議下一步」 items (an API
-with ``FA_ALERT_SUGGESTION_CARD``) come as one more notice, a card with one button per item and a 「其他」 box; a press
-goes to ``/suggestions``, polls like a message and gets that turn's reply the same way.
+the same button card for each of them; its text then only points at the cards (a typed command still works), so a
+card that did not go out is followed by its typed commands. A press of an alert result's old suggestion card (ADR-0028
+step 2 removed them) still goes to ``/suggestions``, whose fixed reply starts nothing. A waiting alert turn's
+question (``ask_user``) comes the same way, as a card with one button per choice and, when allowed, a box for the owner's
+own answer; a press goes to ``/answers``, whose reply only says whether the answer reached that turn.
 """
 
 import asyncio
@@ -53,8 +55,9 @@ ACKS_PATH = "/teams-relay/v1/acks"
 RESETS_PATH = "/teams-relay/v1/resets"
 IMAGES_PATH = "/teams-relay/v1/images"
 SUGGESTIONS_PATH = "/teams-relay/v1/suggestions"
-# The replies that may list images: a turn's, an approval decision's and a suggestion press's.
-IMAGE_PATHS = (PATH, DECISIONS_PATH, SUGGESTIONS_PATH)
+ANSWERS_PATH = "/teams-relay/v1/answers"
+# The replies that may list images: a turn's and an approval decision's.
+IMAGE_PATHS = (PATH, DECISIONS_PATH)
 # ADR-0021: Teams' size limit for one activity is unverified, so each image goes as its own message within one image's
 # budget; images past MAX_IMAGES, or past the phase's bound, are left to the workbench.
 MAX_IMAGES, IMAGE_FETCH_SECONDS, IMAGES_SECONDS = 4, 10, 45
@@ -107,31 +110,43 @@ RETRY_AFTER_CAP, RETRY_AFTER_BUDGET, RETRY_AFTER_DEFAULT, UPDATE_ATTEMPTS = 15, 
 BOARD_SIZE, BOARD_SECONDS = 2048, 6 * 3600
 # Decided states a later 已處理過 never replaces.
 STICKY = frozenset({"allowed", "denied", "expired"})
+# A question card's saved answer also stays when another press of the card (any button, or the Action.Submit
+# fallback) comes back 已處理過; it is not an approval card, so Board.refresh never writes it.
+SETTLED = STICKY | {"answered"}
 BUTTONS = (("允許", "allow_once"), ("拒絕", "deny"))
-# An alert result's suggestion card (ADR-0020 補充): its data names the result (``fa_suggest``, the API's ``hr-`` key)
-# and the item (``pick``) with the item's own text, or ``other`` with what the owner typed in ``fa_other``.
+# An alert result's suggestion card, no longer sent (ADR-0028 step 2): a press of one already in a chat names the result
+# (``fa_suggest``, the API's ``hr-`` key) and the item (``pick``) with its text, or ``other`` with ``fa_other``.
 SUGGEST_VERB = "fa_suggest"
 NOTICE_KEY = re.compile(r"^hr-[0-9a-f]{40}$")
 OTHER_INPUT = "fa_other"
-# The API's bounds: an item's text (native_result_notice.SUGGESTION_CHARS) and what the owner may type.
-MAX_SUGGESTIONS, SUGGESTION_CHARS, OTHER_CHARS = 3, 300, 2_000
+# A card's item count and what the owner may type.
+MAX_SUGGESTIONS, OTHER_CHARS = 3, 2_000
 # Teams shows a button title on one line; the card body has each item whole.
 TITLE_CHARS = 40
-SUGGEST_HEAD = "建議下一步（選一項，助理會在這次告警的對話接著做；需要批准的步驟仍會先問你）："
-SUGGEST_OTHER = "其他：輸入你自己的指示"
-SUGGEST_OTHER_EMPTY = "請先輸入你的指示。"
-SUGGEST_SEND = "送出我的指示"
-SUGGEST_DONE = {"sent": "✅ 已送出，助理的回覆會出現在這段聊天。", "used": "這張卡已經用過（每張只能選一次）。"}
+# A waiting alert turn's question card: its data names the question (``fa_answer``, the API's ``qn-`` key) and the
+# choice's number (``pick``), or ``other`` with what the owner typed in ``fa_answer_text``. Not the choice's text: the
+# API maps the number to the saved choice, and ten 200-character choices twice over (Action.Execute and its fallback)
+# would push a full card past TEXT_UTF16_BYTES.
+ANSWER_VERB = "fa_answer"
+QUESTION_KEY = re.compile(r"^qn-[0-9a-f]{40}$")
+ANSWER_INPUT = "fa_answer_text"
+MAX_CHOICES, QUESTION_CHARS, CHOICE_CHARS = 10, 2_000, 200
+QUESTION_HEAD = "助理在告警處理中有問題要問你（約 {minutes} 分鐘內回答；沒回答時助理會先用手上的資料完成）："
+ANSWER_OTHER = "輸入你自己的回答"
+ANSWER_OTHER_EMPTY = "請先輸入你的回答。"
+ANSWER_SEND = "送出我的回答"
+ANSWER_DONE = {"answered": "✅ 已送出你的回答。"}
 # A waiting turn's own cards (ADR-0020 補充): past this many the reply's text still carries every typed command.
 MAX_APPROVAL_CARDS = 3
 CARD_APPROVAL = "這一步需要你批准{summary}（代碼 {code}）。"
 CARD_TYPED = "也可以回覆「允許 {code}」或「拒絕 {code}」。"
+CARD_UNSENT = "按鈕卡可能沒送到：批准{summary}請回覆「允許 {code}」，不批准請回覆「拒絕 {code}」。"
 CARD_AGAIN = "代碼 {code}：請按「允許」或「拒絕」。"
 CARD_WORKING = "處理中…（代碼 {code}）"
 # The API's ``card`` on a decision reply: what the card now is. Anything else (none: no card, retry, error) gives the
 # pressed card its buttons back.
 CARD_DONE = {"allowed": "✅ 已允許", "denied": "⛔ 已拒絕", "handled": "已處理過", "expired": "已過期",
-             **SUGGEST_DONE}
+             **ANSWER_DONE}
 # The Teams command that starts a new conversation. It reaches the relay as text (E1), so the relay asks the API to
 # open a new FA conversation for this chat (Neal 2026-12-02, decision 4).
 NEW_CHAT = "/foundry_new_preview"
@@ -343,9 +358,9 @@ class Decision(NamedTuple):
 
 
 class Pick(NamedTuple):
-    """A press on an alert result's suggestion card: ``pick`` an item (``text`` as the card showed it) or ``other``
-    with what the owner typed. The card keeps its buttons until the API says this press's turn has it (``sent``) or
-    another's does (``used``); every other outcome leaves the card as it was, so nothing about it says 處理中."""
+    """A press on an alert result's old suggestion card: ``pick`` an item (``text`` as the card showed it) or ``other``
+    with what the owner typed. The API only answers it in words (ADR-0028 step 2), so the card stays as it was and
+    nothing about it says 處理中."""
 
     notice: str
     pick: str
@@ -370,10 +385,25 @@ class Pick(NamedTuple):
         return None
 
     def done(self, state):
-        return card([SUGGEST_DONE[state]]) if state in SUGGEST_DONE else None
+        return None
 
     def failed(self, text):
         return None
+
+
+class Answer(Pick):
+    """A press on a waiting alert turn's question card: a ``Pick`` (personal chat only, one flight per card) whose
+    reply only says whether the answer reached the turn. Its card is decided by ``answered``, ``handled`` or
+    ``expired``."""
+
+    __slots__ = ()
+
+    def body(self):
+        return {"notice": self.notice, "pick": self.pick, **({"text": self.text} if self.pick == "other" else {})}, \
+            ANSWERS_PATH
+
+    def done(self, state):
+        return card([CARD_DONE[state]]) if state in {*ANSWER_DONE, "handled", "expired"} else None
 
 
 def action_data(activity, verb):
@@ -386,12 +416,29 @@ def action_data(activity, verb):
     return value if isinstance(value, dict) else None
 
 
+def picked(activity, verb, key, pattern, count, typed, echoed=True):
+    """``(card key, pick, text)`` of a press on a card with ``count`` numbered items and a box (input ``typed``), or
+    None. ``echoed``: an item's button carries its text; otherwise its text is "" and only the number counts."""
+    value = action_data(activity, verb)
+    if value is None or not isinstance(value.get(key), str) or not pattern.fullmatch(value[key]):
+        return None
+    pick = value.get("pick")
+    numbered = isinstance(pick, str) and pick in {str(index) for index in range(1, count + 1)}
+    if numbered and not echoed:
+        return value[key], pick, ""
+    text = value.get(typed) if pick == "other" else value.get("text") if numbered else None
+    if not isinstance(text, str) or not text.strip() or len(text.strip()) > OTHER_CHARS:
+        return None
+    return value[key], pick, text.strip()
+
+
 def button(activity):
-    """The ``Decision`` or ``Pick`` of a pressed card button, or None.
+    """The ``Decision``, ``Pick`` or ``Answer`` of a pressed card button, or None.
 
     A typed approval command wins over any button data next to it; otherwise valid data decides whatever the text says.
     Of a decision's data only the two values a typed command carries are read: never a tool, pending ID or user. Of a
-    suggestion's only the result, the item and its text, or what the owner typed. Keys Teams adds are ignored."""
+    suggestion's or a question's only its key, the item and its text, or what the owner typed. Keys Teams adds are
+    ignored."""
     if COMMAND.fullmatch((activity.text or "").strip()):
         return None
     value = action_data(activity, VERB)
@@ -399,15 +446,11 @@ def button(activity):
         choice, code = value.get("fa_choice"), value.get("code")
         if isinstance(choice, str) and choice in CHOICE.values() and isinstance(code, str) and CODE.fullmatch(code):
             return Decision(choice, code)
-    value = action_data(activity, SUGGEST_VERB)
-    if value is None or not isinstance(value.get("fa_suggest"), str) or not NOTICE_KEY.fullmatch(value["fa_suggest"]):
-        return None
-    pick = value.get("pick")
-    text = (value.get(OTHER_INPUT) if pick == "other" else value.get("text")
-            if isinstance(pick, str) and pick in {"1", "2", "3"} else None)
-    if not isinstance(text, str) or not text.strip() or len(text.strip()) > OTHER_CHARS:
-        return None
-    return Pick(value["fa_suggest"], pick, text.strip())
+    if suggestion := picked(activity, SUGGEST_VERB, "fa_suggest", NOTICE_KEY, MAX_SUGGESTIONS, OTHER_INPUT):
+        return Pick(*suggestion)
+    if reply := picked(activity, ANSWER_VERB, "fa_answer", QUESTION_KEY, MAX_CHOICES, ANSWER_INPUT, echoed=False):
+        return Answer(*reply)
+    return None
 
 
 def approval(activity):
@@ -429,7 +472,7 @@ async def answer(api, activity, user_oid, *, reference=False, on_card=ignore_car
             item.content_type not in TEXT_ATTACHMENTS for item in activity.attachments or ())):
         return TEXT_ONLY, (), None, None, None, None, None
     if isinstance(decision, Pick) and activity.conversation.conversation_type != PERSONAL:
-        # A suggestion card goes only to the owner's personal chat; a press elsewhere never starts its turn.
+        # A suggestion or question card goes only to the owner's personal chat; a press elsewhere never reaches a turn.
         return TEXT_ONLY, (), None, None, None, None, None
     turn = {"activity_id": activity.id, "chat_id": activity.conversation.id, "user_oid": user_oid}
     ack = activity.conversation.conversation_type == PERSONAL
@@ -442,7 +485,7 @@ async def answer(api, activity, user_oid, *, reference=False, on_card=ignore_car
     if decision is not None:
         # An approval, typed or pressed, never reaches the model: it goes to the decisions route, which polls like a
         # turn. Both send the same body, so the API's owner, relay, notice, CAS and expiry checks are the same too. A
-        # suggestion press goes to its own route, which answers with the turn it starts.
+        # suggestion press goes to its own route, which only answers in words; a question's answer to its own.
         fields, path = decision.body()
         reply = await relay(api, {**sent, **fields}, path=path, ack=ack, on_card=on_card, **timing)
     elif text.strip() == NEW_CHAT:
@@ -456,7 +499,8 @@ async def answer(api, activity, user_oid, *, reference=False, on_card=ignore_car
 async def decide(api, board, activity, user_oid, pressed, press, **kwargs):
     """``answer`` for a press on card message ``pressed``. Presses of the same user, message, code and choice while one
     is in flight share its outcome instead of each calling the API; only the first acknowledges its replies and sends
-    its images and the next approval cards. A later press of a suggestion card gets a short message, not the reply."""
+    its images and the next approval cards. A later press of a suggestion or question card gets a short message, not the
+    reply."""
     task, first = board.flight((user_oid, pressed, *press.same), lambda: answer(api, activity, user_oid, **kwargs))
     try:
         text, confirm, state, final, images, approvals, turn = await share(task)
@@ -506,25 +550,34 @@ def button_action(title, data, verb, mode, **extra):
     return {"type": "Action.Execute", "verb": verb, "title": title, "data": dict(data), **extra, "fallback": submit}
 
 
-def suggestion_card(notice, items, mode):
-    """An alert result's suggestion card: each item whole, one button per item that sends its own text back, and a
-    「其他」 box with a button that sends what the owner typed. An item button leaves the box out, so an empty box
-    never blocks it."""
-    execute = mode == "execute"
-    lines = [SUGGEST_HEAD, *(f"{index}. 【{item.tag}】{visible(item.text)}" for index, item in enumerate(items, 1))]
-    picks = []
-    for index, item in enumerate(items, 1):
-        text = f"【{item.tag}】{item.text}"
+def choice_card(lines, key, texts, verb, mode, box=None, echo=True):
+    """A card of plain ``lines`` with one button per item of ``texts`` that sends its number back under ``key`` (and,
+    with ``echo``, its own text), and, given ``box`` (input ID, placeholder, error, button title), a box with a button
+    that sends what the owner typed. An item button leaves the box out, so an empty box never blocks it."""
+    body = [{"type": "RichTextBlock", "inlines": [{"type": "TextRun", "text": line}]} for line in lines]
+    actions = []
+    for index, text in enumerate(texts, 1):
         title = visible(f"{index}. {text}")
-        picks.append(button_action(title if len(title) <= TITLE_CHARS else title[:TITLE_CHARS - 1] + "…", {
-            "fa_suggest": notice, "pick": str(index), "text": text}, SUGGEST_VERB, mode, associatedInputs="none"))
-    other = button_action(SUGGEST_SEND, {"fa_suggest": notice, "pick": "other"}, SUGGEST_VERB, mode)
-    content = {"type": "AdaptiveCard", "version": "1.5" if execute else "1.4", "body": [
-        *({"type": "RichTextBlock", "inlines": [{"type": "TextRun", "text": line}]} for line in lines),
-        {"type": "Input.Text", "id": OTHER_INPUT, "placeholder": SUGGEST_OTHER, "isMultiline": True,
-         "maxLength": OTHER_CHARS, "isRequired": True, "errorMessage": SUGGEST_OTHER_EMPTY}],
-        "actions": [*picks, other]}
+        actions.append(button_action(title if len(title) <= TITLE_CHARS else title[:TITLE_CHARS - 1] + "…", {
+            **key, "pick": str(index), **({"text": text} if echo else {})}, verb, mode,
+            **({"associatedInputs": "none"} if box else {})))
+    if box:
+        typed, placeholder, error, send = box
+        body.append({"type": "Input.Text", "id": typed, "placeholder": placeholder, "isMultiline": True,
+                     "maxLength": OTHER_CHARS, "isRequired": True, "errorMessage": error})
+        actions.append(button_action(send, {**key, "pick": "other"}, verb, mode))
+    content = {"type": "AdaptiveCard", "version": "1.5" if mode == "execute" else "1.4", "body": body,
+               "actions": actions}
     return Attachment(content_type=CARD_TYPE, content=content)
+
+
+def question_card(question, mode):
+    """A waiting alert turn's question card: the question, each choice whole with its button and, when the turn takes
+    one, a box for the owner's own answer."""
+    lines = [QUESTION_HEAD.format(minutes=question.minutes_left), visible(question.question),
+             *(f"{index}. {visible(choice)}" for index, choice in enumerate(question.choices, 1))]
+    box = (ANSWER_INPUT, ANSWER_OTHER, ANSWER_OTHER_EMPTY, ANSWER_SEND) if question.allow_freeform else None
+    return choice_card(lines, {"fa_answer": question.notice}, question.choices, ANSWER_VERB, mode, box, echo=False)
 
 
 def working_card(code):
@@ -623,9 +676,9 @@ class Board:
         """The decided state to show for ``state`` the API gave ``press`` (user, code): a sticky one already recorded
         for the same press wins; one recorded for another press is neither shown nor replaced."""
         slot = self.slot(message)
-        if slot.state not in STICKY:
+        if slot.state not in SETTLED:
             slot.state, slot.press = state, press
-        if slot.state in STICKY:
+        if slot.state in SETTLED:
             slot.rank = 1
         return slot.state if slot.press == press else state
 
@@ -659,7 +712,7 @@ class Board:
         """Write the decided card once more on the newest cards of ``conversation`` that hold a decided state no
         confirm write reached (a follow-up that ran out of time, a confirm write that failed). One short try each,
         never 處理中 or buttons; only the state the API decided for the press recorded with it, and never while an
-        invoke answer of 處理中 may still land on that card."""
+        invoke answer of 處理中 may still land on that card. Only approval cards: the card it writes names a code."""
         now = self.clock()
         due = [(key, slot) for key, slot in reversed(self.slots.items())
                if key[0] == conversation and key[1] and slot.state in STICKY and not slot.confirmed
@@ -667,7 +720,7 @@ class Board:
         for (_, message_id), slot in due:
             try:
                 async with slot.lock:
-                    if slot.confirmed:
+                    if slot.confirmed or not CODE.fullmatch(slot.press[1]):
                         continue
                     slot.rank = 1
                     ok = await put(write, message_id, done_card(slot.state, slot.press[1]), patient=False,
@@ -808,7 +861,7 @@ async def send_image(api, send, turn, ref, index):
     """Fetch image ``ref`` of the reply to ``turn`` and send it as its own message: the media type sent, or None when
     the API did not give it or it cannot fit. A broken fetch or Teams refusing the message raises."""
     async with asyncio.timeout(IMAGE_FETCH_SECONDS):
-        # A decision's or a suggestion press's image names the turn it belongs to; a turn's own image is found from the
+        # A decision's image names the turn it belongs to; a turn's own image is found from the
         # message that started it.
         body = {**turn, "version_id": ref.version_id, **({} if ref.request_id is None else {"request_id": ref.request_id})}
         response = await api.post(body, timeout=IMAGE_FETCH_SECONDS, path=IMAGES_PATH, ack=False)
@@ -854,20 +907,29 @@ async def send_images(api, send, personal, turn, images):
 
 async def send_approvals(send, approvals, mode):
     """After the reply's text: one message with the two buttons per approval card, as a card notice has (its own
-    message, so a press replaces only that card). Nothing here raises; the text already carries the typed commands."""
-    sent = 0
+    message, so a press replaces only that card). Nothing here raises. The reply's text only points at the cards, so
+    the cards that did not go out are followed by one message with their typed commands."""
+    unsent = list(approvals)
     try:
         async with asyncio.timeout(BUTTON_SECONDS):
             for item in approvals:
                 try:
                     await send(Activity(type="message", attachments=[card(
                         [CARD_APPROVAL.format(summary=visible(item.summary), code=item.code)], item.code, mode)]))
-                    sent += 1
-                except Exception as error:  # this card only; its typed command is in the text
+                    unsent.remove(item)
+                except Exception as error:  # this card only; the next ones still go
                     log("FA_RELAY_APPROVAL_CARD_FAILED", error=type(error).__name__)
     except TimeoutError:
         pass
-    log("FA_RELAY_APPROVAL_CARDS", count=len(approvals), sent=sent)
+    log("FA_RELAY_APPROVAL_CARDS", count=len(approvals), sent=len(approvals) - len(unsent))
+    if not unsent:
+        return
+    try:
+        async with asyncio.timeout(BUTTON_SECONDS):
+            await send(Activity(type="message", text="\n".join(
+                CARD_UNSENT.format(summary=visible(item.summary), code=item.code) for item in unsent)))
+    except Exception as error:
+        log("FA_RELAY_APPROVAL_TYPED_FAILED", error=type(error).__name__)
 
 
 def invoke_reply(attachment=None, text=None):
@@ -954,9 +1016,8 @@ async def invoke_answer(api, board, host, activity, user_oid, press, answered, *
     async def show_when_answered():
         await answered.wait()
         state = board.shown(message, mine)
-        # A finished decision is the follow-up's to write (its confirm write), not this task's. A suggestion card's
-        # turn runs long after its card is decided, so its card is written here too.
-        if (state in STICKY or state in SUGGEST_DONE) and not task.done():
+        # A finished decision is the follow-up's to write (its confirm write), not this task's.
+        if state in STICKY and not task.done():
             await show(state)
 
     async def decide_now():
@@ -1110,7 +1171,8 @@ class Reference(Strict):
 
 
 class Card(Strict):
-    """One background card the API decided to show in full; the bounds are the API's own (native_hitl_wire)."""
+    """One background or detached card the API decided to show in full; the bounds are the API's own
+    (native_hitl_wire)."""
 
     code: Annotated[str, Field(pattern=r"^[0-9]{6}$")]
     tool: Annotated[str, Field(min_length=1, max_length=256)]
@@ -1127,8 +1189,14 @@ def visible(value):
                    for char in value)
 
 
+def shown_arguments(card):
+    """The arguments as canonical JSON (sorted keys, no spaces): the exact material the card's digest binds."""
+    return json.dumps(card.arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
 class CardNotice(Strict):
-    """Background cards waiting for the owner. ``more`` counts the cards this message leaves to the workbench."""
+    """Background or detached cards waiting for the owner. ``more`` counts the cards this message leaves to the
+    workbench."""
 
     kind: Literal["card_notice"]
     reference: Reference
@@ -1146,7 +1214,7 @@ class CardNotice(Strict):
         blocks = [NOTICE_HEAD.format(count=len(self.cards) + self.more)]
         blocks += [NOTICE_CARD.format(index=index, tool=visible(card.tool), target=visible(card.target),
                                       minutes=card.minutes_left, code=card.code,
-                                      arguments=visible(json.dumps(card.arguments, ensure_ascii=False)))
+                                      arguments=visible(shown_arguments(card)))
                    for index, card in enumerate(self.cards, 1)]
         if self.more:
             blocks.append(NOTICE_MORE.format(more=self.more))
@@ -1180,34 +1248,39 @@ class Result(Strict):
         return []
 
 
-class Suggestion(Strict):
-    tag: Literal["可直接做・唯讀", "需主人批准"]
-    text: Annotated[str, Field(min_length=1, max_length=SUGGESTION_CHARS)]
-
-
-class Suggestions(Strict):
-    """An alert result's 「建議下一步」 items, sent after the result itself (ADR-0020 補充): one card. ``notice`` is the
-    result's key, which a press sends back to the API as it is."""
-
-    kind: Literal["suggestions"]
-    reference: Reference
-    notice: Annotated[str, Field(pattern=NOTICE_KEY.pattern)]
-    suggestions: Annotated[list[Suggestion], Field(min_length=1, max_length=MAX_SUGGESTIONS)]
-
-    def activity(self, mode="execute"):
-        return Activity(type="message", attachments=[suggestion_card(self.notice, self.suggestions, mode)])
-
-    def buttons(self, mode="execute"):
-        return []
-
-
 def size(activity):
     """An activity's UTF-16 bytes as Teams counts them: its text, or its card's JSON."""
     return len((activity.text if activity.text is not None
                 else json.dumps(activity.attachments[0].content, ensure_ascii=False)).encode("utf-16-le"))
 
 
-NOTICE = TypeAdapter(Annotated[CardNotice | Result | Suggestions, Field(discriminator="kind")])
+class Question(Strict):
+    """A waiting alert turn's ``ask_user`` question: one card. ``notice`` is the question's key, which a press sends
+    back to the API as it is."""
+
+    kind: Literal["question"]
+    reference: Reference
+    notice: Annotated[str, Field(pattern=QUESTION_KEY.pattern)]
+    question: Annotated[str, Field(min_length=1, max_length=QUESTION_CHARS)]
+    choices: Annotated[list[Annotated[str, Field(min_length=1, max_length=CHOICE_CHARS)]],
+                       Field(max_length=MAX_CHOICES)]
+    allow_freeform: bool
+    minutes_left: Annotated[int, Field(ge=1, le=60)]
+
+    @model_validator(mode="after")
+    def _can_be_answered(self):
+        if not self.choices and not self.allow_freeform:
+            raise ValueError("a question has a choice or a box")
+        return self
+
+    def activity(self, mode="execute"):
+        return Activity(type="message", attachments=[question_card(self, mode)])
+
+    def buttons(self, mode="execute"):
+        return []
+
+
+NOTICE = TypeAdapter(Annotated[CardNotice | Result | Question, Field(discriminator="kind")])
 
 
 SEND_TIMEOUT_SECONDS = 60

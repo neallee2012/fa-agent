@@ -19,7 +19,8 @@ from .m3_models import NATIVE_DRAFT_TITLE as TITLE, ArtifactDocument, NativeArti
 from .native_capability_api import NativeCapabilityGateway
 from .native_skill_draft_wire import (
     LEGACY_DRAFT_REQUEST_BYTES, RESOURCE_DRAFT_REQUEST_BYTES, NativeSkillDraftIntentRead, NativeSkillDraftReceipt,
-    NativeSkillDraftView, NativeSkillDraftWrite, artifact_id, draft_material, resource_manifest, resource_reference,
+    NativeSkillDraftView, NativeSkillDraftWrite, artifact_id, draft_material, resource_filename, resource_manifest,
+    resource_reference,
 )
 
 PREFIX = NATIVE_CAPABILITY_PREFIX + "/skill-draft"
@@ -85,7 +86,7 @@ class NativeSkillDraftGateway:
                 or version.skill_resources != resource_manifest(document.native_source, arguments)):
             raise Problem(409, "SKILL_DRAFT_TARGET_CONFLICT", "the original RID already has different draft content")
         if version.skill_resources is not None:
-            service._validate_resources(actor, document.team, version, verify_content=True,
+            service._validate_resources(actor, document.team, version, version.blob.bytes, verify_content=True,
                                         native_source=document.native_source)
         return NativeSkillDraftReceipt(
             schema_version=("fa-native-skill-draft-receipt-v1" if version.skill_resources is None else
@@ -95,9 +96,9 @@ class NativeSkillDraftGateway:
             metadata_sha256=version.metadata_sha256, resources=version.skill_resources), data
 
     @staticmethod
-    def _resources(service, actor, source, arguments, *, save):
-        for resource in arguments.resources:
-            ref = resource_reference(source, resource)
+    def _resources(service, actor, source, resources, *, save):
+        for resource in resources:
+            ref, filename = resource_reference(source, resource), resource_filename(resource.name)
 
             def current():
                 try:
@@ -132,7 +133,7 @@ class NativeSkillDraftGateway:
             if pending is not None and (
                     pending.native_source != source or pending.version_id != ref.version_id
                     or pending.sha256 != ref.sha256 or pending.bytes != len(raw)
-                    or pending.filename != resource.name or pending.media_type != resource.media_type):
+                    or pending.filename != filename or pending.media_type != resource.media_type):
                 raise Problem(409, "SKILL_DRAFT_TARGET_CONFLICT", "the resource pending upload has different material")
             if not document.versions:
                 try:
@@ -140,7 +141,7 @@ class NativeSkillDraftGateway:
                         service.reconcile(actor, source.team_id, ref.artifact_id, pending.version_id, record.etag)
                     elif save:
                         service.upload(actor, source.team_id, ref.artifact_id, ref.version_id, record.etag,
-                            VersionInput(filename=resource.name, media_type=resource.media_type, sha256=ref.sha256),
+                            VersionInput(filename=filename, media_type=resource.media_type, sha256=ref.sha256),
                             raw, native_source=source)
                     else:
                         raise _unknown()
@@ -156,7 +157,7 @@ class NativeSkillDraftGateway:
             version = document.versions[0]
             if (version.native_source != source or version.version_id != ref.version_id
                     or version.sha256 != ref.sha256 or version.blob.bytes != len(raw)
-                    or version.filename != resource.name or version.media_type != resource.media_type):
+                    or version.filename != filename or version.media_type != resource.media_type):
                 raise Problem(409, "SKILL_DRAFT_TARGET_CONFLICT", "the original resource version differs")
             _, data = service.download(actor, source.team_id, ref.artifact_id, ref.version_id, version.blob.etag)
             if data != raw:
@@ -183,7 +184,7 @@ class NativeSkillDraftGateway:
             return self._receipt(service, actor, identifier, document, command.arguments)[0]
         if document.pending is not None:
             return self._reconcile(service, actor, source, identifier, record, document, command.arguments)
-        self._resources(service, actor, source, command.arguments, save=True)
+        self._resources(service, actor, source, command.arguments.resources, save=True)
         data = skill_draft_bytes(command.arguments.body)
         metadata = VersionInput(filename="skill-draft.md", media_type="text/markdown",
                                 sha256=hashlib.sha256(data).hexdigest(), skill_purpose=skill_purpose(command.arguments.purpose),
@@ -246,7 +247,7 @@ class NativeSkillDraftGateway:
             raise _unknown()
         if document.versions:
             return self._receipt(service, actor, identifier, document, command.arguments)[0]
-        self._resources(service, actor, source, command.arguments, save=False)
+        self._resources(service, actor, source, command.arguments.resources, save=False)
         if document.pending is None:
             raise _unknown()
         return self._reconcile(service, actor, source, identifier, record, document, command.arguments)

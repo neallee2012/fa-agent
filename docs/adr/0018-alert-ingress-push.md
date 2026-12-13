@@ -1,6 +1,6 @@
 # 推送式告警入口：Azure Monitor action group webhook 開一個回合
 
-狀態：**已決定，已實作；程式預設關，dev 已開，stage 第 67 版起已開**（Neal 2026-12-02，原話：「1 推為主、2 每個告警開新對話、3 可以、4 做探針」；見「Neal 的決定」）｜提出日期：2026-12-01 +08｜對齊 Azure SRE Agent 缺口 4（事件入口）。dev 12-04 收到第一次真告警（卡住，已修）；stage 12-05 10:06 收到真告警並開出回合。告警回合的結果送到 Teams 在 stage 還沒實測（見「實作」的 12-05 紀錄）。本文不授權部署、雲端寫入、Entra 寫入或程式實作；dev 探針（V1、V2）的範圍見待驗清單。
+狀態：**已決定，已實作；程式預設關，dev 已開，stage 第 67 版起已開**（Neal 2026-12-02，原話：「1 推為主、2 每個告警開新對話、3 可以、4 做探針」；見「Neal 的決定」）｜提出日期：2026-12-01 +08｜對齊 Azure SRE Agent 缺口 4（事件入口）。dev 12-04 收到第一次真告警（卡住，已修）；stage 12-05 10:06 收到真告警並開出回合。告警回合的結果送到 Teams 在 stage 還沒實測（見「實作」的 12-05 紀錄）。本文不授權部署、雲端寫入、Entra 寫入或程式實作；dev 探針（V1、V2）的範圍見待驗清單。第 3 節「Resolved 進 Fired 的對話」與第 5 節「告警回合只做查詢與報告」已由 [ADR-0023](0023-alert-incident-lifecycle.md) 取代。
 
 標示：[原始碼]＝讀了本 repo 的程式；[文件]＝Microsoft Learn，2026-12-01 讀取，URL 在「參考」；[實測]＝在 dev 的實測（12-01 唯讀查詢見附錄 A、排程回合無人值守的結果見第 5 節；12-02 V1／V2 探針見附錄 B）；[推論]＝沒有直接證據的判斷；[待驗]＝要在 dev 跑才能確認。
 
@@ -78,7 +78,7 @@ API **不從 payload 猜** Team 或 Agent（告警名稱、標籤、`customPrope
   ```
 
   `alertId` 在 Fired 與 Resolved 兩次通知裡是否相同，官方沒寫 [文件]；把 `monitorCondition` 放進 RID，這個問題就不影響去重：Fired 與 Resolved 一定是不同 RID，同一次通知的重送一定是同一個 RID。
-- **Fired 與 Resolved 怎麼落在同一段對話（V5）**：
+- **Fired 與 Resolved 怎麼落在同一段對話（V5）**（沒有實作，已不採用：[ADR-0023](0023-alert-incident-lifecycle.md) 起 Resolved 不開回合，只記進該告警的觀察紀錄；沒在觀察中的 Resolved 照舊只列進「未開回合」清單。以下子項保留當時的設計）：
   - Fired 開新對話；依第 2 節，對話 ID 由 Fired 的 RID 決定。
   - Resolved 到時，API 用同樣的欄位、`monitor_condition` 換成 `"Fired"` 算出 Fired 的 RID，就能算出那段對話的 ID，不必另存對照表。Resolved 自己的 RID 不同，所以送出時要明確帶這個對話 ID（`command.conversation_id`），否則預設會另開一段。對話存在，Resolved 的回合就送進這段對話，排在同一位 Agent 的佇列裡（ADR-0006 第 2 節）。
   - Fired 的意圖已保存、但回合還沒送出（第 4 節由時鐘補送的情況）時，Resolved 先保存意圖，等 Fired 送出後再由時鐘送進同一段對話，不算「沒有對話」。
@@ -103,8 +103,8 @@ API **不從 payload 猜** Team 或 Agent（告警名稱、標籤、`customPrope
   - **綁定忙碌時到的 Fired**：保存意圖、回 202，標成「未開回合：綁定忙碌」，不開對話、不開回合，之後也不補開。
   - 理由：全部排隊等著補開，等於把風暴一筆一筆重放（例如 45 段對話、45 個回合），費用與每分鐘 token 用量都會失控；12-02 B 排程已經撞過這個上限。
   - **不是默默丟掉**：綁定保留「未開回合」清單（`alertId`、規則顯示名稱、目標資源、時間、原因），主人在工作台看得到。下一個真的開回合的 Fired，帶一個資料區塊「上次回合後有 N 筆未開回合」，列出有上限的摘要。
-  - **Resolved 不受忙碌限制**：它只進對應 Fired 的那段對話（第 3 節），每個 Fired 最多一次。
-- **誰推動已保存、還沒送出的意圖**：webhook 處理時能送就當場送。API 在回 202 之後、送出之前重啟，Azure 不會再送；所以 API 排程時鐘每分鐘的 tick 要**新增一段掃描**：找「已保存、沒回條、也沒標未開回合」的告警意圖，用同一個 RID 補送，Hosted 的 `rid:<RID>` 去重；Resolved 的意圖要等對應的 Fired 送出後才補送（第 3 節）。現在的 tick 只走排程的 `due`／`trigger`，沒有這條路，忙碌判斷也是每個排程各自算，不是每個綁定 [原始碼，`native_routine_clock.py:63-135`]。本入口因此要求 `FA_NATIVE_ROUTINE_CLOCK=api` 也開著 [推論，實作時決定是否拆成獨立旗標]。
+  - **Resolved 不受忙碌限制**：它不開回合（第 3 節 V5 已不採用，見 ADR-0023），只保存意圖。
+- **誰推動已保存、還沒送出的意圖**：webhook 處理時能送就當場送。API 在回 202 之後、送出之前重啟，Azure 不會再送；所以 API 排程時鐘每分鐘的 tick 要**新增一段掃描**：找「已保存、沒回條、也沒標未開回合」的告警意圖，用同一個 RID 補送，Hosted 的 `rid:<RID>` 去重；Resolved 不補送（第 3 節 V5 已不採用）。現在的 tick 只走排程的 `due`／`trigger`，沒有這條路，忙碌判斷也是每個排程各自算，不是每個綁定 [原始碼，`native_routine_clock.py:63-135`]。本入口因此要求 `FA_NATIVE_ROUTINE_CLOCK=api` 也開著 [推論，實作時決定是否拆成獨立旗標]。
   - **補送連續失敗時退避（#1399，2026-12-04）**：同一個綁定的同一筆 RID 連續失敗，第 1 次下一個 tick 重試，之後等 60、120、240 秒倍增，上限預設 900 秒（等於 dev 的 `hosted_idle_timeout_seconds`），可用 `FA_ALERT_RETRY_BACKOFF_MAX_SECONDS`（60～86400）調整；stage 與 azd（預設）的閒置逾時是 3600，所以那邊開告警入口時要設成至少 3600，`ci_deploy.py meta` 在告警入口開著而上限小於閒置逾時時會擋下；等待從該次嘗試開始時算，扣 10 秒讓重試不會因計時誤差多等一個 tick；退避狀態只在時鐘記憶體，重啟後重來，不寫 store；退避時只記 `FA_ALERT_CLOCK_BACKOFF`，不呼叫 Hosted。目的是卡住的 RID 不再每分鐘讀舊版 Hosted，讓舊 session 能閒置、環境能換版。「每分鐘讀會讓舊 session 不閒置」是推論，還沒量過 [推論]。
 - 同一個 Agent 的所有回合本來就依序排隊（ADR-0006 第 2 節），這條規則是避免排隊裡塞滿同一個綁定的回合、費用失控。
 - 用量照常記到 Team 的帳本；`budget_enforced=true` 時，入口照既有預算檢查，超過就記錄不開回合 [推論，要在實作時讀既有預算檢查的接點]。
@@ -114,9 +114,9 @@ API **不從 payload 猜** Team 或 Agent（告警名稱、標籤、`customPrope
 - 告警回合和排程回合一樣沒有真人原話。Neal 12-02 第 3 題確認告警回合等同排程回合，所以批准照排程回合現在的做法 [原始碼，`native_hitl_runtime.py:327-334, 357-360, 605-617`]：
   - Team MCP 設成 `never` 的工具（例如 Azure MCP 唯讀工具）直接執行；設 `always` 的一律出卡。排程回合已在 2026-12-01 的 dev 實測確認：4 次 Azure MCP 呼叫都由 `toolbox_never` 放行，`approval` 為空，沒有出卡 [實測]。
   - 其他工具交給 Auto Review，來源標成 `routine`：只依 Team 規則判斷，有「自動放行」規則明確涵蓋這個動作、而且沒有「先問」規則擋住才放行，不因為看起來唯讀就放行；否則出卡（第 63 版，#1353）[原始碼]。
-  - 出卡後 600 秒過期（stage、dev、azd 預設都是 `FA_NATIVE_HITL_TTL_SECONDS=600`），告警回合的出卡尚未實測。卡片等滿 60 秒時，[ADR-0020](0020-pending-card-notify.md) 把它通知到主人的 Teams 個人聊天，主人可在 Teams 或工作台批准；沒有人處理，卡片仍在 600 秒過期、那一步失敗。ADR-0020 的通知程式預設關；dev 已開（#1415），stage 第 68 版起已開。
+  - 卡片期限由 API 的 `FA_NATIVE_HITL_TTL_SECONDS` 決定，各環境的值見 [ADR-0020](0020-pending-card-notify.md) 「現況」第 6 點。卡片等滿 60 秒時，[ADR-0020](0020-pending-card-notify.md) 把它通知到主人的 Teams 個人聊天，主人可在 Teams 或工作台批准；沒有人處理，卡片到期就不執行、那一步失敗。ADR-0020 的通知程式預設關；dev 已開（#1415），stage 第 68 版起已開。
   - 新增回合來源標記 `alert`，加進 Auto Review 的來源表，說明文字比照 `routine`（「排程不是任何操作的批准」改成「告警不是」）；不能套 `team_agent` 的說明。沒加進來源表的來源會直接 `ask`（`human_request_unavailable`）。
-- 第一版接受這個行為：告警回合只做查詢與報告。修復動作與「主人預先核准的範本」是缺口 6 的事（[ADR-0019](0019-owner-approved-remediation.md) 提案中），不在本文。
+- 第一版只做查詢與報告；這點已由 [ADR-0023](0023-alert-incident-lifecycle.md) 取代：告警回合仍只讀，查因後可提出一個修復動作，主人按建議卡後，由追問回合呼叫那一個寫入並出批准卡（[ADR-0019](0019-owner-approved-remediation.md)）。
 - **payload 是資料，不是指令**（界線 6）：只把 `data.essentials` 與裁切後的 `data.alertContext` 以資料區塊放進回合，不放進 system 指示。log 告警的 payload 最大 256 KB [文件]，入口裁到固定上限（實作時決定，例如比照 Teams relay 的訊息上限）。
 - **結果誰看得到**：結果寫在該告警的對話，工作台看得到。告警回合出的背景批准卡由 [ADR-0020](0020-pending-card-notify.md) 通知到主人的 Teams 個人聊天；主人在 Teams 允許，或這張卡已通知過 Teams 而主人在工作台允許時，回合結果也送到同一段個人聊天（太長時送開頭與工作台連結）。主人全程只在工作台處理、卡片沒通知過 Teams 時，結果只在工作台。不論有沒有出卡，告警回合結束時 API 另送一則短結果（規則名稱、嚴重度、結果開頭、工作台連結）到同一段個人聊天，和卡片結果共用 `ResultNotice`，一個回合最多一則；旗標 `FA_ALERT_RESULT_NOTICE=1`，見 [ADR-0020 補充：告警回合結果通知](0020-pending-card-notify.md#alert-result-notice)。現況：stage 設定（`deploy/stage/stage.json`，第 68 版 `8a110429`）已開卡片通知與卡片結果通知；告警回合結果通知程式預設關，stage 第 69 版起已開、還沒實測（見 [stage 紀錄](0020-pending-card-notify.md#stage-1205)）。開啟之前，沒出卡的告警回合主人沒開工作台就看不到結果（2026-12-05 stage 觀察到回合結束、Teams 沒有訊息）。
 
@@ -149,7 +149,7 @@ API **不從 payload 猜** Team 或 Agent（告警名稱、標籤、`customPrope
 - 旗標 `FA_ALERT_INGRESS=1`（預設關），另要 `FA_ALERT_AUDIENCE`（獨立 audience app 的 identifier URI）、`FA_ALERT_AZNS_OID`（AZNS 服務主體 object ID），以及 `FA_NATIVE_ROUTINE_CLOCK=api`（第 4 節的補送；不另拆旗標）。
 - 照本文做的：第 1 節的 token 核對（只有告警路由換 audience）、第 2 節的範圍比對與「每個告警一段新對話」、第 3 節的 RID 與回應碼、第 4 節「每個綁定最多一個未完成的 Fired」與未開回合清單、由時鐘補送。主人建立綁定只做 API（`/alerts/v1/agents/{agent_id}/bindings`），工作台畫面另做。
 - 本文沒寫、實作時定的：
-  - 綁定不存在回 404；payload 不是 common schema 或 `firedDateTime` 沒有時區回 422；同一 RID 內容不同回 409；範圍比對後、寫入前主人改版回 503（Azure 重送時用新範圍再比）。目標 ID 不是 Azure 寫法（含 `..`、空段等）算範圍外。
+  - 綁定不存在回 404（[ADR-0028 第 5 步](0028-sre-as-application.md#第-5-步通用事件入口)起改成和停用、身分不符相同的 403，而且在讀 body 之前；`FA_ALERT_AZNS_OID` 改成選填）；payload 不是 common schema 或 `firedDateTime` 沒有時區回 422；同一 RID 內容不同回 409；範圍比對後、寫入前主人改版回 503（Azure 重送時用新範圍再比）。目標 ID 不是 Azure 寫法（含 `..`、空段等）算範圍外。
   - 第一次送出前把整份送出內容存成一列，之後重送都用它。第 2 節「新對話 ID 由 RID 決定」只適用非 Responses lane；dev、stage 的 `foundry-responses-v1` 要先有平台對話，所以由 API 開一段並存進這一列，和 2026-10-23～12-01 的排程回合同一做法。
   - Hosted 沒有這個 RID、還沒送出、而且是 API 自己授權核對的 403（綁定停用或改版、主人或 Agent 不再有效）或批准對話不在時，這個告警記成「未開回合：refused」並釋放綁定，不晚送；其他錯誤（含暫時的 Table 讀取失敗）和送出之後的錯誤都保留、下一分鐘重試。
   - 第 4 節「每個綁定最多一個未完成的 Fired」不分綁定版本：主人改版後，舊版已送出的回合仍擋著綁定，直到它結束並記好用量。
@@ -166,7 +166,7 @@ API **不從 payload 猜** Team 或 Agent（告警名稱、標籤、`customPrope
   - stage 第 67 版（#1416，12-04）開 `FA_ALERT_INGRESS`；第 68 版（#1422，12-05 約 09:47～10:03）開 ADR-0020 的卡片通知、結果通知與 Teams relay。
   - 10:06 stage 收到真告警並開出回合，跑在第 68 版。回合結束後 Teams 沒有任何訊息，因為沒出卡的告警回合原本到不了 Teams；這是 [ADR-0020 補充](0020-pending-card-notify.md#alert-result-notice)（#1424）要補的缺口。
   - 第 69 版（#1425）在 stage API 開 `FA_ALERT_RESULT_NOTICE=1`，告警回合結果送到 Teams 還沒實測。下午啟用一次探針規則沒有觸發，因為這條有狀態的 metric 告警從 10:06:41 一直停在 Fired、條件不會恢復；要驗得有新的告警事件。細節見 [ADR-0020 的 stage 紀錄](0020-pending-card-notify.md#stage-1205)。
-- 第一版沒做：Resolved 進 Fired 的對話（等 V5；現在 Resolved 一律只保存、列入未開回合）、Auto Review 的 `alert` 來源（現在照 `routine` 來源判斷）、預算超限的「記錄不開回合」、IP 限制（第 6 節，照舊只靠 token）。
+- 第一版沒做：Resolved 進 Fired 的對話（V5；之後由 ADR-0023 改成不做，Resolved 只記進觀察紀錄或列入未開回合）、Auto Review 的 `alert` 來源（現在照 `routine` 來源判斷）、預算超限的「記錄不開回合」、IP 限制（第 6 節，照舊只靠 token）。
 
 ## 已修改的既有界線（2026-12-02，Neal 決定後）
 
@@ -193,7 +193,7 @@ API **不從 payload 猜** Team 或 Agent（告警名稱、標籤、`customPrope
 | V2（12-02 已做，附錄 B） | 「owner role」那句的主詞 | 同 V1，看不加 owner 時能不能建立／測試 | 0 |
 | V3 | private 模式 API 收得到 webhook | 在 private 環境做 V1 | 若要新建 private 環境，另估 |
 | V4 | Container Apps ingress 能否用 `ActionGroup` service tag | 讀文件或在 dev 試設定 | 0 |
-| V5 | Fired 與 Resolved 的 `alertId` 是否相同（決定 Resolved 能否進 Fired 的對話，第 3 節） | 一條有狀態的 metric 告警觸發再恢復 | metric 告警規則每月約 0.1 美元 [推論] |
+| V5（Resolved 已不進對話；ADR-0023 的觀察紀錄仍用 `alertId` 對上 Resolved [原始碼，`native_alerts.py:371`]） | Fired 與 Resolved 的 `alertId` 是否相同（決定 Resolved 能否進 Fired 的對話，第 3 節） | 一條有狀態的 metric 告警觸發再恢復 | metric 告警規則每月約 0.1 美元 [推論] |
 | V6 | Azure MCP 能否看到 activity log 告警的觸發 | 見附錄 A 最後一段 | 約 0 |
 
 ## 附錄 A：唯讀探測結果（2026-12-01）

@@ -44,6 +44,9 @@ def test_stage_a_b_and_api_enable_the_approved_hitl_groups_and_reader_catalog():
     assert stage["api_environment"]["FA_TEAMS_RELAY_ENABLED"] == "1"
     # v69: alert-turn result notice (ADR-0020 addendum), reply images (ADR-0021) and the stage workbench link.
     assert stage["api_environment"]["FA_ALERT_RESULT_NOTICE"] == "1"
+    # v72: ADR-0028 step 3; the API runs the detached cards and an alert's fix is watched for 30 minutes.
+    assert stage["api_environment"]["FA_NATIVE_HITL_DETACHED_EXECUTOR"] == "1"
+    assert stage["api_environment"]["FA_ALERT_VERIFY_WINDOW_MINUTES"] == "30"
     assert stage["api_environment"]["FA_TEAMS_RELAY_IMAGES"] == "1"
     workbench = stage["api_environment"]["FA_WORKBENCH_URL"]
     assert workbench.startswith("https://" + stage["console_app"] + ".")
@@ -57,7 +60,8 @@ def test_stage_a_b_and_api_enable_the_approved_hitl_groups_and_reader_catalog():
     assert stage["console_environment"]["FA_CONSOLE_PREWARM"] == "1" and "FA_CONSOLE_PREWARM" not in stage["api_environment"]
     hosted = {**shared, "FA_NATIVE_HITL_TTL_SECONDS": "600", "FA_RESPONSES_ENABLED": "1",
               "FA_NATIVE_ROUTINES_ENABLED": "1", "FA_NATIVE_ROUTINE_PROPOSALS": "1",
-              "FA_NATIVE_MODEL_SWITCH": "1"}
+              "FA_NATIVE_MODEL_SWITCH": "1",
+              "FA_NATIVE_HITL_DETACHED": "1"}  # v72: ADR-0028 alert fixes run through detached approval cards
     for agent in stage["agents"]:
         if agent["name"] == "fa-stage-a":
             # README#native-routines-stage: A and B offer propose_routine; the API owns the clock and the approvals.

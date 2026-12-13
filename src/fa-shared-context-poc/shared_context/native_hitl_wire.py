@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import hashlib
 import json
+import logging
 import os
 from typing import Annotated, Literal
 
@@ -23,6 +24,8 @@ NATIVE_HITL_PREFIX = "/native-hitl/v1"
 ENABLED_ENV = "FA_NATIVE_HITL_ENABLED"
 TTL_ENV = "FA_NATIVE_HITL_TTL_SECONDS"
 INTERACTIVE_TTL_ENV = "FA_NATIVE_HITL_INTERACTIVE_TTL_SECONDS"
+# ADR-0028 step 2: a detached card's lifetime, and the window an owner's allow on it lasts.
+DETACHED_MINUTES_ENV = "FA_NATIVE_HITL_DETACHED_MINUTES"
 # The margin also holds a full rule_reasons map (20 reasons of 200 characters in UTF-8).
 NATIVE_HITL_BODY_BYTES = DELEGATION_PREPARE_BYTES + 40 * 1024
 NATIVE_HITL_HTTP_BYTES = 512 * 1024
@@ -36,9 +39,17 @@ NATIVE_HITL_ERRORS = frozenset({
     "NATIVE_HITL_TAKEOVER", "NATIVE_HITL_ALREADY_AUTHORIZED",
     "NATIVE_HITL_MATERIAL_UNAVAILABLE", "NATIVE_HITL_QUESTION_CHANGED", "NATIVE_HITL_ANSWER_INVALID",
     "NATIVE_HITL_HUMAN_DENIED", "NATIVE_HITL_INTERRUPTED", "NATIVE_HITL_EFFECT_UNKNOWN",
+    "NATIVE_HITL_CARD_TOO_LARGE",
 })
 NATIVE_HITL_FAILURE_GUIDANCE = {
     "NATIVE_HITL_HUMAN_DENIED": "真人已拒絕這個原操作。",
+    "NATIVE_HITL_APPROVAL_REQUESTED": "這個動作要主人批准，已經送出批准卡（顯示完整參數）。本回合不要再試這個動作，直接寫完回覆後結束；主人按允許後，平台會開新回合執行這一個呼叫。",
+    # ADR-0028 step 2: an executor turn runs only the one action its card allowed.
+    "NATIVE_HITL_CARRY_ONLY": (
+        "這一輪只執行主人在批准卡上允許的那一個動作（同一個工具、目標與參數）；這個呼叫不是那個動作，沒有出卡，也沒有執行。"
+        "不要改用其他參數或其他工具再試；如果那個動作沒有照卡上的參數執行，在回覆裡寫「已批准、未執行」並說明原因。"),
+    # ADR-0028 step 2: refused before the card exists, so the owner never sees it.
+    "NATIVE_HITL_CARD_TOO_LARGE": "這個動作的參數太大，批准卡放不進主人的 Teams 通知，沒有出卡，也沒有執行；不是人類否決。不要用同樣的參數再試；改用參數較小的做法，或在回覆裡說明讓主人處理。",
     "NATIVE_HITL_INTERRUPTED": "系統中斷了原批准等待；不是人類否決。",
     "NATIVE_HITL_EXPIRED": "原批准等待期限已到；不是人類否決。",
     "NATIVE_HITL_EFFECT_UNKNOWN": "原操作效果未確認；不是人類否決，也不能推定尚未執行。",
@@ -72,7 +83,7 @@ def native_hitl_failure_feedback(code: str | None) -> str:
     if not isinstance(code, str) or code not in NATIVE_HITL_FAILURE_GUIDANCE:
         code = "NATIVE_HITL_AUTHORITY_UNAVAILABLE"
     if code in {"NATIVE_HITL_NOT_STARTED", "NATIVE_HITL_RULES_CHANGED", "NATIVE_HITL_ROUTINE_HUMAN_ONLY",
-                "NATIVE_HITL_SECRET_REFUSED"}:
+                "NATIVE_HITL_SECRET_REFUSED", "NATIVE_HITL_CARRY_ONLY"}:
         # Nothing ran, so a new call is not a resend of an unknown effect.
         return f"[{code}] {NATIVE_HITL_FAILURE_GUIDANCE[code]}"
     if code == "NATIVE_HITL_AUTHORITY_UNAVAILABLE":
@@ -97,6 +108,10 @@ MAX_CHOICES = 10
 # Agent-sent turn keeps the short expiry. Older records have no field; background is left out of dumps so their
 # stored bytes and digests stay exactly as written.
 WaitKind = Literal["interactive", "background"]
+# ADR-0028 step 2: only an approval card may outlive its turn; a question or Connect card still ends with it.
+ApprovalWaitKind = Literal["interactive", "background", "detached"]
+# Whether a card's wait ends with its original turn: a detached card outlives it (ADR-0028 step 2).
+ENDS_WITH_TURN = {"interactive": True, "background": True, "detached": False}
 
 
 def _wait_field():
@@ -118,30 +133,51 @@ def _wait_window(not_utc, no_window):
 
 
 def hitl_settings(environ=None):
-    """(enabled, background wait seconds, interactive wait seconds); the interactive bound is cleanup, never shown."""
+    """(enabled, background, interactive, detached wait seconds); the interactive bound is cleanup, shown only as an open
+    card's expiry where it holds a Teams message or an alert (``TEXT["busy_waiting"]``, ``FACTS_QUEUED``)."""
     environ = os.environ if environ is None else environ
     enabled = environ.get(ENABLED_ENV, "")
     if enabled in {"", "0"}:
-        return False, 600, 86400
+        return False, 600, 86400, 1800
     if enabled != "1":
         raise ValueError("FA_NATIVE_HITL_ENABLED must be absent, 0 or 1")
 
-    def seconds(name, default):
+    def number(name, default, most=2**31 - 1):
         value = environ.get(name, default)
-        if not value.isascii() or not value.isdecimal() or not 1 <= int(value) <= 2**31 - 1:
+        if not value.isascii() or not value.isdecimal() or not 1 <= int(value) <= most:
             raise ValueError(name + " must be a positive integer")
         return int(value)
-    return True, seconds(TTL_ENV, "600"), seconds(INTERACTIVE_TTL_ENV, "86400")
+    return (True, number(TTL_ENV, "600"), number(INTERACTIVE_TTL_ENV, "86400"),
+            60 * number(DETACHED_MINUTES_ENV, "30", 100_000))  # the Teams relay shows at most 100,000 minutes left
 
 
 # ADR-0020: the Hosted turn waiting on a background approval card reports it after 60 s; the API's own route is in
 # native_card_notice. One switch for both sides, default off.
 CARD_NOTICE_ENV = "FA_NATIVE_HITL_CARD_NOTICE"
 CARD_NOTICE_PATH = "/card-notices"
+# ADR-0028 step 2 (Hosted only, default off): an alert or scheduled turn leaves a detached card and does not wait.
+DETACHED_ENV = "FA_NATIVE_HITL_DETACHED"
+# ADR-0020 補充 (Neal 2026-12-06): with card notices on, an alert or scheduled turn's ask_user question goes to the
+# owner's Teams for this many seconds (Hosted only, 0..3600). Unset is 0, refusing at once as #1440 did: a relay image
+# without question cards would leave the turn waiting for a card no one sees. The API's route is in
+# native_question_notice.
+UNATTENDED_ASK_ENV = "FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS"
+UNATTENDED_ASK_MAX = 3600
+QUESTION_NOTICE_PATH = "/question-notices"
 
 
 def card_notice_enabled(environ=None):
     return _switch(CARD_NOTICE_ENV, environ)
+
+
+def unattended_ask_seconds(environ=None):
+    """``FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS`` as seconds. An optional feature never fails a turn, so a value that
+    is not 0..3600 asks no one (0), logged."""
+    raw = (os.environ if environ is None else environ).get(UNATTENDED_ASK_ENV, "0")
+    if raw.isascii() and raw.isdecimal() and int(raw) <= UNATTENDED_ASK_MAX:
+        return int(raw)
+    logging.getLogger(__name__).warning("NATIVE_HITL_UNATTENDED_ASK_INVALID")
+    return 0
 
 
 # ADR-0020 section 3: a background turn's result also reaches the owner's Teams chat (native_result_notice,
@@ -159,6 +195,14 @@ def _switch(name, environ):
     if value not in {"", "0", "1"}:
         raise ValueError(name + " must be absent, 0 or 1")
     return value == "1"
+
+
+def _switch_default_on(name, environ):
+    # Neal 2026-12-08: ``FA_TEAMS_RELAY_APPROVAL_BUTTONS`` is on unless set to ``0`` (``1`` or absent is on).
+    value = (os.environ if environ is None else environ).get(name, "")
+    if value not in {"", "0", "1"}:
+        raise ValueError(name + " must be absent, 0 or 1")
+    return value != "0"
 
 
 def hitl_key(kind, tenant, team, *parts):
@@ -262,6 +306,12 @@ class NativeHitlAction(WireModel):
     def sha256(self) -> str:
         return material_digest(self)
 
+    @property
+    def detached_sha256(self) -> str:
+        """The action without its call: what a detached approval binds, so a later turn's call can carry it out."""
+        return material_digest({"category": self.category, "tool": self.tool, "target": self.target,
+                                "arguments": self.arguments})
+
 
 def native_hitl_effect_material(receipt, action):
     return {"kind": "native-hitl-action-v1", "submit_digest": receipt.submit_digest,
@@ -315,7 +365,7 @@ class NativeHitlPendingCreate(Command):
     action: NativeHitlAction
     action_digest: Digest
     review: NativeHitlReview
-    wait: WaitKind = _wait_field()
+    wait: ApprovalWaitKind = _wait_field()
 
     @model_validator(mode="after")
     def exact_action(self):
@@ -414,11 +464,14 @@ class NativeHitlAuthorize(Command):
     expected_rules_etag: ETag | None
     effect_token: Identifier
     approval: NativeHitlApprovalReference | None = None
+    detached: NativeHitlApprovalReference | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def exact_action(self):
         if self.action_digest != self.action.sha256:
             raise ValueError("authorization must name the complete original action")
+        if self.detached is not None and self.approval is not None:
+            raise ValueError("a call is carried by its own live approval or by one detached approval, not both")
         if self.approval is not None and self.approval.call != self.action.call:
             raise ValueError("human approval must name this exact original call")
         return self
@@ -433,6 +486,7 @@ class NativeHitlAuthorization(WireModel):
     approval: NativeHitlApprovalReference | None
     grant_id: Digest | None
     expires_at: datetime
+    detached: NativeHitlApprovalReference | None = Field(default=None, exclude_if=lambda value: value is None)
     purpose: Literal["original-live-claim-only"] = "original-live-claim-only"
 
 
@@ -521,6 +575,11 @@ class NativeHitlReadback(WireModel):
     authorization: NativeHitlAuthorization | None = Field(default=None, exclude_if=lambda value: value is None)
     turn_closed: bool = Field(default=False, exclude_if=lambda value: not value)
     purpose: Literal["readback-only-not-execution-permission"] = "readback-only-not-execution-permission"
+
+    @property
+    def wait_ended(self):
+        """The card's wait ended with its turn: it can no longer be decided. A detached card's never does."""
+        return self.turn_closed and ENDS_WITH_TURN[self.pending.command.wait]
 
 
 class NativeHitlQuestion(WireModel):

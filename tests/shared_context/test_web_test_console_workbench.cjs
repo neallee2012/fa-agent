@@ -1636,6 +1636,22 @@ test("a card decided while a Team scan runs is read again after it, and a card h
   assert.equal(ui.calls.some(call=>call.method==="POST"),false);
 });
 
+test("a closed turn reads the Team list again rather than dropping its cards, so a detached card stays",async()=>{
+  const c=teamAttentionCase();
+  const ui=await open(c.data,{now:Date.parse(when),realtime:true,hitl:async(url)=>({ok:true,
+    json:async()=>copy(url.includes("/attention")?c.page:c.view)})});
+  const socket=await connectPush(ui);
+  const reads=()=>ui.calls.filter(call=>call.url.startsWith("/api/native-hitl/team/attention")).length;
+  const cards=()=>vm.runInContext("teamHitlView.items.length",ui.context);
+  const before=reads();
+  assert.equal(cards(),1);
+  pushEvent(socket,{type:"hitl.closed",agent_id:"agent-two",conversation_id:"b-cid",request_id:"b-rid"});
+  await ui.tick();await ui.tick();await ui.tick();
+  assert.equal(reads(),before+1);
+  assert.equal(cards(),1,"the card the API still lists after its turn closed stays");
+  assert.equal(ui.calls.some(call=>call.method==="POST"),false);
+});
+
 test("hiding and showing the page does not push the 5 minute safety read further away",async()=>{
   const c=teamAttentionCase(),empty={...copy(c.page),items:[]},start=Date.parse(when);
   const ui=await open(c.data,{now:start,realtime:true,hitl:async(url)=>({ok:true,
@@ -2863,6 +2879,15 @@ for(const status of ["allow","deny","expired","interrupted","effect_unknown","cl
     assert.equal(ui.calls.some(call=>call.method==="POST"),false);
   });
 }
+test("native HITL detached card stays decidable after its turn closed",async()=>{
+  // ADR-0028 step 2: only a detached card outlives its turn; the "closed" case above keeps every other card read-only.
+  const data=hitlChat(),view=hitlRead(data),pid=view.readback.approval.pending_id;
+  view.readback.turn_closed=true;view.readback.pending.command.wait="detached";
+  const ui=await open(data,{now:Date.parse(when),hitl:async()=>({ok:true,json:async()=>copy(view)})});
+  hitlNodes(ui,"data-hitl-read",pid)[0].events.click();await ui.tick();await ui.tick();
+  for(const choice of ["allow_once","deny"])assert.equal(hitlNodes(ui,"data-hitl-choice",choice)[0].disabled,false);
+  assert.doesNotMatch(ui.text("attention-panel"),/這一回合已結束/);
+});
 test("native HITL human takeover only opens the existing viewer panel",async()=>{
   const data=hitlAgent("agent-one"),view=hitlRead(data),pid=view.readback.approval.pending_id;
   Object.assign(view.readback.pending.command.review,{reason:"human_takeover",takeover_required:true,outcome:"deny"});
@@ -13521,6 +13546,41 @@ test("connectors: a read-only login sees the card without controls; someone else
   assert.equal(ui.text("team-connectors-note"),"Connectors 只有這個 Team 的真人主人能查看；變更還需要目前登入具備 Behavior.Approve。這個登入不能查看或變更。");
   assert.equal(ui.nodes.get("team-connectors-list").children.length,0);
   assert.equal(ui.calls.some(call=>call.method==="POST"),false);
+});
+
+test("connectors: a connector without write tools (GitHub) offers and sends no write approval",async()=>{
+  const github=(status="not-added",version=null,settings=null)=>({connector_id:"github",display_name:"GitHub",
+    disclosure:"GitHub 只讀。",revoke_url:"https://github.com/settings/apps/authorizations",version,status,settings,
+    read_only:true});
+  const labels=ui=>connectorRow(ui).children.filter(node=>node.tagName==="LABEL").map(node=>node.textContent);
+  const ui=await openConnectors(connectorView(github()));
+  assert.deepEqual(labels(ui),["讀取（查訊息、找檔案）前要不要先問你",
+    "GitHub App 的用戶端密碼（只送出一次；頁面不保存、不顯示，送出後清空）"]);
+  assert.equal(connectorFields(ui)[1].getAttribute("aria-label"),"GitHub 的 GitHub App 的用戶端密碼");
+  const about=connectorRow(ui).children[3];
+  assert.deepEqual(about.children.slice(2).map(node=>node.textContent),["停用不會撤銷授權；要撤銷，請到服務本身的授權設定。",
+    "開啟撤銷授權的頁面"]);
+  assert.equal(about.children[3].href,"https://github.com/settings/apps/authorizations");
+  typeConnectorSecret(ui,CONNECTOR_SECRET);
+  connectorButton(ui,"加入 GitHub").events.click();ui.holder.confirmation=await ui.answer(true);await settleReviews(ui);
+  assert.match(ui.holder.confirmation,/^加入 GitHub？\nGitHub 只讀。\n讀取：不用批准，直接執行。\n/);
+  assert.doesNotMatch(ui.holder.confirmation,/寫入/);
+  assert.deepEqual(connectorBody(ui,0),{schema_version:"fa-team-connector-change-v1",request_id:null,connector_id:"github",
+    expected_version:null,enabled:true,read_approval:"never",client_secret:CONNECTOR_SECRET});
+  const saved={enabled:true,read_approval:"never"};
+  ui.holder.pending(connectorApplied(JSON.parse(connectorPosts(ui)[0].body).request_id,"v1",github("enabled","v1",saved)));
+  await settleReviews(ui);
+  assert.deepEqual(labels(ui),["讀取（查訊息、找檔案）前要不要先問你"]);
+  assert.deepEqual(connectorButtons(ui).map(node=>[node.textContent,node.disabled]),[["儲存批准設定",true],["停用",false]]);
+  connectorButton(ui,"停用").events.click();ui.holder.confirmation=await ui.answer(true);await settleReviews(ui);
+  assert.deepEqual(connectorBody(ui,1),{schema_version:"fa-team-connector-change-v1",request_id:null,connector_id:"github",
+    expected_version:"v1",enabled:false,read_approval:"never"});
+  ui.holder.pending(connectorApplied(JSON.parse(connectorPosts(ui)[1].body).request_id,"v2",
+    github("disabled","v2",{...saved,enabled:false})));
+  await settleReviews(ui);
+  ui.setConnectors(connectorView(github("enabled","v3",saved),false));
+  ui.click("team-connectors-read");await settleReviews(ui);
+  assert.equal(connectorRow(ui).children.at(-1).textContent,"讀取：不用批准，直接執行。");
 });
 
 const agentConnectorPosts=ui=>ui.calls.filter(call=>call.method==="POST"&&call.url==="/api/agent-connectors");

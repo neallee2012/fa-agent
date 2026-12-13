@@ -157,7 +157,8 @@ class NativeHitlControl:
     def refresh(self, thread, token, *, only=None):
         """Read each turn's pending approvals; `only` limits it to one RID (the running turn's light status read).
 
-        A finished turn whose pages were already read closed cannot gain a new approval, so it is not read again.
+        A finished turn whose pages were already read closed cannot gain a new approval, so it is not read again once
+        nothing on it waits; a detached card (ADR-0028 step 2) still waits after its turn closed.
         """
         if not self.enabled:
             return
@@ -165,7 +166,8 @@ class NativeHitlControl:
             for rid, original in tuple(self.native.receipts.items()):
                 if self.native.request_threads.get(rid) != thread or only is not None and rid != only:
                     continue
-                if self.pages.get(rid, {}).get("closed") and original.status not in {"accepted", "started"}:
+                page = self.pages.get(rid, {})
+                if page.get("closed") and not page.get("attention") and original.status not in {"accepted", "started"}:
                     continue
                 self._read_turn(thread, rid, original, token)
             self.errors.pop(thread, None)
@@ -193,7 +195,8 @@ class NativeHitlControl:
         require(len({ref.pending_id for ref in references}) == len(references),
                 "NATIVE_HITL_RECORD_INVALID", 502)
         self.pages[rid] = {"thread_id": thread, "references": references,
-                           "attention": [] if closed else attention, "closed": closed}
+                           # The API leaves out every card whose wait ended with the turn; a detached card stays.
+                           "attention": attention, "closed": closed}
 
     def attention_label(self, thread, call):
         original = self.native.receipts.get(call.request_id)
@@ -397,7 +400,8 @@ class NativeHitlControl:
             value = self._pending(thread, reference.pending_id, token)
             require(value.approval == reference, "NATIVE_HITL_ACTION_CHANGED")
             require(not value.expired and self.native.clock() < value.pending.expires_at, "NATIVE_HITL_EXPIRED")
-            require(not value.turn_closed, "NATIVE_HITL_TURN_CLOSED")
+            # A detached card outlives its turn (ADR-0028 step 2); any other card's wait ends with it.
+            require(not value.wait_ended, "NATIVE_HITL_TURN_CLOSED")
             require(value.status == "pending" and value.decision is None and value.authorization is None,
                     "NATIVE_HITL_STATE_CONFLICT")
             rules = self._read("/rules", NativeHitlRules, token)

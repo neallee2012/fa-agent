@@ -16,8 +16,8 @@ from shared_context.native_hitl_runtime import NativeHitlRuntime
 from shared_context.native_hitl_wire import NativeHitlPendingQuery
 from shared_context.team_connector_wire import connector_entry_id
 from shared_context.team_mcp_wire import TeamMcpServer, toolbox_grant
-from test_m3_auth import jwk_client, signing_key  # noqa: F401  (fixtures)
-from test_native_hitl import hitl  # noqa: F401  (fixture)
+from test_m3_auth import jwk_client, signing_key  # fixture
+from test_native_hitl import hitl  # fixture
 from test_native_toolbox import ENDPOINT, SCHEMA, Toolbox, bind, call, context
 from test_native_toolbox_approval import permit, setup
 

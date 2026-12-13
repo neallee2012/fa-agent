@@ -188,8 +188,8 @@ def test_invalid_server_settings_fail_explicitly(hitl, environ):
 
 
 def test_interactive_wait_bound_is_its_own_setting():
-    assert hitl_settings({ENABLED_ENV: "1"}) == (True, 600, 86400)
-    assert hitl_settings({ENABLED_ENV: "1", TTL_ENV: "300", INTERACTIVE_TTL_ENV: "7200"}) == (True, 300, 7200)
+    assert hitl_settings({ENABLED_ENV: "1"}) == (True, 600, 86400, 1800)
+    assert hitl_settings({ENABLED_ENV: "1", TTL_ENV: "300", INTERACTIVE_TTL_ENV: "7200"}) == (True, 300, 7200, 1800)
     with pytest.raises(ValueError):
         hitl_settings({ENABLED_ENV: "1", INTERACTIVE_TTL_ENV: "0"})
 

@@ -1,6 +1,7 @@
 """Native skill-draft data and original effect proof; no authority or SDK imports."""
 
 import hashlib
+from dataclasses import dataclass
 from typing import Annotated, Literal
 
 from pydantic import Field, field_validator, model_validator
@@ -9,13 +10,35 @@ from .behavior_native_capability_wire import NativeTurnScope
 from .behavior_skill_draft import SkillDraftToolArgs, skill_draft_bytes
 from .behavior_wire import Digest, Identifier, WireModel
 from .m3_models import (
-    Filename, NativeArtifactSource, SkillPurpose, SkillResourceReference, SkillResources, SkillReviewStatus,
+    ArtifactSource, Filename, NativeArtifactSource, SkillPurpose, SkillResourceReference, SkillResources, SkillReviewStatus,
     VersionId, skill_resource_text,
 )
 
 SLOT = "native-skill-draft"
 LEGACY_DRAFT_REQUEST_BYTES = 32 * 1024
 RESOURCE_DRAFT_REQUEST_BYTES = 128 * 1024
+
+
+def _file_material(name, media_type, text):
+    raw = text.encode("utf-8")
+    return {"name": name, "media_type": media_type, "byte_length": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+
+
+@dataclass(frozen=True)
+class DraftFile:
+    """A resource the server itself supplies (a toolbox skill pack's file): its relative-path alias, type and text."""
+
+    name: str
+    media_type: str
+    text: str
+
+    def material(self):
+        return _file_material(self.name, self.media_type, self.text)
+
+
+def resource_filename(name: str) -> str:
+    """The stored file name of a resource alias: its last path segment (a plain alias is its own file name)."""
+    return name.rpartition("/")[2]
 
 
 class NativeDraftResource(WireModel):
@@ -31,9 +54,7 @@ class NativeDraftResource(WireModel):
         return value
 
     def material(self):
-        raw = self.text.encode("utf-8")
-        return {"name": self.name, "media_type": self.media_type,
-                "byte_length": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+        return _file_material(self.name, self.media_type, self.text)
 
 
 class NativeSkillDraftArgs(SkillDraftToolArgs):
@@ -65,7 +86,7 @@ def draft_material(arguments: SkillDraftToolArgs):
     return material
 
 
-def resource_reference(source: NativeArtifactSource, resource: NativeDraftResource) -> SkillResourceReference:
+def resource_reference(source: ArtifactSource, resource: NativeDraftResource | DraftFile) -> SkillResourceReference:
     from .behavior_native_turn_wire import material_digest
 
     identity = {"kind": "native-skill-resource-v1", "source": source.model_dump(mode="json"), "name": resource.name}

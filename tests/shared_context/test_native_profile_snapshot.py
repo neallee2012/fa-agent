@@ -78,8 +78,8 @@ WIRE_MODULES = ("behavior_wire", "behavior_native_turn_wire", "behavior_native_a
 # fastapi, which requirements-hosted.txt does not install; native_cut is the API's turn-end trigger.
 API_ONLY_MODULES = frozenset({"native_binding", "native_cut", "native_deploy_gate", "native_session_patrol", "native_teams_reach",
                               "native_relay_quota", "native_groups", "native_hitl", "native_hitl_allowed", "native_hitl_audit_wire",
-                              "native_hitl_material", "native_alerts", "native_card_notice", "native_result_notice",
-                              "native_result_event",
+                              "native_hitl_material", "native_alerts", "native_alert_event", "native_alert_watch", "native_card_notice", "native_result_notice",
+                              "native_result_event", "native_question_notice", "native_detached_executor",
                               "native_routines", "native_teams_relay", "native_version_veto"})
 PINNED_PACKAGES = re.compile(r"^(github-copilot-sdk|azure-ai-agentserver-[a-z]+)==\S+$")
 # What this image's runtime declares (``FA_NATIVE_TURNS``) and labels ``_Meta`` with, v3 from ADR-0009 3d-i; ``_Meta``'s
@@ -289,7 +289,8 @@ V2_BASELINE = Path(__file__).parent / "fixtures" / "native_v2_wire_8a8608dd.json
 # _digest of the whole fixture; moves only with v2_baseline_text (module docstring)
 V2_BASELINE_SHA256 = "9bf0627d7b4af50c6f74f96739dad0d95900ce502bdb208cb5a30bcbf3eb6e09"
 # An exception to "nothing may be added under v2" (the other is ``_v3_value_old_images_never_receive``): an exact
-# ``... added`` problem of v2_drift for a value release 31 images provably never receive, each with its proof.
+# ``... added`` problem of v2_drift for a value release 31 images provably never receive, or receive only after a
+# rollback and refuse there with nothing written; each with its proof.
 V2_ADDED_VALUES_OLD_IMAGES_NEVER_RECEIVE = frozenset({
     # ADR-0009 4d's 已退回 notice kind. No Hosted image ever receives or stores it: (a) no NATIVE_REQUEST variant
     # carries a receipt or a notice (this change leaves the snapshot's ``native_request`` part unchanged); (b) Hosted
@@ -310,6 +311,15 @@ V2_ADDED_VALUES_OLD_IMAGES_NEVER_RECEIVE = frozenset({
     "native_group_wire.NativeGroupActivity.turns.items<NativeReceipt>.environment_notice<NativeEnvironmentNotice>.kind: enum value 'environment_upgrade_vetoed' added",
     "native_group_wire.NativeGroupStarted.receipt<NativeReceipt>.environment_notice<NativeEnvironmentNotice>.kind: enum value 'environment_upgrade_vetoed' added",
     "native_turns._Rid.receipt<NativeReceipt>.environment_notice<NativeEnvironmentNotice>.kind: enum value 'environment_upgrade_vetoed' added",
+    # ADR-0028 step 2's detached approval card: received only after a rollback, and refused there. Hosted sets ``wait``
+    # only to interactive/background (``native_hitl_runtime`` ``NativeHitlRuntime.__init__``) until the step-2 runtime
+    # ships, and parses a full card only in ``NativeHitlClient.read``; pages and attention items carry no ``wait``. An
+    # older image meets a detached card only after an ADR-0009 rollback, through ``finish_turn`` on a left receipt
+    # (``native_left_receipts.close_cards``) or a continuation's ``read_human_context``. There the parse fails as 503
+    # NATIVE_HITL_AUTHORITY_UNAVAILABLE: no authorization, no write, no card closed; that one read or tool call fails.
+    "native_hitl_wire.NativeHitlPending.command<NativeHitlPendingCreate>.wait: enum value 'detached' added",
+    "native_hitl_wire.NativeHitlPendingCreate.wait: enum value 'detached' added",
+    "native_hitl_wire.NativeHitlReadback.pending<NativeHitlPending>.command<NativeHitlPendingCreate>.wait: enum value 'detached' added",
 })
 V1_ITEMS = {  # how a stored v1 item is decoded again; its canonical bytes must not move
     "submit": lambda text: NATIVE_REQUEST.validate_json(text),
@@ -573,12 +583,31 @@ SKILL_BOUND_RAISED = frozenset(
                      '{}: new union variant {{"$ref": "#/$defs/NativeAssembly"}} H0 cannot read')]
     + ["native_assembly.NativeAssembly.skills: maxItems 4 -> 32"])
 
-# The connector wire bound 2 -> 4 (team_connector_wire.MAX_CONNECTOR_GRANTS, ADR-0019 adds arm): a capture holds 4 only
-# when a Team enables both teams and arm, and arm can only be added where FA_CONNECTOR_ARM_CLIENT_ID is set (dev), after
-# that deploy's Hosted versions are live.
+# The connector wire bound 2 -> 5 (team_connector_wire.MAX_CONNECTOR_GRANTS; ADR-0019 adds arm's two entries, ADR-0025
+# github's one): a capture holds more than 2 only when a Team enables arm or github, and each can only be added where its
+# FA_CONNECTOR_*_CLIENT_ID is set, after that deploy's Hosted versions are live.
 CONNECTOR_BOUND_RAISED = frozenset(change.format(where) for where in CAPTURES for change in (
-    "{}.connectors<ConnectorCapture>.grants: maxItems 2 -> 4",
+    "{}.connectors<ConnectorCapture>.grants: maxItems 2 -> 5",
     '{}.connectors: new union variant {{"$ref": "#/$defs/ConnectorCapture"}} H0 cannot read'))
+
+# ADR-0024 toolbox skill packs: a resource alias may be a relative path and a manifest may hold 64 entries
+# (m3_models.ResourcePath, PACK_SKILL_BOUNDS). The read request is sent by Hosted and read by the API, and an older image
+# sends only plain file names, which the wider pattern still accepts. A draft receipt names only an Agent draft's
+# resources, still at most 4 plain file names (NativeDraftResource), so no image receives a wider one.
+_POINTED_PATH = ("pattern '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' -> "
+                 "'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}(/[A-Za-z0-9][A-Za-z0-9._-]{0,127}){0,7}$'")
+_DRAFT_RECEIPTS = ("native_skill_draft_wire.NativeSkillDraftReceipt",
+                   "native_skill_draft_wire.NativeSkillDraftView.receipt<NativeSkillDraftReceipt>")
+SKILL_PACK_BOUND_RAISED = frozenset(
+    [f"behavior_native_capability_wire.NativeSkillResourceRead.resource: {change}"
+     for change in ("maxLength 128 -> 256", _POINTED_PATH)]
+    + [f"{where}.resources<SkillResources>.entries{change}" for where in _DRAFT_RECEIPTS for change in (
+        ".items<SkillResourceReference>.name: maxLength 128 -> 256",
+        f".items<SkillResourceReference>.name: {_POINTED_PATH}", ": maxItems 4 -> 64")]
+    + [f'{where}.resources: new union variant {{"$ref": "#/$defs/SkillResources"}} H0 cannot read'
+       for where in _DRAFT_RECEIPTS]
+    + ['native_skill_draft_wire.NativeSkillDraftView.receipt: new union variant '
+       '{"$ref": "#/$defs/NativeSkillDraftReceipt"} H0 cannot read'])
 
 
 # A model a release 31 image can meet only as the value of a field that is new since the baseline and left out by
@@ -591,6 +620,13 @@ V2_MODELS_ONLY_IN_NEW_OMITTED_FIELDS = {
     # the whole routine submission or continuation (extra field), so the turn is not admitted: the alert stays in_flight
     # and is retried under its RID, never lost, never sent twice, never run as a plain routine.
     "native_routine_wire.NativeAlertOccurrence": ("native_routine_wire.NativeRoutineOrigin", "alert"),
+    # ADR-0028 step 2 executor turns: the API sets ``executes`` only on the turn it opens after the owner allows a
+    # detached card, which exists only with FA_NATIVE_HITL_DETACHED_EXECUTOR=1. An older image refuses the whole routine
+    # submission (extra field, NATIVE_REQUEST_INVALID before admission): nothing runs, the API clock resends the same
+    # card-fixed RID until the owner's allow window ends, and the card then reads expired; it never runs as a plain
+    # routine turn or raises a new card. After an ADR-0009 rollback, an older image fails to parse an executor receipt
+    # a newer one saved (that RID and its conversation's history page), as for ``alert`` above.
+    "native_routine_wire.NativeDetachedCard": ("native_routine_wire.NativeRoutineOrigin", "executes"),
 }
 MODELS_ONLY_IN_NEW_OMITTED_FIELDS = frozenset(f"{name}: model not in the baseline"
                                               for name in V2_MODELS_ONLY_IN_NEW_OMITTED_FIELDS)
@@ -601,7 +637,7 @@ def v2_drift():
     enum / Literal value, request variant or model may be added either; a new optional field left out by default may."""
     return [problem for problem in _unlisted(_drift(_v2_baseline()))
             if problem not in CAPABILITY_BOUND_RAISED | SKILL_BOUND_RAISED | CONNECTOR_BOUND_RAISED
-            | MODELS_ONLY_IN_NEW_OMITTED_FIELDS]
+            | SKILL_PACK_BOUND_RAISED | MODELS_ONLY_IN_NEW_OMITTED_FIELDS]
 
 
 def _drift(baseline):
@@ -794,7 +830,8 @@ def test_a_listed_value_inside_an_optional_model_is_not_a_new_union_variant(monk
 
 def test_every_bound_entry_still_names_a_drift_it_allows():
     # a stale or mistyped entry allows nothing and would stay unnoticed
-    assert CAPABILITY_BOUND_RAISED | SKILL_BOUND_RAISED | CONNECTOR_BOUND_RAISED <= set(_unlisted(_drift(_v2_baseline())))
+    assert (CAPABILITY_BOUND_RAISED | SKILL_BOUND_RAISED | CONNECTOR_BOUND_RAISED | SKILL_PACK_BOUND_RAISED
+            <= set(_unlisted(_drift(_v2_baseline()))))
 
 def _direct_models(annotation):
     """The models a field's value is directly (not through another model's fields)."""

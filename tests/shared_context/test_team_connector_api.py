@@ -20,7 +20,7 @@ from shared_context.behavior_capabilities import runtime_grants
 from shared_context.behavior_store import BehaviorStore
 from shared_context.behavior_team_registry import TeamRegistry
 from shared_context.errors import Problem
-from shared_context.connector_registry import ARM, CONNECTORS
+from shared_context.connector_registry import ARM, CONNECTORS, GITHUB, TEAMS, CustomOAuth2
 from shared_context.team_connector import current_team_connector_grants
 from shared_context.team_connector_api import PREFIX, install_team_connector_routes
 from shared_context.team_connector_wire import TEAM_CONNECTORS_ENABLED_ENV, TeamConnectorChange
@@ -106,7 +106,7 @@ def view(c, identity="owner"):
     response = c.client.get(PREFIX + "/connectors", headers=c.headers(identity))
     assert response.status_code == 200, response.text
     cards = response.json()["connectors"]
-    assert [card["connector_id"] for card in cards] == ["teams", "arm"]
+    assert [card["connector_id"] for card in cards] == ["teams", "arm", "github"]
     return cards[0]
 
 
@@ -151,7 +151,7 @@ def test_owner_enables_teams_with_one_oauth_connection_and_one_version_per_reque
     assert c.foundry.puts == [{
         "name": CONNECTION, "target": URL, "client_id": APP_ID, "client_secret": SECRET,
         "authorization_url": f"https://login.microsoftonline.com/{TENANT}/oauth2/v2.0/authorize",
-        "token_url": f"https://login.microsoftonline.com/{TENANT}/oauth2/v2.0/token",
+        "token_url": f"https://login.microsoftonline.com/{TENANT}/oauth2/v2.0/token", "refresh_url": None,
         "scopes": ["api://workiq.svc.cloud.microsoft/WorkIQAgent.Ask", "offline_access"]}]
     assert c.foundry.arm[CONNECTION] == {"fa_team": A.team, "fa_connector": "teams", "fa_request_id": "a" * 32}
     [created] = c.foundry.created
@@ -354,7 +354,7 @@ def test_the_secret_is_in_no_response_metadata_digest_readback_or_log(connectors
     assert code(bad) == "TEAM_MCP_INVALID" and "OFFLINE-multiline" not in bad.text
 
 
-@pytest.mark.parametrize("extra", [{"connector_id": "github"}, {"connector_id": "Teams"},
+@pytest.mark.parametrize("extra", [{"connector_id": "gitlab"}, {"connector_id": "Teams"},
                                    {"server_url": "https://evil.example.test/mcp"},
                                    {"allowed_tools": ["fetch", "send_mail"]},
                                    {"authentication": {"kind": "managed_oauth2"}}])
@@ -551,3 +551,102 @@ def test_arm_adds_with_its_own_app_scope_and_asks_before_every_write(connectors)
         "create_or_update_resource_group", "create_or_update_resource", "execute_resource_action",
         "create_deployment", "cancel_deployment"}
     assert ARM.private_network is False
+
+
+GITHUB_CLIENT_ID = "Iv23liOFFLINE0test01"  # synthetic, in a GitHub App client ID's shape
+GITHUB_URL = "https://api.githubcopilot.com/mcp/x/all/readonly"
+GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
+GITHUB_TOOLS = [
+    "actions_get", "actions_list", "get_job_logs", "get_commit", "list_commits", "search_commits", "get_file_contents",
+    "search_code", "list_branches", "list_tags", "get_tag", "get_latest_release", "get_release_by_tag", "list_releases",
+    "pull_request_read", "list_pull_requests", "search_pull_requests", "issue_read", "list_issues", "search_issues"]
+
+
+def github_change(request_id, *, expected=None, enabled=True, secret=SECRET, **fields):
+    body = {"schema_version": "fa-team-connector-change-v1", "request_id": request_id, "connector_id": "github",
+            "expected_version": expected, "enabled": enabled, "read_approval": "never", **fields}
+    return body if secret is None else {**body, "client_secret": secret}
+
+
+def test_github_has_only_its_twenty_read_tools_and_the_entra_connectors_keep_read_and_write():
+    assert [(entry.server_label, entry.default_approval) for entry in GITHUB.entries] == [("github_read", "never")]
+    assert list(GITHUB.read.allowed_tools) == GITHUB_TOOLS
+    assert (GITHUB.server_url, GITHUB.private_network) == (GITHUB_URL, False)
+    assert [[entry.server_label for entry in ref.entries] for ref in (TEAMS, ARM)] == [
+        ["teams_read", "teams_write"], ["arm_read", "arm_write"]]
+
+
+@pytest.mark.parametrize("endpoints", [
+    {"authorization_url": "https://github.com/login/oauth/authorize"}, {"token_url": GITHUB_TOKEN_URL},
+    {"refresh_url": GITHUB_TOKEN_URL},
+    {"authorization_url": "http://github.com/login/oauth/authorize", "token_url": GITHUB_TOKEN_URL}])
+def test_a_provider_oauth_app_names_both_https_endpoints(endpoints):
+    with pytest.raises(ValueError):
+        CustomOAuth2(app_setting="FA_CONNECTOR_X_CLIENT_ID", scopes=("offline_access",), **endpoints)
+
+
+def test_github_adds_one_read_entry_on_the_github_apps_own_endpoints_and_client_id(connectors):
+    c = connectors
+    connection = team_connection_prefix(PROJECT, A.team) + "github"
+    for request_id, client_id in (("b1" * 16, None), ("b2" * 16, "not a client id"), ("b3" * 16, "Iv23li/../x")):
+        if client_id is not None:
+            c.environ["FA_CONNECTOR_GITHUB_CLIENT_ID"] = client_id
+        refused = post(c, github_change(request_id))
+        assert refused.status_code == 422 and code(refused) == "TEAM_MCP_CONNECTION_CREATE_UNAVAILABLE"
+    assert c.foundry.puts == [] and c.foundry.created == []
+    c.environ["FA_CONNECTOR_GITHUB_CLIENT_ID"] = GITHUB_CLIENT_ID
+    applied = post(c, github_change("b4" * 16))
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["connector"]["settings"] == {"enabled": True, "read_approval": "never"}
+    assert c.foundry.puts == [{
+        "name": connection, "target": GITHUB_URL, "client_id": GITHUB_CLIENT_ID, "client_secret": SECRET,
+        "authorization_url": "https://github.com/login/oauth/authorize", "token_url": GITHUB_TOKEN_URL,
+        "refresh_url": GITHUB_TOKEN_URL, "scopes": ["offline_access"]}]
+    tools = [{"type": "mcp", "server_label": "github_read", "server_url": GITHUB_URL, "require_approval": "never",
+              "allowed_tools": GITHUB_TOOLS, "project_connection_id": connection}]
+    assert c.foundry.created[0]["tools"] == tools
+    assert set(team_grants(c)) == {"connector-github_read"}
+    disabled = post(c, github_change("b5" * 16, expected="v1", enabled=False, secret=None))
+    assert disabled.status_code == 200, disabled.text
+    assert disabled.json()["connector"]["settings"] == {"enabled": False, "read_approval": "never"}
+    assert c.foundry.created[1]["tools"] == tools and len(c.foundry.puts) == 1
+
+
+def test_write_approval_is_sent_exactly_for_a_connector_with_write_tools(connectors):
+    c = connectors
+    c.environ["FA_CONNECTOR_GITHUB_CLIENT_ID"] = GITHUB_CLIENT_ID
+    for request_id, write in (("ca" * 16, "always"), ("cb" * 16, "never")):
+        refused = post(c, github_change(request_id, write_approval=write))
+        assert refused.status_code == 422 and code(refused) == "TEAM_MCP_INVALID"
+    teams = change(c, "c" * 32)
+    del teams["write_approval"]
+    refused = post(c, teams)
+    assert refused.status_code == 422 and code(refused) == "TEAM_MCP_INVALID"
+    assert c.foundry.puts == [] and c.foundry.created == []
+
+
+def test_an_entra_connector_still_needs_a_guid_client_id(connectors):
+    c = connectors
+    c.environ["FA_CONNECTOR_TEAMS_CLIENT_ID"] = GITHUB_CLIENT_ID
+    refused = post(c, change(c, "d" * 32))
+    assert refused.status_code == 422 and code(refused) == "TEAM_MCP_CONNECTION_CREATE_UNAVAILABLE"
+    assert c.foundry.puts == [] and c.foundry.created == []
+
+
+def test_a_providers_refresh_url_is_the_connections_refresh_url():
+    seen = []
+
+    def arm(request):
+        seen.append(json.loads(request.content)["properties"])
+        return httpx.Response(500, json={"error": {"code": "InternalError"}})
+
+    credential = SimpleNamespace(get_token=lambda scope: SimpleNamespace(token="OFFLINE-arm-token"))
+    client = TeamMcpFoundryClient(ENDPOINT, credential, project_scope=PROJECT, transport=httpx.MockTransport(arm))
+    with pytest.raises(TeamMcpFoundryError):
+        client.put_oauth2_connection(
+            CONNECTION, target=GITHUB_URL, client_id=GITHUB_CLIENT_ID, client_secret=SECRET,
+            authorization_url="https://github.com/login/oauth/authorize", token_url="https://token.example.test/t",
+            refresh_url="https://refresh.example.test/r", scopes=("offline_access",), metadata={})
+    [properties] = seen
+    assert (properties["tokenUrl"], properties["refreshUrl"]) == (
+        "https://token.example.test/t", "https://refresh.example.test/r")

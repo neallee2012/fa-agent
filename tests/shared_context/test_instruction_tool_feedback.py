@@ -22,9 +22,17 @@ from shared_context.sdk_pin import RUNTIME_VERSION
 from sdk_session_stub import OFFLINE_SESSION_RPC
 
 
+def assert_argument_error(feedback):
+    """One fixed, correctable answer that names no violated rule: the schema holds this turn's approved names."""
+    assert len(feedback) == 1 and feedback[0].startswith("Invalid arguments [TOOL_ARGUMENTS_INVALID]."), feedback
+    assert "call again with the corrected arguments" in feedback[0] and "not available" in feedback[0]
+    assert "Authority refused" not in feedback[0] and "#/" not in feedback[0]
+
+
 def run_callbacks(
     tmp_path, monkeypatch, callback, handler, *,
-    instruction=True, tool_name="read_context", parameters=None, prompt="OFFLINE callback fixture", **runner_options,
+    instruction=True, tool_name="read_context", parameters=None, prompt="OFFLINE callback fixture",
+    capability_results=None, **runner_options,
 ):
     events = []
     sid = "offline-instruction-feedback"
@@ -67,6 +75,7 @@ def run_callbacks(
             skill_access=tool_name == "read_skill",
             work_memory_access=tool_name == "read_work_memory",
             user_turn_access=tool_name == "read_user_turn",
+            capability_results=capability_results,
         ),
         instruction=instruction,
         **runner_options,
@@ -178,7 +187,7 @@ def test_finite_profile_schema_failure_retains_original_mask(tmp_path, monkeypat
     {"name": "receipt-guide"},
     {"name": "current-skill", "path": "PRIVATE_UNREQUESTED_PATH"},
 ])
-def test_approved_skill_catalog_and_schema_refusals_keep_original_contract(
+def test_a_skill_name_outside_the_catalog_or_a_spoofed_path_is_a_correctable_argument_error(
     tmp_path, monkeypatch, route, arguments,
 ):
     schema = SkillName.model_json_schema()
@@ -205,7 +214,7 @@ def test_approved_skill_catalog_and_schema_refusals_keep_original_contract(
     events = run_callbacks(
         tmp_path, monkeypatch, callback, handler, tool_name="read_skill", parameters=schema,
     )
-    assert feedback == ["Authority refused the action; do not resend unknown effects or claim completion."]
+    assert_argument_error(feedback)
     assert "PRIVATE_" not in json.dumps(events)
 
 
@@ -216,7 +225,7 @@ def test_approved_skill_catalog_and_schema_refusals_keep_original_contract(
     ["PRIVATE_MALFORMED_CLAIM"],
     {"claim_id": "current-claim", "schema_error": True, "authority": False},
 ], ids=["unassigned-alias", "scope-spoof", "not-object", "classification-spoof"])
-def test_reviewed_memory_catalog_and_schema_refusals_remain_authority_failures(
+def test_reviewed_memory_catalog_and_schema_failures_are_correctable_argument_errors(
     tmp_path, monkeypatch, route, arguments,
 ):
     schema = WorkMemoryName.model_json_schema()
@@ -247,7 +256,7 @@ def test_reviewed_memory_catalog_and_schema_refusals_remain_authority_failures(
     events = run_callbacks(
         tmp_path, monkeypatch, callback, handler, tool_name="read_work_memory", parameters=schema,
     )
-    assert feedback == ["Authority refused the action; do not resend unknown effects or claim completion."]
+    assert_argument_error(feedback)
     failures = [event for event in events if event["type"] == "m2.tool_failure"]
     assert len(failures) == 1 and "data" not in failures[0]
     assert "PRIVATE_" not in json.dumps(events) + feedback[0]
@@ -277,3 +286,70 @@ def test_memory_schema_feedback_does_not_relax_original_session_identity(tmp_pat
             assert result.error == "Authority refused the action; do not resend unknown effects or claim completion."
 
     run_callbacks(tmp_path, monkeypatch, callback, handler, tool_name="read_work_memory", parameters=schema)
+
+
+@pytest.mark.parametrize("failure", ["schema", "recipient-denied"])
+def test_a_malformed_peer_message_reads_as_an_argument_error_and_a_denied_recipient_stays_refused(
+    tmp_path, monkeypatch, failure,
+):
+    from shared_context.behavior_agent_message_tools import AgentMessageArguments
+    feedback = []
+
+    async def handler(_packet):
+        if failure == "schema":
+            pytest.fail("a malformed message must not reach the sender")
+        raise ToolFailure("PRIVATE_DETAIL", public_code="AGENT_MESSAGE_RECIPIENT_DENIED")
+
+    async def callback(options, sid):
+        arguments = {"text": "PRIVATE_BRIEF"} if failure == "schema" else {}
+        result = await options["tools"][0].handler(invocation(sid, arguments, "send_agent_message"))
+        assert result.result_type == "failure"
+        feedback.append(result.error)
+
+    events = run_callbacks(
+        tmp_path, monkeypatch, callback, handler, tool_name="send_agent_message",
+        parameters=AgentMessageArguments.model_json_schema() if failure == "schema" else Empty.model_json_schema(),
+        capability_results={"send_agent_message": Empty},
+    )
+    if failure == "schema":
+        assert feedback[0].startswith("Invalid arguments [AGENT_MESSAGE_ARGUMENTS]."), feedback
+        # Nothing was sent: the guidance says so, allows one corrected call, and forbids resending the same message.
+        assert "訊息沒有送達B" in feedback[0] and "更正參數後只再呼叫一次" in feedback[0]
+        assert "不要原樣重送同一則訊息" in feedback[0]
+    else:
+        assert feedback[0].startswith("Authority refused the action [AGENT_MESSAGE_RECIPIENT_DENIED]."), feedback
+    assert "PRIVATE_" not in json.dumps(events) + feedback[0]
+
+
+@pytest.mark.parametrize("failure", ["schema", "budgeted-handler", "refused"])
+def test_a_miscopied_native_skill_name_is_correctable_and_a_real_refusal_stays_one(tmp_path, monkeypatch, failure):
+    """Dev 2026-12-11/12: two characters dropped from a 64-hex skill name read as a refusal; the turn gave up."""
+    from shared_context.native_capability_tools import REFUSED
+    approved = "a" * 64
+    schema = SkillName.model_json_schema()
+    if failure == "schema":
+        schema["properties"]["name"]["enum"] = [approved]
+    feedback = []
+
+    async def handler(_packet):
+        if failure == "schema":
+            pytest.fail("a name outside the enum must not reach the reader")
+        # The budgeted view has no enum: the native reader itself rejects an uncatalogued name.
+        raise ToolFailure("PRIVATE_DETAIL", public_code="SKILL_NAME_ARGUMENTS" if failure != "refused" else REFUSED)
+
+    async def callback(options, sid):
+        name = approved if failure == "refused" else approved[:-2]
+        result = await options["tools"][0].handler(invocation(sid, {"name": name}, "read_skill"))
+        assert result.result_type == "failure"
+        feedback.append(result.error)
+
+    events = run_callbacks(tmp_path, monkeypatch, callback, handler, tool_name="read_skill", parameters=schema,
+                           capability_results={"read_skill": Empty})
+    if failure == "refused":
+        assert feedback[0].startswith("Authority refused the action [NATIVE_CAPABILITY_REFUSED]."), feedback
+        assert "Invalid arguments" not in feedback[0]
+    else:
+        assert feedback[0].startswith("Invalid arguments [SKILL_NAME_ARGUMENTS]."), feedback
+        assert "copied exactly" in feedback[0] and "Call read_skill again with the corrected name" in feedback[0]
+        assert "Authority refused" not in feedback[0] and approved[:-2] not in feedback[0]
+    assert "PRIVATE_" not in json.dumps(events) + feedback[0]

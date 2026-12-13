@@ -117,8 +117,8 @@ def test_flag_on_admits_a_model_only_change_and_keeps_every_other_capture_rule(h
     assert back.turn_number == 3 and harness.call(harness.runtime.read, "rid-2").capture.model.id == "OFFLINE-model-b"
 
 
-def test_a_switch_on_a_turn_with_fewer_connectors_keeps_the_conversations_first_connector_set(harness, monkeypatch):
-    """The first Team connector set stays the conversation's ceiling; adopting a new model must not shrink it."""
+def test_a_switch_runs_with_the_connectors_the_team_grants_on_that_turn(harness, monkeypatch):
+    """Connectors are per turn (Neal 2026-12-08): a model switch neither caps nor keeps them."""
     from shared_context.behavior_capabilities import CapabilityGrant
     from shared_context.team_connector_wire import ConnectorCapture
     from shared_context.tool_catalog import ToolboxEntry
@@ -132,13 +132,14 @@ def test_a_switch_on_a_turn_with_fewer_connectors_keeps_the_conversations_first_
         return NativeTurnCapture.model_validate_json(json.dumps(values))
 
     monkeypatch.setenv(FLAG, "1")
-    first = completed(harness, "rid-1", None, connected("OFFLINE-model-a"))
+    first = completed(harness, "rid-1", None, selected("OFFLINE-model-a"))
     cid = first.conversation_id
-    # The Team disabled the connector, then the owner switched model on that turn.
-    assert completed(harness, "rid-2", cid, selected("OFFLINE-model-b")).turn_number == 2
-    assert harness.call(harness.runtime.conversation, cid).capture.connectors == first.capture.connectors
-    # Re-enabled: the connector comes back within the original set.
-    assert completed(harness, "rid-3", cid, connected("OFFLINE-model-b")).turn_number == 3
+    # The Team added a connector the conversation did not start with, and the owner switched model on that turn.
+    second = completed(harness, "rid-2", cid, connected("OFFLINE-model-b"))
+    assert second.turn_number == 2
+    assert harness.call(harness.runtime.conversation, cid).capture.connectors == second.capture.connectors
+    # Then the Team disabled it again.
+    assert completed(harness, "rid-3", cid, selected("OFFLINE-model-b")).turn_number == 3
 
 
 def test_a_switch_the_new_model_cannot_hold_is_refused_before_dispatch(harness, monkeypatch):

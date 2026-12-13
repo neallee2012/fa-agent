@@ -201,7 +201,13 @@ def test_resource_integrity_failure_has_no_cached_or_alternative_body(m3):
     assert artifacts.repository.data == before
 
 
-@pytest.mark.parametrize("name", ["../secret", "C:\\secret", "/absolute", "https://external.invalid", "hidden/name"])
+@pytest.mark.parametrize("name", ["../secret", "C:\\secret", "/absolute", "https://external.invalid", "hidden/../name",
+                                  "hidden//name", "hidden/", ".hidden/name", "/".join("abcdefghi")])
 def test_resource_alias_is_not_a_path_or_network_target(name):
     with pytest.raises(ValueError):
         SkillResourceReference(name=name, artifact_id="data", version_id=V1, sha256="a" * 64)
+
+
+def test_a_pack_resource_alias_is_a_relative_path_of_plain_file_names():
+    for name in ("notes.md", "troubleshooting/compute/references/cannot-connect-to-vm.md", "/".join("abcdefgh")):
+        assert SkillResourceReference(name=name, artifact_id="data", version_id=V1, sha256="a" * 64).name == name

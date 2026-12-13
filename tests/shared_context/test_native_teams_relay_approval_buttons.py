@@ -1,4 +1,4 @@
-"""ADR-0020 補充: with ``FA_TEAMS_RELAY_APPROVAL_BUTTONS=1`` a reply waiting for interactive cards lists their codes for
+"""ADR-0020 補充: unless ``FA_TEAMS_RELAY_APPROVAL_BUTTONS=0`` (on by default since 2026-12-08) a reply waiting for interactive cards lists their codes for
 buttons, and only the Teams message that decided a card gets its turn's reply."""
 
 import json
@@ -40,6 +40,30 @@ def test_a_waiting_reply_lists_each_interactive_card_next_to_the_same_text(relay
     assert relay.post().json() == {
         "state": "needs_approval", "text": LINE.format(code="301355") + "\n" + LINE.format(code="066836"),
         "approvals": [{"code": "301355", "summary": "（shell）"}, {"code": "066836", "summary": "（shell）"}]}
+
+
+def test_in_a_one_to_one_chat_the_text_only_points_at_the_buttons(relay):
+    """Neal 2026-12-08: the button cards name each step and code, so the text does not repeat the typed commands."""
+    relay.acks = True
+    assert relay.post().json()["state"] == "running"
+    relay.hitl.card("a" * 64, rid("act-1"))
+    relay.hitl.card("b" * 64, rid("act-1"))
+    asking = relay.post().json()
+    asking.pop("confirm", None)
+    assert asking == {
+        "state": "needs_approval", "text": "這一步需要你批准，請按下面卡片的「允許」或「拒絕」；卡片沒出現時，請到工作台處理。",
+        "approvals": [{"code": "301355", "summary": "（shell）"}, {"code": "066836", "summary": "（shell）"}]}
+
+
+def test_past_three_cards_the_text_keeps_every_typed_command(relay):
+    """The relay shows buttons for the first three only, so a fourth card's code must stay in the text."""
+    relay.acks = True
+    assert relay.post().json()["state"] == "running"
+    for pending in "abcd":
+        relay.hitl.card(pending * 64, rid("act-1"))
+    asking = relay.post().json()
+    assert len(asking["approvals"]) == 4
+    assert asking["text"].count("允許請回覆「允許 ") == 4
 
 
 def test_a_routine_card_gets_no_button(relay):
@@ -97,9 +121,11 @@ def test_a_card_decided_in_the_workbench_is_already_handled_in_teams(relay):
     assert relay.hitl.submitted == []
 
 
-def test_without_the_flag_another_message_with_the_same_choice_still_gets_the_turn(responses_api, signing_key,
-                                                                                   monkeypatch):
-    c = relay_case(responses_api, signing_key, monkeypatch)
+def test_with_the_flag_0_another_message_with_the_same_choice_still_gets_the_turn(responses_api, signing_key,
+                                                                                  monkeypatch):
+    # The buttons are on by default (2026-12-08), so the opt-out is an explicit ``0``.
+    c = relay_case(responses_api, signing_key, monkeypatch,
+                   environ=environ(responses_api, **{APPROVAL_BUTTONS_ENV: "0"}))
     assert c.post().json()["state"] == "running"
     c.hitl.card("a" * 64, rid("act-1"))
     assert c.decide("301355", activity="typed").json()["card"] == "allowed"
@@ -124,3 +150,24 @@ def test_with_the_flag_a_group_chat_still_answers_another_message_with_the_turn(
     first = relay.decide("301355", activity="typed").json()
     assert first["card"] == "allowed" and first["text"] != HANDLED
     assert relay.decide("301355", activity="pressed").json() == first
+
+
+@pytest.mark.parametrize("value,buttons", [(None, True), ("", True), ("1", True), ("0", False)])
+def test_the_buttons_are_on_unless_the_flag_is_0(responses_api, signing_key, monkeypatch, value, buttons):
+    env = environ(responses_api)
+    if value is None:
+        del env[APPROVAL_BUTTONS_ENV]
+    else:
+        env[APPROVAL_BUTTONS_ENV] = value
+    c = relay_case(responses_api, signing_key, monkeypatch, environ=env)
+    assert c.post().json()["state"] == "running"
+    c.hitl.card("a" * 64, rid("act-1"))
+    reply = c.post().json()
+    assert reply["state"] == "needs_approval" and reply["text"] == LINE.format(code="301355")
+    assert ("approvals" in reply) is buttons
+
+
+def test_any_other_value_of_the_flag_stops_startup(responses_api, signing_key, monkeypatch):
+    with pytest.raises(ValueError, match=APPROVAL_BUTTONS_ENV + " must be absent, 0 or 1"):
+        relay_case(responses_api, signing_key, monkeypatch,
+                   environ=environ(responses_api, **{APPROVAL_BUTTONS_ENV: "off"}))

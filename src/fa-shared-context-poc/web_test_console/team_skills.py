@@ -10,11 +10,14 @@ import hashlib
 import json
 import re
 
+from pydantic import TypeAdapter
+
 from shared_context.m3_models import (
-    OWNER_AUTHOR, ApprovalInput, ArtifactDocument, ArtifactVersion, OwnerArtifactSource, SkillDeactivationInput,
-    SkillDeletionInput, SkillReviewEntry, SkillReviewList,
+    OWNER_AUTHOR, ApprovalInput, ArtifactDocument, ArtifactVersion, OwnerArtifactSource, ResourcePath,
+    SkillDeactivationInput, SkillDeletionInput, SkillReviewEntry, SkillReviewList,
 )
 from shared_context.team_skill_draft_wire import OWNER_DRAFT_REQUEST_BYTES, OwnerSkillDraftInput, owner_material
+from shared_context.team_toolbox_skills import TeamToolboxSkillImport
 
 from .adapter import ConsoleError, PullAdapter, decode, owner_token, require, strict_json
 
@@ -24,7 +27,7 @@ MAX_WRITE_BYTES = 2048
 MAX_DRAFT_BYTES = OWNER_DRAFT_REQUEST_BYTES
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 _VERSION = re.compile(r"[a-f0-9]{32}")
-_RESOURCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
+_RESOURCE = TypeAdapter(ResourcePath)
 TEAM_SKILL_ERRORS = frozenset({
     "TEAM_SKILLS_UNAVAILABLE", "TEAM_SKILLS_OWNER_ONLY", "TEAM_SKILL_NOT_SKILL", "TEAM_SKILLS_INVALID_REQUEST",
     "TEAM_SKILL_RESOURCE_NOT_FOUND", "NOT_FOUND",
@@ -36,6 +39,9 @@ TEAM_SKILL_ERRORS = frozenset({
     "M3_SKILL_RESOURCE_DENIED", "M3_SKILL_RESOURCE_FORMAT", "M3_SKILL_RESOURCE_CHANGED",
     "SKILL_DRAFT_OUTCOME_UNKNOWN", "SKILL_DRAFT_TARGET_CONFLICT", "M3_NOT_OWNER", "M3_NATIVE_SOURCE_DENIED",
     "M3_POLICY_FORMAT", "M3_VERSION_LIMIT", "M3_SKILL_DELETED", "M3_SKILL_EFFECTIVE",
+    "TEAM_TOOLBOX_SKILL_CHANGED", "TEAM_TOOLBOX_SKILL_NOT_ATTACHED", "TEAM_TOOLBOX_SKILL_REFUSED",
+    "TEAM_TOOLBOX_SKILL_NOT_PACK", "TEAM_TOOLBOX_SKILLS_UNAVAILABLE", "M3_SKILL_PACK_MISMATCH",
+    "TEAM_MCP_FORBIDDEN", "TEAM_MCP_OUTCOME_UNKNOWN",
 })
 MESSAGES = {code: "skill 審核未通過核對；請重新讀取，不會自動重送。" for code in TEAM_SKILL_ERRORS}
 MESSAGES.update({
@@ -60,6 +66,14 @@ MESSAGES.update({
     "M3_STATE_UNCERTAIN": "寫入結果未確認；請重新讀取核對，同一決定編號重試不會重複生效。",
     "M3_SKILL_DELETED": "這份 skill 已刪除，不能再改或放回清單。你自己寫的同名同內容草稿也算同一份；請改名稱或內容再存。",
     "M3_SKILL_EFFECTIVE": "這份 skill 還在生效中；請重新讀取後再刪除（刪除會先停用）。",
+    "TEAM_TOOLBOX_SKILL_CHANGED": "toolbox 上這個 skill 的檔案和清單顯示的不同；沒有匯入。請重新「從 Team toolbox 帶入」再看一次 digest。",
+    "TEAM_TOOLBOX_SKILL_NOT_ATTACHED": "Team toolbox 目前的預設版本沒有掛這個 skill 版本；沒有匯入。請重新讀取 toolbox。",
+    "TEAM_TOOLBOX_SKILL_REFUSED": "這個 toolbox skill 不符匯入限制；沒有匯入。請重新讀取 toolbox 看原因。",
+    "TEAM_TOOLBOX_SKILL_NOT_PACK": "單檔 skill 請用表單帶入後按「建立草稿」。",
+    "TEAM_TOOLBOX_SKILLS_UNAVAILABLE": "這個環境沒有開 Team MCP，讀不到 Team toolbox；沒有匯入。",
+    "M3_SKILL_PACK_MISMATCH": "保存的檔案和 pack digest 不符；沒有保存。請重新讀取 toolbox 再匯入。",
+    "TEAM_MCP_FORBIDDEN": "Foundry 拒絕讀取 Team toolbox；沒有匯入。",
+    "TEAM_MCP_OUTCOME_UNKNOWN": "暫時讀不到 Foundry；沒有匯入。稍後再按一次，相同內容只會對到同一份草稿。",
 })
 
 
@@ -125,8 +139,11 @@ class TeamSkills:
         return {"version": version.model_dump(mode="json"), "text": text}
 
     def resource(self, artifact, version_id, name):
-        require(_ID.fullmatch(artifact) and _VERSION.fullmatch(version_id) and _RESOURCE.fullmatch(name),
-                "TEAM_SKILL_INPUT_INVALID", 400)
+        try:
+            _RESOURCE.validate_python(name)
+        except ValueError:
+            raise ConsoleError("TEAM_SKILL_INPUT_INVALID", 400) from None
+        require(_ID.fullmatch(artifact) and _VERSION.fullmatch(version_id), "TEAM_SKILL_INPUT_INVALID", 400)
         raw, _ = self.adapter.call("GET", f"/skills/{artifact}/versions/{version_id}/resources/{name}", self._token())
         try:
             value = strict_json(raw)
@@ -191,6 +208,30 @@ class TeamSkills:
                 and entry.latest_version is not None, "TEAM_SKILL_RESPONSE_INVALID", 502)
         return {"entry": entry.model_dump(mode="json"), "original_request_resent": False}
 
+    def toolbox_import(self, data):
+        try:
+            command = TeamToolboxSkillImport.model_validate(data)
+        except (ValueError, TypeError):
+            raise ConsoleError("TEAM_SKILL_INPUT_INVALID", 400) from None
+        token = self._token(write=True)
+        raw, _ = self.adapter.call("POST", "/toolbox-imports", token, body=command.model_dump(mode="json"))
+        try:
+            value = strict_json(raw)
+            require(type(value) is dict and set(value) == {"schema_version", "entry"}
+                    and value["schema_version"] == "fa-team-toolbox-skill-import-result-v1",
+                    "TEAM_SKILL_RESPONSE_INVALID", 502)
+            entry = SkillReviewEntry.model_validate_json(json.dumps(value["entry"]))
+        except (ValueError, TypeError):
+            raise ConsoleError("TEAM_SKILL_RESPONSE_INVALID", 502) from None
+        # The draft that came back must be this exact pack: the skill version and digest the owner confirmed.
+        pack = None if entry.latest_version is None else entry.latest_version.skill_pack
+        require(entry.title == command.name and entry.owner == OWNER_AUTHOR
+                and isinstance(entry.native_source, OwnerArtifactSource) and pack is not None
+                and (pack.skill, pack.skill_version, pack.pack_sha256) == (
+                    command.name, command.skill_version, command.pack_sha256),
+                "TEAM_SKILL_RESPONSE_INVALID", 502)
+        return {"entry": entry.model_dump(mode="json"), "original_request_resent": False}
+
 
 def decided(document, command):
     """The returned record holds exactly this decision (a repeat of the same ID returns the original)."""
@@ -247,7 +288,7 @@ def install_team_skill_routes(app, requested_console):
         await read(request)
         return await run_in_threadpool(control(console).version, artifact, version_id)
 
-    @app.get("/api/team-skills/skills/{artifact}/versions/{version_id}/resources/{name}")
+    @app.get("/api/team-skills/skills/{artifact}/versions/{version_id}/resources/{name:path}")
     async def resource(artifact: str, version_id: str, name: str, request: Request,
                        console=Depends(requested_console)):
         await read(request)
@@ -270,7 +311,11 @@ def install_team_skill_routes(app, requested_console):
         value = await body(request, MAX_DRAFT_BYTES, "TEAM_SKILL_DRAFT_INVALID")
         return await run_in_threadpool(control(console).draft, value)
 
+    @app.post("/api/team-skills/toolbox-imports")
+    async def toolbox_import(request: Request, console=Depends(requested_console)):
+        return await run_in_threadpool(control(console).toolbox_import, await body(request))
+
 
 def is_team_skill_write(path):
-    return path == "/api/team-skills/drafts" or re.fullmatch(
+    return path in {"/api/team-skills/drafts", "/api/team-skills/toolbox-imports"} or re.fullmatch(
         r"/api/team-skills/skills/[A-Za-z0-9][A-Za-z0-9_-]{0,63}/(decisions|deactivations|deletions)", path) is not None

@@ -199,7 +199,8 @@ def test_stable_invalid_grant_still_stops_without_reobserving_it_as_a_conflict(h
     asyncio.run(check())
 
 
-def test_read_conflict_cannot_extend_the_original_wait_deadline(hitl, tmp_path):
+@pytest.mark.parametrize("failure", ["conflict", "connect_timeout", "bad_gateway"])
+def test_a_raced_or_lost_read_cannot_extend_the_original_wait_deadline(hitl, tmp_path, failure):
     case = setup_gate(hitl, tmp_path)
     reads = []
 
@@ -212,6 +213,10 @@ def test_read_conflict_cannot_extend_the_original_wait_deadline(hitl, tmp_path):
             if request.method == "GET" and request.url.path.endswith("/rules"):
                 reads.append(request.url.path)
                 hitl.now += timedelta(days=1)
+                if failure == "connect_timeout":
+                    raise httpx.ConnectTimeout("OFFLINE connect timeout", request=request)
+                if failure == "bad_gateway":
+                    return httpx.Response(502, text="OFFLINE gateway page")
                 return httpx.Response(412, json={"error": {"code": "BEHAVIOR_CONFLICT"}})
             return transport.handle_request(request)
 
@@ -225,7 +230,7 @@ def test_read_conflict_cannot_extend_the_original_wait_deadline(hitl, tmp_path):
 
 
 @pytest.mark.parametrize("status,code", [
-    (412, "NATIVE_HITL_RECORD_INVALID"), (409, "BEHAVIOR_CONFLICT"), (503, "NATIVE_HITL_AUTHORITY_UNAVAILABLE"),
+    (412, "NATIVE_HITL_RECORD_INVALID"), (409, "BEHAVIOR_CONFLICT"), (503, "NATIVE_HITL_REVIEW_DENIED"),
 ])
 def test_other_read_failures_are_not_swallowed_as_an_owner_snapshot_race(hitl, tmp_path, status, code):
     case = setup_gate(hitl, tmp_path)

@@ -16,7 +16,7 @@ from .behavior_skill_catalog import CatalogBudgetProfile
 from .behavior_model_capacity import ModelCapacitySnapshot
 from .behavior_work_memory_prompt import WORK_MEMORY_PROFILE
 from .behavior_skill_copy import SOP_COPY_PROFILE, TeamSopCopy
-from .m3_models import Filename
+from .m3_models import ResourcePath
 from .behavior_attachments import TextAttachmentProfile, TextAttachments, validate_attachments
 from .behavior_turn_origin import InstructionTurnOrigin, TurnOriginProfile
 from .behavior_text_files import UserTextFileProfile, UserTextFiles, validate_user_files
@@ -298,11 +298,11 @@ class ReadSkill(Command):
 
 
 class SkillResourceName(SkillName):
-    resource: Filename
+    resource: ResourcePath
 
 
 class ReadSkillResource(ReadSkill):
-    resource: Filename
+    resource: ResourcePath
 
 
 class Start(WireModel):

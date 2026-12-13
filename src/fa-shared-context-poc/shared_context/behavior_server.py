@@ -786,6 +786,8 @@ def _install_team_routes(app, composition):
         install_teams_relay_routes(app, composition)
         from .native_card_notice import install_card_notice_routes
         install_card_notice_routes(app, composition)
+        from .native_question_notice import install_question_notice_routes
+        install_question_notice_routes(app, composition)
         from .native_result_event import install_result_notice_routes
         install_result_notice_routes(app, composition)
     from .native_group_api import install_native_group_routes

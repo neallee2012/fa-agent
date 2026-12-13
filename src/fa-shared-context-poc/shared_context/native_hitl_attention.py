@@ -188,6 +188,12 @@ def owner_origin_reader(composition, principal):
     return origin
 
 
+def attention_call(item):
+    """The original tool call an attention item (approval, question or Connect card) waits in."""
+    return (item.approval if item.type == "approval_required" else
+            item.question if item.type == "question_required" else item.consent).call
+
+
 def read_team_attention(service, principal, *, cursor=None, limit=20, resolve_origin):
     service._authorize(principal, owner=True)
     if type(limit) is not int or not 1 <= limit <= 20:
@@ -207,8 +213,7 @@ def read_team_attention(service, principal, *, cursor=None, limit=20, resolve_or
             item = view.attention
             if item is None:
                 continue
-            call = (item.approval if item.type == "approval_required" else
-                    item.question if item.type == "question_required" else item.consent).call
+            call = attention_call(item)
             scope = service.resolve_agent(call.agent_id)
         except Problem as error:
             if error.status >= 500 or error.body["error"]["code"] in {"BEHAVIOR_CONFLICT", "NATIVE_HITL_SCOPE_DENIED"}:

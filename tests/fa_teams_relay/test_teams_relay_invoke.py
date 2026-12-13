@@ -14,7 +14,7 @@ import pytest
 from microsoft_agents.activity import Activity
 from starlette.testclient import TestClient
 
-from test_teams_relay import (  # noqa: F401 (chat is a fixture)
+from test_teams_relay import (  # fixture
     API, AUDIENCE, CHAT, GROUP, OWNER, TENANT, TYPED, Clock, Connector, Credential, FakeApi,
                               card_buttons, card_lines, chat, decided, relay_main)
 from test_teams_relay_notify import Teams

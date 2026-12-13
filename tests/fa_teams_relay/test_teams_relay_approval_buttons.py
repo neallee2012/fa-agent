@@ -11,7 +11,7 @@ from microsoft_agents.activity import Activity
 
 from test_teams_relay import API, AUDIENCE, CHAT, GROUP, OWNER, TENANT, Credential, card_buttons, card_lines, decided, \
     relay_main
-from test_teams_relay_invoke import (  # noqa: F401 (host and direct are fixtures)
+from test_teams_relay_invoke import (  # fixture
     ALLOWED, CARD_MESSAGE, DECISION, USER, Bot, SlowApi, direct, drain, host, invoke_body, lines, start)
 
 TURNS, DECISIONS = relay_main.PATH, relay_main.DECISIONS_PATH
@@ -87,7 +87,11 @@ def test_a_malformed_list_sends_the_text_only(host, listed):
     assert [activity.text for activity in messages(case)] == [LINE.format(code="301355")]
 
 
-def test_a_card_teams_refused_never_takes_the_text_back(host, capsys):
+def unsent(*codes):
+    return "\n".join(relay_main.CARD_UNSENT.format(summary="（shell）", code=code) for code in codes)
+
+
+def test_cards_teams_refused_are_followed_by_their_typed_commands(host, capsys):
     case = host(waiting("301355", "066836"))
     send = case.adapter.send_activities
 
@@ -98,10 +102,70 @@ def test_a_card_teams_refused_never_takes_the_text_back(host, capsys):
 
     case.adapter.send_activities = refuse_cards
     case.press(message("寄信給 Neal"))
-    assert [activity.text for activity in messages(case)] == [LINE.format(code="301355") + "\n" + LINE.format(
-        code="066836")]
+    assert [activity.text for activity in messages(case)] == [
+        LINE.format(code="301355") + "\n" + LINE.format(code="066836"), unsent("301355", "066836")]
     out = capsys.readouterr().out
     assert "FA_RELAY_APPROVAL_CARDS count=2 sent=0" in out and "FA_RELAY_SEND_FAILED" not in out
+
+
+def test_when_the_typed_commands_cannot_go_either_the_reply_text_stays_and_it_is_logged(host, capsys):
+    case = host(waiting("301355"))
+    send = case.adapter.send_activities
+
+    async def refuse_cards_and_typed(context, activities):
+        if any(activity.attachments or (activity.text or "") == unsent("301355") for activity in activities):
+            raise RuntimeError("synthetic Teams refusal")
+        return await send(context, activities)
+
+    case.adapter.send_activities = refuse_cards_and_typed
+    case.press(message("寄信給 Neal"))
+    assert [activity.text for activity in messages(case)] == [LINE.format(code="301355")]
+    out = capsys.readouterr().out
+    assert "FA_RELAY_APPROVAL_TYPED_FAILED" in out and "FA_RELAY_SEND_FAILED" not in out
+
+
+def test_only_the_card_that_failed_gets_its_typed_commands(host):
+    case = host(waiting("100001", "100002", "100003"))
+    send = case.adapter.send_activities
+
+    async def refuse_second(context, activities):
+        if any(card_buttons(activity)[0][1]["code"] == "100002" for activity in activities if activity.attachments):
+            raise RuntimeError("synthetic Teams refusal")
+        return await send(context, activities)
+
+    case.adapter.send_activities = refuse_second
+    case.press(message("寄信給 Neal"))
+    _, first, third, typed = messages(case)
+    approval_card(first, "100001")
+    approval_card(third, "100003")
+    assert typed.text == unsent("100002") and not typed.attachments
+
+
+def test_cards_cut_off_by_the_time_limit_get_their_typed_commands(host, monkeypatch):
+    monkeypatch.setattr(relay_main, "BUTTON_SECONDS", 0.2)
+    case = host(waiting("100001", "100002", "100003"))
+    send = case.adapter.send_activities
+
+    async def stall_after_first(context, activities):
+        if any(activity.attachments and card_buttons(activity)[0][1]["code"] != "100001" for activity in activities):
+            await asyncio.sleep(1)
+        return await send(context, activities)
+
+    case.adapter.send_activities = stall_after_first
+    case.press(message("寄信給 Neal"))
+    _, first, typed = messages(case)
+    approval_card(first, "100001")
+    assert typed.text == unsent("100002", "100003")
+
+
+def test_three_cards_are_the_most_a_reply_gets_and_all_three_go(host, capsys):
+    codes = ["100001", "100002", "100003"]
+    case = host(waiting(*codes))
+    case.press(message("寄信給 Neal"))
+    _, *cards = messages(case)
+    for item, code in zip(cards, codes, strict=True):
+        approval_card(item, code)
+    assert "FA_RELAY_APPROVAL_CARDS count=3 sent=3" in capsys.readouterr().out
 
 
 def test_a_press_sends_the_typed_commands_body(host):

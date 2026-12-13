@@ -68,12 +68,17 @@ def _parse(model, data, code):
 
 def _card(state: TeamConnectorState) -> dict:
     """One connector as the page shows it. ``version`` is the toolbox default the owner read, sent back as the
-    change's expected_version. ``foreign``: a default version FA did not write for this Team; nothing is changed."""
+    change's expected_version. ``foreign``: a default version FA did not write for this Team; nothing is changed.
+    ``read_only`` appears only for a connector without write tools, so the page offers no write approval."""
     status = ("not-added" if state.default_version is None else "foreign" if state.settings is None
               else "enabled" if state.settings.enabled else "disabled")
-    return {"connector_id": state.connector_id, "display_name": state.display_name, "disclosure": state.disclosure,
+    card = {"connector_id": state.connector_id, "display_name": state.display_name, "disclosure": state.disclosure,
             "revoke_url": state.revoke_url, "version": state.default_version, "status": status,
             "settings": None if state.settings is None else state.settings.model_dump(mode="json")}
+    ref = CONNECTORS.get(state.connector_id)
+    if ref is not None and ref.write is None:
+        card["read_only"] = True
+    return card
 
 
 class TeamConnectors:

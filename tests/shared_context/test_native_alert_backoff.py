@@ -3,12 +3,12 @@
 import json
 import pytest
 
-from instruction_flow_helpers import instruction_models  # noqa: F401  fixture
-from test_native_alert_ingress import (  # noqa: F401  fixtures
+from instruction_flow_helpers import instruction_models  # fixture
+from test_native_alert_ingress import (  # fixture
     ALERT_AUDIENCE, AZNS_OID, alert, alert_api, alert_responses, bind, jwk_client, native_api, post, responses_api,
     routine_api, signing_key, synthetic_standing_v1, token, view_of, webhook_token)
-from test_native_responses import responses  # noqa: F401  fixture
-from test_native_turns import IDENTITY, local_env, native_retry_policy  # noqa: F401  fixtures
+from test_native_responses import responses  # fixture
+from test_native_turns import IDENTITY, local_env, native_retry_policy  # fixture
 
 
 def stuck_read(*_args):

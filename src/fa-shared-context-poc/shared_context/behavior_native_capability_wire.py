@@ -8,7 +8,7 @@ from typing import Annotated
 from pydantic import Field, JsonValue
 
 from .behavior_wire import Digest, Identifier, WireModel
-from .m3_models import Filename
+from .m3_models import ResourcePath
 
 NATIVE_CAPABILITY_PREFIX = "/work-policy/v1/native-capabilities"
 
@@ -23,7 +23,7 @@ class NativeSkillRead(NativeTurnScope):
 
 
 class NativeSkillResourceRead(NativeSkillRead):
-    resource: Filename
+    resource: ResourcePath
 
 
 class NativeCapabilityCall(NativeTurnScope):

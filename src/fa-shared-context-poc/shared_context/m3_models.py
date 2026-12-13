@@ -4,7 +4,7 @@ import base64
 import hashlib
 import json
 import unicodedata
-from typing import Annotated, Literal
+from typing import Annotated, Literal, NamedTuple
 
 from pydantic import ConfigDict, Field, TypeAdapter, ValidationError, field_validator, model_validator
 
@@ -19,6 +19,37 @@ VersionId = BackupId
 Digest = BackupSHA256
 ETag = BackupETag
 Filename = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", max_length=128)]
+MAX_RESOURCE_PATH_SEGMENTS = 8
+# 256 keeps a pack's 64-entry manifest, and so its one-version skill row, inside the 48 KiB Table payload.
+MAX_RESOURCE_PATH_CHARS = 256
+# A skill resource alias: one Filename, or a toolbox skill pack's relative path of Filename segments (never "..").
+ResourcePath = Annotated[str, Field(
+    pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}(/[A-Za-z0-9][A-Za-z0-9._-]{0,127}){0,%d}$"
+    % (MAX_RESOURCE_PATH_SEGMENTS - 1), max_length=MAX_RESOURCE_PATH_CHARS)]
+
+
+class SkillBounds(NamedTuple):
+    body_bytes: int
+    resources: int
+    resource_bytes: int
+    total_bytes: int
+
+
+# Owner and Agent drafts keep their original bounds; only a Team toolbox skill pack (``skill_pack``) uses the larger.
+DRAFT_SKILL_BOUNDS = SkillBounds(8192, 4, MAX_SKILL_RESOURCE_BYTES, 8192 + 4 * MAX_SKILL_RESOURCE_BYTES)
+PACK_SKILL_BOUNDS = SkillBounds(16 * 1024, 64, 64 * 1024, 512 * 1024)
+TOOLBOX_SKILL_PACK_SCHEMA = "fa-toolbox-skill-pack-v1"
+PACK_BODY_PATH = "SKILL.md"
+
+
+def skill_pack_sha256(files) -> str:
+    """The digest naming one toolbox skill pack: its (path, size, sha256) files in path order, as canonical JSON."""
+    material = {"schema_version": TOOLBOX_SKILL_PACK_SCHEMA,
+                "files": [{"path": path, "size": size, "sha256": sha256} for path, size, sha256 in sorted(files)]}
+    raw = json.dumps(material, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
 MediaType = Literal["text/plain", "text/markdown", "application/json", "application/octet-stream", "image/png"]
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 ArtifactKind = Literal["deliverable", "sop", "skill"]
@@ -149,15 +180,17 @@ class SkillPurpose(StrictModel):
 
 
 class SkillResourceReference(StrictModel):
-    name: Filename
+    name: ResourcePath
     artifact_id: Identifier
     version_id: VersionId
     sha256: Digest
 
 
 class SkillResources(StrictModel):
+    """The wire bound is the largest kind's; storage holds each version to its own ``skill_bounds``."""
+
     schema_version: Literal["fa-skill-resources-v1"] = "fa-skill-resources-v1"
-    entries: Annotated[list[SkillResourceReference], Field(min_length=1, max_length=4)]
+    entries: Annotated[list[SkillResourceReference], Field(min_length=1, max_length=PACK_SKILL_BOUNDS.resources)]
 
     @model_validator(mode="after")
     def distinct_names(self):
@@ -185,7 +218,7 @@ class SkillResourceRead(StrictModel):
 
     @model_validator(mode="after")
     def exact_content(self):
-        skill_resource_text(self.text.encode("utf-8"), self.resource.sha256)
+        skill_resource_text(self.text.encode("utf-8"), self.resource.sha256, PACK_SKILL_BOUNDS.resource_bytes)
         return self
 
 
@@ -214,14 +247,25 @@ class SkillToolRequirements(StrictModel):
         return _metadata_from_header(value, cls, 4096)
 
 
-def skill_resource_text(raw: bytes, expected_sha256: str) -> str:
-    if (not 0 < len(raw) <= MAX_SKILL_RESOURCE_BYTES
+def skill_resource_text(raw: bytes, expected_sha256: str, limit: int = MAX_SKILL_RESOURCE_BYTES) -> str:
+    if (not 0 < len(raw) <= limit
             or hashlib.sha256(raw).hexdigest() != expected_sha256):
         raise ValueError("Skill resource bytes differ from their complete immutable reference")
     text = raw.decode("utf-8")
     if any(unicodedata.category(char) == "Cc" and char not in "\r\n\t" for char in text):
         raise ValueError("Skill resource contains unsupported control characters")
     return text
+
+
+class ToolboxSkillPackRef(StrictModel):
+    """The Team toolbox skill version a pack draft copied (ADR-0024); part of the metadata the owner approves."""
+
+    model_config = ConfigDict(frozen=True)
+    schema_version: Literal["fa-toolbox-skill-pack-v1"] = TOOLBOX_SKILL_PACK_SCHEMA
+    toolbox: Identifier
+    skill: Annotated[str, Field(min_length=1, max_length=64)]
+    skill_version: Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]{1,64}$")]
+    pack_sha256: Digest
 
 
 class VersionInput(StrictModel):
@@ -232,12 +276,19 @@ class VersionInput(StrictModel):
     skill_purpose: SkillPurpose | None = Field(default=None, exclude_if=lambda value: value is None)
     skill_resources: SkillResources | None = Field(default=None, exclude_if=lambda value: value is None)
     skill_tools: SkillToolRequirements | None = Field(default=None, exclude_if=lambda value: value is None)
+    skill_pack: ToolboxSkillPackRef | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def resource_metadata(self):
         if (self.skill_resources is not None or self.skill_tools is not None) and self.skill_purpose is None:
             raise ValueError("Skill manifest requires version-bound purpose metadata and its approval digest")
+        if self.skill_pack is not None and (self.skill_resources is None or self.skill_tools is not None):
+            raise ValueError("A toolbox skill pack carries its resource manifest and no tool requirements")
         return self
+
+    @property
+    def skill_bounds(self) -> SkillBounds:
+        return DRAFT_SKILL_BOUNDS if self.skill_pack is None else PACK_SKILL_BOUNDS
 
 
 class BlobReceipt(StrictModel):
@@ -494,6 +545,7 @@ class SkillReviewVersion(StrictModel):
     metadata_sha256: Digest | None = None
     created_at: Timestamp
     decision: Literal["approve", "reject"] | None = None
+    skill_pack: ToolboxSkillPackRef | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SkillReviewEntry(StrictModel):
@@ -536,7 +588,7 @@ class SkillReviewEntry(StrictModel):
             latest_version=None if latest is None else SkillReviewVersion(
                 version_id=latest.version_id, number=latest.number, sha256=latest.sha256,
                 metadata_sha256=latest.metadata_sha256, created_at=latest.created_at,
-                decision=None if latest.approval is None else latest.approval.decision,
+                decision=None if latest.approval is None else latest.approval.decision, skill_pack=latest.skill_pack,
             ),
         )
 

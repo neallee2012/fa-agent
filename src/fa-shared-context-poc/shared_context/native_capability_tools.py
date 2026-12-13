@@ -44,6 +44,8 @@ _MAX_RESPONSE_BYTES = 512 * 1024
 REFUSED, UNKNOWN = "NATIVE_CAPABILITY_REFUSED", "NATIVE_CAPABILITY_UNKNOWN"
 # SK-12: the model put a resource file in ``name``; a wrong argument must read as correctable, not as a refusal.
 SKILL_RESOURCE_ARGUMENTS = "SKILL_RESOURCE_ARGUMENTS"
+# A miscopied or uncatalogued name ran nothing; reading it as a refusal makes the model give up instead of retrying.
+SKILL_NAME_ARGUMENTS = "SKILL_NAME_ARGUMENTS"
 # TOOL-06: an alias outside the approved manifest (``stok.json``) is correctable; the boundary lists the aliases.
 SKILL_RESOURCE_NOT_FOUND = "SKILL_RESOURCE_NOT_FOUND"
 CAPABILITY_TOOL_GUIDANCE.update({
@@ -54,6 +56,10 @@ CAPABILITY_TOOL_GUIDANCE.update({
         "resource must be one exact alias from that skill's resources manifest. Correct the arguments and call "
         "again; this is not a permission refusal. If the needed skill is not in the approved names, tell the "
         "user it is not available instead of substituting another skill."),
+    SKILL_NAME_ARGUMENTS: (
+        "name must be one catalog name from this tool's description, copied exactly character for character; "
+        "this is not a permission refusal. Call read_skill again with the corrected name. If the needed skill is "
+        "not in the catalog, tell the user it is not available instead of substituting another skill."),
     SKILL_RESOURCE_NOT_FOUND: (
         "That resource alias is not in this skill's approved manifest; this is not a permission refusal. Call "
         "read_skill_resource again with one exact available alias. If none fits, tell the user the file is not "
@@ -274,9 +280,11 @@ def approved_skills_provider(*, transport=None) -> NativeCapabilityProvider:
             try:
                 name = SkillName.model_validate(packet["arguments"]).name
             except ValueError:
-                raise ToolFailure("Only one approved catalog name is accepted.", public_code=REFUSED) from None
+                raise ToolFailure("Only one approved catalog name is accepted.",
+                                  public_code=SKILL_NAME_ARGUMENTS) from None
             if name not in names:
-                raise ToolFailure("This skill is not in this turn's approved catalog.", public_code=REFUSED)
+                raise ToolFailure("This skill is not in this turn's approved catalog.",
+                                  public_code=SKILL_NAME_ARGUMENTS)
             try:
                 result = await client.read_skill(scope, name, **({"resources": True} if resources else {}))
             except Problem as error:

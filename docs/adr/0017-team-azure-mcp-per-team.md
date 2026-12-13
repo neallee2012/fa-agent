@@ -1,6 +1,6 @@
 # 每個 Team 一台 Azure MCP（做法 A）
 
-狀態：**提案（草稿，待 Neal 決定）**｜提出日期：2026-12-01 +08｜第 1 版。本文只是設計，不授權部署、建立或修改任何雲端資源、Entra 物件或權限。
+狀態：**提案（草稿，待 Neal 決定）**｜提出日期：2026-12-01 +08｜第 2 版（2026-12-09 補第 8 節「冷啟動」）。本文只是設計，不授權部署、建立或修改任何雲端資源、Entra 物件或權限。
 
 標示說明：
 
@@ -44,7 +44,7 @@ ADR-0006 A3 對「能用 Entra 驗證的 connector」的規定是「第一版不
 
 | 資源 | 內容 | 隔離靠什麼 |
 |---|---|---|
-| ACA `ca-fa-azmcp-<team短碼>` | 官方 Azure MCP Server，image 用 digest 固定，`--read-only`＋namespace 篩選，`minReplicas 0`。可以共用同一個 Container Apps 環境 | 每 Team 一個 app，各自的 revision 與參數 |
+| ACA `ca-fa-azmcp-<team短碼>` | 官方 Azure MCP Server，image 用 digest 固定，`--read-only`＋namespace 篩選，`minReplicas 1`（理由見第 8 節）。可以共用同一個 Container Apps 環境 | 每 Team 一個 app，各自的 revision 與參數 |
 | UAMI `id-fa-azmcp-<team短碼>` | 掛在該 ACA 上，MCP server 用它呼叫 Azure | 這個身分只屬於這個 Team |
 | Azure RBAC | UAMI 只在 **Team 主人指定的 RG** 上有 Reader、Monitoring Reader、Log Analytics Reader。AKS 另外加 `MC_…` 節點 RG 的 Reader | 權限範圍只有該 Team 的 RG；直接指派給 UAMI，不經群組 |
 | Entra app registration（每 Team 一個） | identifier URI 當 audience；一個 app role，`allowedMemberTypes` 含 `Application` | 只有被指派 app role 的 agent identity 拿得到帶 `roles` 的 token |
@@ -167,16 +167,123 @@ ACA consumption [文件]：
 - 每個訂用帳戶每月有免費額度：180,000 vCPU 秒、360,000 GiB 秒、200 萬次請求。
 - 只有從環境外進來的請求才計次數。
 
-`minReplicas 0` 的 Team 只在查詢時才付費 [文件＋推論]。
+第 1 版的想法是 `minReplicas 0`，只在查詢時才付費 [文件＋推論]。第 8 節的實測顯示冷啟動會讓整個回合拿不到工具，所以改成 `minReplicas 1`，費用估算見第 8 節。
 
 另外的成本：
 
 - Container Apps 環境若掛 private endpoint，會收 Dedicated plan 的管理費，不論用哪種 plan [文件]。
-- 冷啟動會讓第一次查詢變慢，P1 沒有量 [未驗證]。
 - Log Analytics 的查詢費依各 workspace 計。
 - 這些都不在 FA 用量帳本裡，跟模型用量分開。建議把它當作外部成本，記在費用文件 [推論]。
 
-實際單價：官方價格頁抓到的是空白佔位字串 [未驗證]，申請部署時再查。
+實際單價：官方價格頁抓到的是空白佔位字串 [未驗證]；第 8 節改用 Azure retail prices API 的數字。
+
+### 8. 冷啟動：toolbox 後面的 MCP 保留一台（2026-12-09 補充）
+
+本節的 [stage log] 表示只讀 stage 的 log，沒有在 stage 操作。原始時間線放在工作階段筆記，沒有進 repo。
+
+**發生什麼。** 2026-12-09 13:42（台北）dev 的 ca04 告警回合，助理整個回合都用不到 azmcp：沒讀 Activity Log 和 Log Analytics，也沒提出修復 [dev 實測]。
+
+**工具清單由誰、在什麼時候取得。**
+
+- 取清單的是 FA 的 Hosted 程式，不是 SDK。固定版 Copilot SDK 的 HTTP MCP 設定只收固定 header，所以 `native_toolbox.py` 自己對 Foundry toolbox 送 `initialize`、`tools/list`。前一句的依據是 FA 程式裡的註記（"as of SDK 1.0.13"），不是 SDK 原始碼 [原始碼]。
+- 時機：每個回合在模型開始前 bind 一次。同一個程序已列過的 toolbox 版本沿用清單，不再列 [原始碼]。
+- toolbox 再轉給它的每個來源，來源端看到的 client 是 `ToolServer 1.0.0.0`。同一個 toolbox 版本的來源會在同一次列表裡先後被叫醒：12-03 22:48 的一次列表，在約 41 秒內叫醒了 4 台 min 0 的 ACA [dev 實測]。
+- FA 的上限：每次交換 60 秒（`_LIST_SECONDS`），整個列表 90 秒，工具呼叫 120 秒（`_CALL_SECONDS`）[原始碼]。
+- 同一回合不會再列。列不出時，整個 toolbox 版本這回合只回「無法使用」（Neal 2026-10-10），並記 60 秒退避。只有「清單缺工具」與 Connect 卡會再列一次 [原始碼]。模型說「本回合 azmcp 無法列出工具」，就是照這個描述回答。
+
+**根因：冷路徑比 FA 的上限長。** 12-09 的時間線（UTC）[dev 實測]：
+
+| 時間 | 事件 |
+|---|---|
+| 05:42:48.9 | 回合開始 bind toolbox |
+| 05:42:49.8 | `ca-fa-azmcp-dev` 從 0 擴到 1 |
+| 05:43:14.7 | app 開始 listen |
+| 05:43:49.5 | FA 記 `tools/list ... reason=deadline`（60.5 秒），模型在沒有 toolbox 的情況下開始 |
+| 05:44:40.4 | 第一批請求才進 app（listen 之後 86 秒）：一個以 499 結束（client 已離開），另一個 initialize 成功 |
+| 05:44:46.7 | 列表完成。FA 這時沒有在列，所以這是 toolbox 自己重送的 [推論]；這個回合已經不會再列 |
+
+從擴容到列完約 117 秒，FA 只等 60 秒。
+
+**呼叫也會碰到。** 程序裡已經有清單時，冷啟動落在工具呼叫上 [dev 實測]：
+
+- 12-08 06:49，FA 的兩筆 `tools/call` 在 120 秒時 deadline（06:51:17）。
+- 06:51:20.2，也就是 FA 已經回報失敗之後，azmcp 開始執行兩筆 `tools/call`，各跑約 10 秒完成。這兩筆應該就是原本那兩筆，由 toolbox 重送 [推論]；模型新送的呼叫是 06:51:23.7 才到。
+- 也就是說，FA 回報「結果不明」之後，呼叫仍可能真的執行。唯讀工具沒有影響。寫入工具（例如 aksmcp-write）正是 AGENTS 第 7 條「不換 ID 重送」要防的情況，FA 不重送是對的。
+
+**多常發生。**
+
+- `ca-fa-azmcp-dev` 9 天內從 0 擴容 76 次。到第一個請求進 app：p50 23 秒、p90 39 秒，7 次 ≥ 45 秒，最長 204 秒 [dev 實測]。
+- 慢的原因有兩種：
+  - 拉 image 或排程慢：擴容到 listen 最長 199 秒 [dev 實測]。
+  - listen 之後請求遲遲不進來：只有 2 次（69 秒、86 秒），正好是兩次出事的時候。這段卡在 ACA ingress 還是 toolbox 的上游逾時與重送，log 看不出來 [未驗證]。
+- FA 端：dev 冷列表花 25～55 秒很常見，14 天內兩次 deadline（12-03 fa-context-b、12-09 fa-context-a）[dev 實測]。
+- stage：
+  - stage project 的 connection `azmcp-stage-pmi` 指向的是 **dev 的 `ca-fa-azmcp-dev`**（2026-12-09 讀回 project connections）。stage 自己沒有 azmcp。
+  - fa-stage-a 12-03 00:08 的 deadline，以及 12-04 00:08、07:20 兩次 52～54 秒的 bind，時間都緊接在 dev azmcp 從 0 擴容之後（12-03 00:07:17、12-04 00:07:17、12-04 07:19:58）[stage log＋dev 實測]。所以 stage 也在等 dev 那台冷啟動 [推論]。
+  - 另外 3 次 51～55 秒的 bind（12-05 05:41、12-06 00:08、12-08 00:31）緊接在 `ca-fa-aksmcp-read-stage` 或 `-write-stage` 從 0 擴容之後 [stage log]。aksmcp 沒有請求層級的 log，azmcp 的延遲數字不能直接套用到它。
+- 所以第 1 節的每 Team 一台，在 `minReplicas 0` 下一定會碰到同樣的問題：一個 Team 的 toolbox 後面來源越多，越容易有一台是冷的，而一台冷就拖住整個 toolbox 版本 [推論]。
+
+**三種做法比較。**
+
+| 做法 | 擋得住什麼 | 代價 |
+|---|---|---|
+| A. toolbox 後面的每個 MCP 都設 `minReplicas 1` | 列表與呼叫兩條路「從 0 擴容」的冷啟動都沒了；換 revision、平台重排 replica 時仍可能冷 [推論]；不改程式 | 費用見下方，Team 越多越貴 |
+| B. 延長 FA 上限，或在接點重試 `tools/list` | 只擋列表。12-09 要等約 120 秒，204 秒那次仍不夠；來源冷的時候，互動回合也要等那麼久才開始。重試要第二次剛好趕上才有用；呼叫路徑的寫入工具不能重送 | 要改程式，仍會漏 |
+| C. 回合開始前先暖機 | 現有的打字預熱看到程序裡已有清單就回 `kept`，不會碰到來源；告警、排程回合也沒有打字。要真的暖機就得每回合重列，每回合多一次 toolbox 往返；而且告警一進來就會 bind，暖機最多只能提早幾秒 | 要改程式，幾乎提早不了 |
+
+官方 ACA 冷啟動頁給的也是這兩條路：一是 client 端容忍延遲並重試，二是在使用前先叫醒 app（依據第 19 列，是搜尋摘錄，可信度視同 [推論]）。FA 的寫入工具不能重試，回合也不適合等兩分鐘，所以選讓它不冷。
+
+**建議。**
+
+1. 通用原則，不分資源類型：**接在 Team toolbox 後面、服務助理回合的 MCP，一律 `minReplicas 1`。** 第 1 節的表格已經改成這樣。
+2. stage：`ca-fa-aksmcp-read-stage`、`ca-fa-aksmcp-write-stage` 從 0 改成 1。`ca-fa-feed-stage` 本來就是 1。
+3. dev：`ca-fa-azmcp-dev` 留在 1，因為 stage 的 `azmcp-stage-pmi` 也用它。`ca-fa-aksmcp-read-dev`、`ca-fa-aksmcp-write-dev` 也改成 1（Neal 2026-12-09 批准）。`ca-fa-feed-dev` 還是 0，要不要改依 dev 預算決定。
+4. FA 程式不改。
+5. 後續（本節不處理）：stage 用 dev 的 azmcp，等於 stage 依賴 dev 資源，dev 的變更會影響 stage。照第 5 節，stage 接 Azure MCP 前要換成做法 A 的獨立資源。
+
+**現況（2026-12-09 讀回；之後以實際讀回為準）。** 第 2 點（stage）經 Neal 批准；第 3 點的 dev azmcp 由主 session 改；兩者都在 12-09 完成。
+
+| app | `minReplicas` | 讀回 |
+|---|---|---|
+| `ca-fa-aksmcp-read-stage` | 0 → 1 | revision `--0000001` ready、100% 流量、Running |
+| `ca-fa-aksmcp-write-stage` | 0 → 1 | revision `--0000001` ready、100% 流量、Running |
+| `ca-fa-azmcp-dev` | 0 → 1 | revision `--0000004`、Running |
+| `ca-fa-aksmcp-read-dev` | 0 → 1 | revision `--0000002` ready、100% 流量、replicas 1、Healthy |
+| `ca-fa-aksmcp-write-dev` | 0 → 1 | revision `--0000002` ready、100% 流量、replicas 1、Healthy |
+| `ca-fa-feed-dev` | 0，沒有改 | Running |
+
+- 這幾台 ACA 都不是 repo 的部署程式建立的，所以 FA 部署不會把設定改回去。
+- 反過來說，設定也只存在雲端，不在 repo 裡；重建這些 app 時要記得照本節設成 1。
+
+**費用。** 單價取自 Azure retail prices API（westus3，Consumption，2026-12-09 讀取），一個月以 2,628,000 秒計 [文件]：
+
+- vCPU：active 每秒 USD 0.000024，idle 每秒 0.000003。記憶體：active 與 idle 都是每 GiB 秒 0.000003。
+- 停在最少台數、沒有處理請求、CPU 低於 0.01 vCPU、網路低於每秒 1,000 bytes 的 replica 按 idle 計（第 20 列，搜尋摘錄）。這些 MCP 閒著時（含健康探測的流量）是否真的符合，沒有量 [未驗證]，所以下表同時列 active 上限。
+
+| app 規格 | 全月 idle（USD） | 全月 active（上限，USD） |
+|---|---|---|
+| 0.25 vCPU／0.5 GiB（azmcp） | 約 5.9 | 約 19.7 |
+| 0.5 vCPU／1 GiB（aksmcp read 或 write，各一台） | 約 11.8 | 約 39.4 |
+
+- 一個 Team 若有 azmcp、aksmcp read、aksmcp write 三台：每月約 USD 30（idle）到 99（上限）。stage 的兩台 aksmcp：約 24 到 79。
+- 每個訂閱每月的免費額度（180,000 vCPU 秒、360,000 GiB 秒）由整個訂閱共用，上面沒有扣掉。
+- 12 月剩下約 22 天：已改的五台（stage 兩台 aksmcp、dev azmcp、dev 兩台 aksmcp）約 USD 38（idle）到 128（上限）；`ca-fa-feed-dev` 沒改。這裡只算這幾台的增量；訂閱其他資源到月底的花費不在內，停損要另外看整個訂閱的累計（12-09 已 541.60）。
+
+**沒有驗證的。**
+
+- listen 之後 69、86 秒沒有請求進來，是 ACA ingress 還是 toolbox 造成的 [未驗證]。設成 1 之後，從 0 擴容這條路不再發生，所以不影響建議；換 revision 或重排時是否還會出現 [推論]。
+- toolbox 對每個來源的逾時多久、重送幾次，沒查到官方說明 [未驗證]。
+
+**修好後在 dev 怎麼驗。**
+
+- 驗哪個回合：讓 ca04 的告警再觸發一次，觸發前 azmcp 已閒置超過 cooldown（300 秒）。也可以用下一個會用到 azmcp 的排程回合。
+- 通過標準：
+  1. 該時段的 `ContainerAppSystemLogs` 沒有 `ca-fa-azmcp-dev ... from 0 to 1`。
+  2. 這個回合的 `FA_TIMING native_bind_toolbox` 只花幾秒，沒有 `NATIVE_TOOLBOX_FAILED`。
+  3. azmcp 的 console log 有這個回合的 `tools/call`。
+  4. 回覆引用了 Activity Log 或 Log Analytics 的查詢結果，並提出修復。
+- 對照組（可選，要 Neal 同意）：把 dev azmcp 暫時改回 0，等它縮到 0，再分別直接打 ACA、經 toolbox 各列一次，量冷路徑，查清上面 86 秒卡在哪一層。這是 dev 雲端寫入，所以先問。注意 stage 的 `azmcp-stage-pmi` 也用這台：測試期間 stage 會回到冷啟動，要挑沒有 stage 告警或排程的時段，或改用另一台測試用的 app。
+- stage 改成 1 之後：每天 00:07 UTC（台北 08:07）前後那個回合的 `native_bind_toolbox`，應該從 52～55 秒降到幾秒。
 
 ## 不做
 
@@ -226,6 +333,9 @@ ACA consumption [文件]：
 | 16 | Azure MCP Server 的 `--read-only`、`--namespace` 與 mode（`namespace`、`consolidated`、`all`、`single`） | 子任務讀取；靠什麼機制做到唯讀 [未驗證] | https://learn.microsoft.com/en-us/azure/developer/azure-mcp-server/tools/ |
 | 17 | 遠端部署範本：app role `Mcp.Tools.ReadWrite.All` 指派給 project MI，connection 用 Project Managed Identity，出站用 ACA 的 managed identity，沒有 OBO；沒寫 server 會檢查 role | 子任務讀取；另在沒有進 repo 的對照筆記抽查過 | https://learn.microsoft.com/en-us/azure/developer/azure-mcp-server/how-to/deploy-remote-mcp-server-microsoft-foundry |
 | 18 | 安全建議：每個 token 都驗 issuer、audience、到期時間；依呼叫者檢查，避免 confused deputy；可以放在 APIM 後面驗 token | 子任務讀取 | https://learn.microsoft.com/en-us/azure/developer/azure-mcp-server/security |
+| 19 | 從 0 擴容的下一個請求會觸發冷啟動（拉 image、配資源、啟動程式）；建議 client 端容忍延遲並重試，或在使用前先叫醒 app | 搜尋摘錄，2026-12-09 讀取，未逐字讀全頁 | https://learn.microsoft.com/en-us/azure/container-apps/cold-start |
+| 20 | 停在最少台數、沒有處理請求、CPU 低於 0.01 vCPU、網路低於每秒 1,000 bytes 的 replica 按 idle 費率計 | 搜尋摘錄，2026-12-09 讀取 | https://learn.microsoft.com/en-us/azure/container-apps/billing |
+| 21 | westus3 Consumption 單價：vCPU active 0.000024／秒、idle 0.000003／秒；記憶體 active 與 idle 都是 0.000003／GiB 秒 | **已核實**（2026-12-09 直接讀 API 回應） | https://prices.azure.com/api/retail/prices （篩選 `serviceName eq 'Azure Container Apps'`、`armRegionName eq 'westus3'`） |
 
 「結果」欄的寫法：
 
@@ -258,6 +368,7 @@ ACA consumption [文件]：
 2. 新助理的 app role 指派：手動（建議）或讓 API 取得 `AppRoleAssignment.ReadWrite.All`（第 3 節）。
 3. 是否批准在 dev 跑「待驗」第 1～4 項。這要建第二套 Team 資源或測試身分，屬於雲端、Entra、IAM 寫入。
 4. 第 5 節列的換手時機是否同意。
+5. 第 8 節：是否同意在 dev 做冷路徑對照組。stage 與 dev 的兩台 aksmcp 改成 `minReplicas 1` 已在 2026-12-09 批准並完成。
 
 ## 參考
 
@@ -282,3 +393,8 @@ ACA consumption [文件]：
   - #1357 部署後，toolbox v10 接受 49 字元的工具名稱，模型也能呼叫。
   - 每日排程無人值守：在原對話執行，4 次呼叫都由 `toolbox_never` 放行，沒有出卡，回答的筆數與直接查詢一致。
 - 官方文件：2026-12-01 讀取。
+- 第 8 節（2026-12-09）：
+  - 程式基準 `cb18d7b3`，讀 `src/fa-shared-context-poc/shared_context/native_toolbox.py` 與 README 的 toolbox-list-backoff、typing-prewarm 兩段。
+  - dev `log-fa-dev`、stage `log-fa-stage` 的 AppTraces、ContainerAppSystemLogs、ContainerAppConsoleLogs，只讀。
+  - ACA 設定讀回（改設定前）：`ca-fa-azmcp-dev` 0.25 vCPU／0.5 GiB、cooldown 300、`--mode all --read-only`；`ca-fa-aksmcp-*-dev`、`ca-fa-aksmcp-*-stage` 0.5 vCPU／1 GiB、min 0；`ca-fa-feed-dev` min 0、`ca-fa-feed-stage` min 1。改設定後的值見第 8 節「現況」。
+  - `FA_NATIVE_TOOL_SOURCE_UNAVAILABLE` 依設計不匯出到 App Insights（README toolbox-list-backoff 段），所以本節用 `NATIVE_TOOLBOX_FAILED` 與 `FA_TIMING` 判讀。

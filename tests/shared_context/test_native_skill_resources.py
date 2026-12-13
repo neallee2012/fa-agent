@@ -239,13 +239,12 @@ def test_native_resources_reject_paths_and_unlisted_scripts_preserve_unicode_and
             token = await h.runtime.executor.api_token_provider()
             async with httpx.AsyncClient(headers={"Authorization": "Bearer " + token}) as api:
                 before = len(reads)
-                for name in ("../secret", "/absolute", "C:\\private", "\\\\host\\share", "https://external.invalid/a",
-                             "nested/file.txt"):
+                for name in ("../secret", "/absolute", "C:\\private", "\\\\host\\share", "https://external.invalid/a"):
                     denied = await api.post(
                         "https://api.offline.invalid/work-policy/v1/native-capabilities/read-skill-resource",
                         json={**scope, "name": NAME, "resource": name})
                     assert denied.status_code == 422, denied.text
-                for changed in ({"resource": "install.ps1"}, {"name": "not-selected"},
+                for changed in ({"resource": "install.ps1"}, {"resource": "nested/file.txt"}, {"name": "not-selected"},
                                 {"conversation_id": "another-cid"}, {"request_id": "missing-original"}):
                     denied = await api.post(
                         "https://api.offline.invalid/work-policy/v1/native-capabilities/read-skill-resource",

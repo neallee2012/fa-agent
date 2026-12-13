@@ -34,7 +34,8 @@ from .team_mcp_wire import (
     MAX_TEAM_MCP_SERVERS, TeamMcpChange, TeamMcpChangeResult, TeamMcpConnection, TeamMcpConnections, TeamMcpServer, TeamMcpServerInput, TeamMcpView, team_mcp_grant, team_toolbox_name,
 )
 from .team_toolbox_skills import (
-    MAX_SKILL_ZIP_BYTES, MAX_TOOLBOX_SKILLS, TeamToolboxSkill, TeamToolboxSkills, refused, toolbox_skill,
+    MAX_SKILL_ZIP_BYTES, MAX_TOOLBOX_SKILLS, TeamToolboxSkill, TeamToolboxSkills, ToolboxCandidate, refused,
+    toolbox_candidate, toolbox_skill,
 )
 
 _log = logging.getLogger(__name__)
@@ -249,6 +250,33 @@ class TeamMcpFoundryClient:
                     max(0, len(references) - MAX_TOOLBOX_SKILLS))
         return self._call(op)
 
+    def toolbox_skill_archive(self, name: str, skill: str, skill_version: str) -> tuple[str | None, bytes | None] | None:
+        """The description and zip (None past the read cap) of ``skill`` at ``skill_version``, only while the toolbox's
+        current default version references exactly that version; None otherwise. Foundry skills are project-wide, so
+        this reference is what makes one the Team's."""
+        def op(project):
+            try:
+                default = _field(project.toolboxes.get(name), "default_version")
+            except Exception as error:
+                if _status(error) == 404:
+                    return None
+                raise
+            if not default:
+                return None
+            references = [_plain(item) for item in _field(project.toolboxes.get_version(name, default), "skills") or ()]
+            reference = next((item for item in references
+                              if item.get("type") == "skill_reference" and item.get("name") == skill), None)
+            if reference is None:
+                return None
+            try:
+                version, description, archive = _skill_read(project.beta.skills, reference)
+            except Exception as error:
+                if _status(error) == 404:
+                    return None
+                raise
+            return None if version != skill_version else (description, archive)
+        return self._call(op)
+
     def promote(self, name: str, version: str) -> None:
         self._call(lambda project: project.toolboxes.update(name, default_version=version))
 
@@ -292,12 +320,12 @@ class TeamMcpFoundryClient:
 
     def put_oauth2_connection(self, name: str, *, target: str, client_id: str, client_secret: str,
                               authorization_url: str, token_url: str, scopes: tuple[str, ...],
-                              metadata: dict[str, str]) -> None:
+                              metadata: dict[str, str], refresh_url: str | None = None) -> None:
         """A custom OAuth2 connection in the shape the P0b dev connection reads back; Foundry assigns the redirect
         URL and keeps each caller's token, so FA never holds one."""
         self._arm("PUT", name, {"properties": {
             "category": "RemoteTool", "authType": "OAuth2", "target": target, "isSharedToAll": False,
-            "authorizationUrl": authorization_url, "tokenUrl": token_url, "refreshUrl": token_url,
+            "authorizationUrl": authorization_url, "tokenUrl": token_url, "refreshUrl": refresh_url or token_url,
             "scopes": list(scopes), "credentials": {"clientId": client_id, "clientSecret": client_secret},
             "metadata": metadata}}, api_version=OAUTH2_CONNECTION_API_VERSION)
 
@@ -357,22 +385,31 @@ def _capped(chunks, limit: int) -> bytes | None:
     return bytes(data)
 
 
+def _skill_read(skills, reference: dict) -> tuple[str | None, str | None, bytes | None]:
+    """A skill reference's version (its pinned one, or the skill's default), description and capped zip; the version
+    is None, with nothing read, when the skill has no default."""
+    name = reference["name"]
+    version = reference.get("version") or _field(skills.get(name), "default_version")
+    if not version:
+        return None, None, None
+    version = str(version)
+    description = _field(skills.get_version(name, version), "description")
+    return version, description, _capped(skills.download_version(name, version), MAX_SKILL_ZIP_BYTES)
+
+
 def _skill_candidate(skills, reference: dict) -> TeamToolboxSkill:
     """One toolbox skill reference read through the Skills API: its pinned version, or the skill's default."""
     name = reference.get("name")
     if reference.get("type") != "skill_reference" or not isinstance(name, str) or not name:
         return refused(str(name or reference.get("type") or "?"), "unsupported_type")
     try:
-        version = reference.get("version") or _field(skills.get(name), "default_version")
-        if not version:
-            return refused(name, "unavailable")
-        version = str(version)
-        description = _field(skills.get_version(name, version), "description")
-        archive = _capped(skills.download_version(name, version), MAX_SKILL_ZIP_BYTES)
+        version, description, archive = _skill_read(skills, reference)
     except Exception as error:
         if _status(error) == 404:
             return refused(name, "unavailable")
         raise
+    if version is None:
+        return refused(name, "unavailable")
     return toolbox_skill(name, version, description, archive)
 
 
@@ -524,6 +561,23 @@ class TeamMcpService:
             raise self._read_failure(error) from None
         return TeamToolboxSkills(team_id=principal.team, toolbox=toolbox, default_version=default,
                                  skills=tuple(skills), omitted=omitted)
+
+    def toolbox_skill_pack(self, principal, name: str, skill_version: str) -> tuple[str, ToolboxCandidate]:
+        """The Team toolbox's ``name`` at ``skill_version``, read again and parsed as the list parsed it."""
+        self._authorize(principal)
+        toolbox = team_toolbox_name(principal.team)
+        try:
+            found = self.foundry_factory().toolbox_skill_archive(toolbox, name, skill_version)
+        except Exception as error:
+            raise self._read_failure(error) from None
+        if found is None:
+            raise Problem(409, "TEAM_TOOLBOX_SKILL_NOT_ATTACHED",
+                          "the Team toolbox's current default version does not reference this skill version")
+        candidate = toolbox_candidate(name, *found)
+        if isinstance(candidate, str):
+            raise Problem(422, "TEAM_TOOLBOX_SKILL_REFUSED", "this toolbox skill cannot be imported",
+                          refusal=candidate)
+        return toolbox, candidate
 
     def _connections_raw(self) -> tuple[TeamMcpConnection, ...]:
         try:

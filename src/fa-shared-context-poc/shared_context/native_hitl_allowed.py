@@ -73,10 +73,11 @@ def _entry(service, principal, identifier, record):
             != (call, authorization.action_digest, authorization.review, authorization.approval,
                 authorization.effect_token)):
         raise _invalid("the authorization differs from its original claim")
+    # A detached card's allow is the owner's once approval, carried by a later call.
+    approval = command.approval or command.detached
     return NativeHitlAllowedEntry(
         authorization_id=identifier, intent_id=intent.intent_id, authorized_at=intent.created_at,
-        action=command.action, review=command.review, approval=command.approval,
-        by=allowed_by(command.review, command.approval))
+        action=command.action, review=command.review, approval=approval, by=allowed_by(command.review, approval))
 
 
 def read_team_allowed(service, principal, *, since=None, cursor=None):

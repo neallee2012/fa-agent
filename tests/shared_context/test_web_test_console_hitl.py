@@ -70,7 +70,8 @@ def rule_input(rules, *, operation="add", rule_id=None, text="Ask before changin
     }
 
 
-def pending_call(c, *, call_id="original-call", arguments=None, text="Original native instruction", rule_reasons=None):
+def pending_call(c, *, call_id="original-call", arguments=None, text="Original native instruction", rule_reasons=None,
+                 wait="background"):
     draft = first(c)
     if draft["request_id"] not in c.api.remote.records:
         assert send(c, draft, text=text).status_code == 200
@@ -89,7 +90,7 @@ def pending_call(c, *, call_id="original-call", arguments=None, text="Original n
         arguments=arguments or {"command": "echo <script>synthetic</script>"})
     rules = c.hitl.service.rules(c.hitl.owner)
     command = NativeHitlPendingCreate(
-        request_id="pending-" + call_id, action=action, action_digest=action.sha256,
+        request_id="pending-" + call_id, action=action, action_digest=action.sha256, wait=wait,
         review=NativeHitlReview(rules_revision=rules.revision, source="default", outcome="ask",
                                 rule_reasons=rule_reasons or {}))
     receipt = c.hitl.service.submit(agent, command)
@@ -332,6 +333,33 @@ def test_invalid_or_unavailable_human_decisions_never_post(hitl_console, boundar
     assert refused.status_code in {400, 401, 403, 409, 410, 502}, refused.text
     assert not any(method == "POST" for method, _, _ in c.calls[before:])
     assert c.ui.console.journal.entries("native-hitl") == []
+
+
+def test_the_owner_decides_a_detached_card_after_its_turn_closed(hitl_console):
+    """ADR-0028 step 2: a detached card outlives its turn; the "closed" boundary above still refuses any other card."""
+    c = hitl_console
+    draft, pid = pending_call(c, wait="detached")
+    _, other = pending_call(c, call_id="background-call")
+    value = c.ui.client.get(route(c, "pending/" + pid)).json()
+    body = decision_input(value, "allow_once")
+    c.hitl.service.submit(c.hitl.agent, NativeHitlEnd(request_id="close-original", turn=NativeHitlTurn(**{
+        key: body["approval"]["call"][key] for key in ("agent_id", "conversation_id", "request_id")})))
+    native = c.ui.console.native_instructions
+
+    def waiting():
+        # The turn has finished: a closed page is read again only while a card on it still waits.
+        native.receipts[draft["request_id"]] = native.receipts[draft["request_id"]].model_copy(
+            update={"status": "completed"})
+        native.hitl.refresh(draft["thread_id"], c.ui.console.vault.get())
+        return [item["item"]["approval"]["pending_id"] for item in native.hitl.attention()]
+
+    # The conversation keeps showing the detached card after its turn closed; the background card left with the turn.
+    assert waiting() == [pid] and other != pid
+    assert c.ui.client.get(route(c, "pending/" + pid)).json()["readback"]["turn_closed"] is True
+    saved = ui_post(c, route(c, "decisions"), body)
+    assert saved.status_code == 200, saved.text
+    assert c.ui.client.get(route(c, "pending/" + pid)).json()["readback"]["status"] == "allow"
+    assert waiting() == []
 
 
 def test_complete_large_pending_is_read_without_the_legacy_preview_limit(hitl_console):

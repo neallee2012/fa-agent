@@ -22,7 +22,7 @@ from .native_hitl_wire import (
     NativeHitlAnswer, NativeHitlQuestionCreate, NativeHitlQuestionPage, NativeHitlQuestionPending,
     NativeHitlQuestionReadback, NativeHitlQuestionReference, NativeQuestionRequiredItem, question_id,
     ConnectorConsentCreate, ConnectorConsentDecision, ConnectorConsentPage, ConnectorConsentPending,
-    ConnectorConsentReadback, ConnectorConsentReference, NativeConnectRequiredItem, consent_id,
+    ConnectorConsentReadback, ConnectorConsentReference, NativeConnectRequiredItem, consent_id, ENDS_WITH_TURN,
 )
 from .source_materials import digest
 from .native_hitl_audit_wire import MAX_RULE_HISTORY_PAGE, NativeHitlRuleHistoryPage, NativeHitlRuleRevision
@@ -100,6 +100,13 @@ class _Decision(_Scope):
     decision_id: Digest
     owner_oid: Identifier
     command: NativeHitlDecision
+
+
+class _DetachedIndex(_Scope):
+    """The one detached card of an original turn for one action without its call; replaced once that card is spent."""
+
+    kind: Literal["native_hitl_detached_index"] = "native_hitl_detached_index"
+    pending_id: Digest
 
 
 class _TurnIndex(_Scope):
@@ -199,7 +206,9 @@ def _readback_conflict(principal, pending, state, decision, grant, grant_key, re
             or decision.command.pending_id != pid or decision.command.pending_digest != pending.sha256):
         invalid = "the saved decision differs from the pending call"
     if grant is not None and (grant.grant_id != grant_key or grant.approval != reference
-            or grant.action_digest != pending.command.action_digest or grant.expires_at != pending.expires_at
+            or grant.action_digest != pending.command.action_digest
+            # A detached allow's window starts at the owner's click, not at the card.
+            or grant.expires_at != pending.expires_at and pending.command.wait != "detached"
             or grant.decision_id != state.decision_id or grant.tenant_id != principal.tenant_id
             or grant.team_id != principal.team or decision is None or decision.command.choice == "deny"):
         invalid = "the saved grant differs from the original human choice"
@@ -231,14 +240,17 @@ def _unknown():
 
 class NativeHitlService:
     def __init__(self, store: BehaviorStore, verifier: BehaviorJwtVerifier, *, resolve_agent, clock,
-                 ttl_seconds=600, interactive_ttl_seconds=86400):
+                 ttl_seconds=600, interactive_ttl_seconds=86400, detached_ttl_seconds=1800):
+        self.wait_seconds = {"background": ttl_seconds, "interactive": interactive_ttl_seconds,
+                             "detached": detached_ttl_seconds}
         if not isinstance(verifier, BehaviorJwtVerifier) or any(
-                type(value) is not int or not 1 <= value <= 2**31 - 1 for value in (ttl_seconds, interactive_ttl_seconds)):
+                type(value) is not int or not 1 <= value <= 2**31 - 1 for value in self.wait_seconds.values()):
             raise ValueError("native HITL requires the existing JWT verifier and positive wait TTLs")
         self.store, self.verifier = store, verifier
         self.resolve_agent, self.clock, self.ttl_seconds = resolve_agent, clock, ttl_seconds
-        self.wait_seconds = {"background": ttl_seconds, "interactive": interactive_ttl_seconds}
         self.open_cards_settled = False  # native_hitl_attention: whether discovery may read only open-card rows
+        # ADR-0028 step 2 (FA_NATIVE_HITL_DETACHED_EXECUTOR): opens the executor turn of an allowed detached card.
+        self.detached_executor = None
 
     def _now(self):
         return _utc(self.clock())
@@ -360,6 +372,27 @@ class NativeHitlService:
         return NativeHitlTurn(agent_id=call.agent_id, conversation_id=call.conversation_id, request_id=call.request_id)
 
     @staticmethod
+    def _detached_key(principal, action):
+        call = action.call
+        return hitl_key("detached-card", principal.tenant_id, principal.team, call.agent_id, call.conversation_id,
+                        call.request_id, action.detached_sha256)
+
+    @staticmethod
+    def _card_keys(principal, pid):
+        """The rows that say whether a detached card can still run."""
+        return (pid, *(hitl_key(kind, principal.tenant_id, principal.team, pid)
+                       for kind in ("state", "grant", "detached-use")))
+
+    @staticmethod
+    def _deadline(pending, grant):
+        """When a card stops being usable: a detached allow lasts its own window from the owner's click."""
+        return grant.expires_at if pending.command.wait == "detached" and grant is not None else pending.expires_at
+
+    @staticmethod
+    def _wait_ended(pending, index):
+        return index.closed and ENDS_WITH_TURN[pending.command.wait]
+
+    @staticmethod
     def _index_key(principal, turn):
         return hitl_key("turn", principal.tenant_id, principal.team, turn.agent_id, turn.conversation_id, turn.request_id)
 
@@ -388,14 +421,35 @@ class NativeHitlService:
         if pid is not None:
             reads.extend((pid, hitl_key("state", principal.tenant_id, principal.team, pid),
                           hitl_key("grant", principal.tenant_id, principal.team, pid)))
+        if isinstance(command, NativeHitlAuthorize) and command.detached is not None:
+            reads.extend(self._card_keys(principal, command.detached.pending_id))
+        if isinstance(command, NativeHitlPendingCreate) and command.wait == "detached":
+            # Only the index key: the card it names changes, and a saved intent's read set must not.
+            reads.append(self._detached_key(principal, command.action))
         reads.extend(self._wait_reads(principal, command, legacy))
         if not legacy:
             reads.extend(self._current_reads(principal, command, pid))
         return ControlRequest(
             request_id=hitl_key("apply", principal.tenant_id, principal.team, key),
             request_digest=digest([principal.tenant_id, principal.team, principal.oid, command.model_dump(mode="json")]),
-            read_set=tuple(reads),
+            # A detached reference to the call's own card repeats its keys; a request with unique keys is unchanged.
+            read_set=tuple(dict.fromkeys(reads)),
         )
+
+    def _transact(self, principal, command, request, decide):
+        """A detached create also reads the card its index row names now, as behavior_delivery_pending does."""
+        if not isinstance(command, NativeHitlPendingCreate) or command.wait != "detached":
+            return self.store.transact(request, decide)
+        dkey = self._detached_key(principal, command.action)
+        observed = self.store.read_snapshot((dkey,))
+        extra = () if observed[dkey] is None else self._card_keys(
+            principal, _record(observed, dkey, _DetachedIndex).pending_id)
+
+        def checked(rows):
+            if rows[dkey] != observed[dkey]:
+                raise Problem(412, "BEHAVIOR_CONFLICT", "the detached card index changed before the original transaction")
+            return decide(rows)
+        return self.store.transact(request, checked, extra_read_set=extra)
 
     def _wait_reads(self, principal, command, legacy):
         """Keys of a question or Connect card. A saved intent keeps this order: _original compares it again."""
@@ -444,7 +498,11 @@ class NativeHitlService:
             row = self.store.read_record(pid)
             if row is not None:
                 pending = self._load(row, pid, NativeHitlPending)
-                return (*reads, self._index_key(principal, self._turn(pending.command.action.call)))
+                reads = (*reads, self._index_key(principal, self._turn(pending.command.action.call)))
+                if isinstance(command, NativeHitlClose) and pending.command.wait == "detached":
+                    # No Close of a detached card was saved before this key was read (ADR-0028 step 2 executor).
+                    reads = (*reads, hitl_key("detached-use", principal.tenant_id, principal.team, pid))
+                return reads
         return reads
 
     def _original(self, principal, command, record):
@@ -488,7 +546,7 @@ class NativeHitlService:
             # An End/Close whose apply was lost (412, crash) re-runs under its original receipt ID; a saved receipt is
             # returned as is. A decision recorded since meets the ordinary Close rule: a deny refuses it (409), an
             # allow becomes the close's status with the decision record kept, as a fresh close of an unrun allow does.
-            return self.store.transact(original.request, apply)
+            return self._transact(principal, command, original.request, apply)
         request = self._request(principal, command)
         now = self._now()
         intent = _Intent(
@@ -506,13 +564,18 @@ class NativeHitlService:
             return ControlChanges(writes=material_writes(key, intent),
                                   result={"intent_id": key, "purpose": "reconcile-original-not-execution-permission"})
 
-        self.store.transact(reserve, reserve_changes)
+        self._transact(principal, command, reserve, reserve_changes)
         if not fresh:
             if not isinstance(command, _REAPPLY):
                 return self.reconcile(principal, command)
             # Another call saved this intent first: re-run under the request it saved, never one recomputed here.
             request = self._original(principal, command, self.store.read_record(key)).request
-        return self.store.transact(request, apply)
+        value = self._transact(principal, command, request, apply)
+        # The one point every owner decision (workbench and Teams) passes; the clock resends what a crash here drops.
+        if (self.detached_executor is not None and isinstance(command, NativeHitlDecision)
+                and value.payload["result"].get("status") == "allow"):
+            self.detached_executor.allowed(command.pending_id)
+        return value
 
     def _version(self, principal, command, rows):
         head_key = self._head_key(principal)
@@ -768,6 +831,22 @@ class NativeHitlService:
         akey = hitl_key("authorization", principal.tenant_id, principal.team, pid)
         if rows[pid] is not None or rows[akey] is not None:
             raise Problem(409, "NATIVE_HITL_CALL_EXISTS", "read the original pending call; never restart its wait")
+        writes = ()
+        if command.wait == "detached":
+            if command.action.category == "routine":
+                # A schedule is the owner's click in their own turn; no unattended turn leaves one behind.
+                raise Problem(422, "NATIVE_HITL_INVALID_REQUEST", "a routine proposal cannot be a detached card")
+            dkey = self._detached_key(principal, command.action)
+            if rows[dkey] is not None:
+                held = _record(rows, dkey, _DetachedIndex).pending_id
+                status = self._detached_status(principal, held, rows, now)
+                if status is not None:
+                    # One card per turn and action: a retry gets the card the owner already sees.
+                    return ControlChanges(writes=(), result={
+                        **result, "pending_id": held, "pending_digest": self._pending(principal, held, rows).sha256,
+                        "status": status})
+            writes = (_write(dkey, _DetachedIndex(**scope, pending_id=pid),
+                             "create" if rows[dkey] is None else "replace"),)
         pending = NativeHitlPending(
             **scope, pending_id=pid, agent_oid=principal.oid, command=command,
             created_at=intent.created_at, expires_at=intent.expires_at)
@@ -780,7 +859,54 @@ class NativeHitlService:
             _write(hitl_key("state", principal.tenant_id, principal.team, pid), state, "create"),
             _write(ikey, index.model_copy(update={"pending_ids": (*index.pending_ids, pid)}),
                    "create" if rows[ikey] is None else "replace"),
+            *writes,
         ), result={**result, "pending_id": pid, "pending_digest": pending.sha256, "status": "pending"})
+
+    def _detached_status(self, principal, pid, rows, now):
+        """A detached card's status while it can still run once (undecided and unexpired, or allowed, unused and in
+        its window), else None. Every None is final, so its index row may move on."""
+        pending = self._pending(principal, pid, rows)
+        status = _record(rows, hitl_key("state", principal.tenant_id, principal.team, pid), _State).status
+        if status == "pending":
+            return status if now < pending.expires_at else None
+        grant = hitl_key("grant", principal.tenant_id, principal.team, pid)
+        if (status == "allow" and rows[hitl_key("detached-use", principal.tenant_id, principal.team, pid)] is None
+                and now < _record(rows, grant, NativeHitlOnceGrant).expires_at):
+            return status
+        return None
+
+    def detached_cards(self, tenant_id, team_id, turn):
+        """The detached cards ``turn`` raised, in the order it raised them (its turn index row)."""
+        key = hitl_key("turn", tenant_id, team_id, turn.agent_id, turn.conversation_id, turn.request_id)
+        row = self.store.read_record(key)
+        if row is None:
+            return ()
+        return tuple(pid for pid in _record({key: row}, key, _TurnIndex).pending_ids
+                     if self._load(self.store.read_record(pid), pid, NativeHitlPending).command.wait == "detached")
+
+    def end_detached(self, pid):
+        """ADR-0028 step 2 「API 自己能關卡」: the alert incident of detached card ``pid`` ended, so the card closes as
+        interrupted while it is undecided, or allowed and no call carried it yet; then a late allow (409), ``/authorize``
+        (403) and the executor (``run``) all refuse it. A card that carried a call, ended, or whose card or allow window
+        already ran out (nothing can use it, and its records still say how it ended) stays as it is. API-internal, so
+        no Agent identity: one create-only request per card, CAS on the rows it read."""
+        pending = self._load(self.store.read_record(pid), pid, NativeHitlPending)
+        tenant, team = pending.tenant_id, pending.team_id
+        skey, use, gkey = (hitl_key(kind, tenant, team, pid) for kind in ("state", "detached-use", "grant"))
+        close_id = hitl_key("incident-close", tenant, team, pid)
+
+        def changes(rows):
+            state = _record(rows, skey, _State)
+            grant = None if rows[gkey] is None else _record(rows, gkey, NativeHitlOnceGrant)
+            if (pending.command.wait != "detached" or state.status not in _CLOSES or rows[use] is not None
+                    or self._now() >= self._deadline(pending, grant if state.status == "allow" else None)):
+                return ControlChanges(result={"pending_id": pid, "status": state.status})
+            closed = state.model_copy(update={"status": "interrupted", "close_id": close_id})
+            return ControlChanges(writes=(_write(skey, closed, "replace"),),
+                                  result={"pending_id": pid, "status": "interrupted"})
+
+        self.store.transact(ControlRequest(request_id=close_id, request_digest=close_id, read_set=(skey, use, gkey)),
+                            changes)
 
     def _question_changes(self, principal, intent, rows, now, result):
         command = intent.command
@@ -898,7 +1024,15 @@ class NativeHitlService:
         allowed = (command.status in _CLOSES.get(state.status, ())
                    or state.status == "pending" and command.status == "effect_unknown"
                    and rows[hitl_key("authorization", principal.tenant_id, principal.team, pending.pending_id)] is not None)
-        if not allowed or command.status == "expired" and now < pending.expires_at:
+        gkey = hitl_key("grant", principal.tenant_id, principal.team, pending.pending_id)
+        grant = (_record(rows, gkey, NativeHitlOnceGrant)
+                 if state.status == "allow" and pending.command.wait == "detached" else None)
+        # A card that outlives its turn is not interrupted by that turn ending. An allowed one not yet used may be closed
+        # as interrupted (approved, not executed, ADR-0028 step 2) by any turn of its Agent: the Team trusts its Agents.
+        unused = grant is not None and rows[hitl_key("detached-use", principal.tenant_id, principal.team,
+                                                     pending.pending_id)] is None
+        if (not allowed or command.status == "expired" and now < self._deadline(pending, grant)
+                or command.status == "interrupted" and not ENDS_WITH_TURN[pending.command.wait] and not unused):
             raise Problem(409, "NATIVE_HITL_STATE_CONFLICT", "this observation cannot replace the original decision or outcome")
         closed = _State(**_team_scope(principal), pending_id=pending.pending_id, status=command.status,
                         decision_id=state.decision_id, close_id=intent.intent_id)
@@ -910,7 +1044,7 @@ class NativeHitlService:
         if now >= pending.expires_at:
             raise Problem(410, "NATIVE_HITL_EXPIRED", "an expired call cannot receive a new human decision")
         _, index = self._index(principal, self._turn(pending.command.action.call), rows)
-        if index.closed:
+        if self._wait_ended(pending, index):
             raise Problem(409, "NATIVE_HITL_TURN_CLOSED", "the original SDK wait has ended")
         if rows[hitl_key("authorization", principal.tenant_id, principal.team, pending.pending_id)] is not None:
             raise Problem(409, "NATIVE_HITL_ALREADY_AUTHORIZED", "the original call already crossed its authorization point")
@@ -945,8 +1079,10 @@ class NativeHitlService:
             grant_id = hitl_key("grant", principal.tenant_id, principal.team, pending.pending_id)
             grant = NativeHitlOnceGrant(
                 **scope, grant_id=grant_id, approval=self._reference(pending),
-                action_digest=pending.command.action_digest, decision_id=decision_id,
-                rules_revision=revision, expires_at=pending.expires_at)
+                action_digest=pending.command.action_digest, decision_id=decision_id, rules_revision=revision,
+                # A detached allow runs in a later turn: its window starts now, however late in the card's life.
+                expires_at=now + timedelta(seconds=self.wait_seconds["detached"])
+                if pending.command.wait == "detached" else pending.expires_at)
             writes += (_write(grant_id, grant, "create"),)
         return ControlChanges(writes=writes, result={
             **result, "pending_id": pending.pending_id, "status": status, "rules_revision": revision,
@@ -969,6 +1105,9 @@ class NativeHitlService:
         previous = self._pending(principal, pid, rows)
         if previous.command.action != command.action or previous.command.action_digest != command.action_digest:
             raise Problem(409, "NATIVE_HITL_ACTION_CHANGED", "the original pending call cannot authorize different input")
+        if previous.command.wait == "detached":
+            # Its one use is counted by the detached-use row, which only a detached reference writes.
+            raise Problem(409, "NATIVE_HITL_ACTION_CHANGED", "a detached card is carried only by a detached reference")
         status = _record(rows, hitl_key("state", principal.tenant_id, principal.team, pid), _State).status
         if status not in {"pending", "allow"} or now >= previous.expires_at:
             raise Problem(403, "NATIVE_HITL_PERMISSION_REQUIRED", "a terminal original wait cannot be reopened by another rule")
@@ -993,6 +1132,32 @@ class NativeHitlService:
             raise Problem(410, "NATIVE_HITL_EXPIRED", "the original once decision has expired")
         return grant_id, grant.expires_at
 
+    def _detached_grant(self, principal, command, rows, now):
+        """(grant ID, deadline, use write) of the owner's allow on a detached card for this same tool, target and
+        arguments, from any later call of the same Agent; the use row is created once, so the card runs once."""
+        held = command.detached.pending_id
+        pending = self._pending(principal, held, rows)
+        original = pending.command.action
+        if (pending.command.wait != "detached" or command.detached != self._reference(pending)
+                or original.call.agent_id != command.action.call.agent_id
+                or original.call.conversation_id != command.action.call.conversation_id
+                or original.detached_sha256 != command.action.detached_sha256):
+            raise Problem(409, "NATIVE_HITL_ACTION_CHANGED", "a detached approval carries only its own tool and arguments")
+        state = _record(rows, hitl_key("state", principal.tenant_id, principal.team, held), _State)
+        if state.status != "allow":
+            raise Problem(403, "NATIVE_HITL_PERMISSION_REQUIRED", "the owner did not allow this detached card")
+        grant_id = hitl_key("grant", principal.tenant_id, principal.team, held)
+        grant = _record(rows, grant_id, NativeHitlOnceGrant)
+        if grant.approval != command.detached or grant.action_digest != pending.command.action_digest:
+            raise Problem(409, "NATIVE_HITL_RECORD_INVALID", "the saved grant differs from the detached card")
+        if now >= grant.expires_at:
+            raise Problem(410, "NATIVE_HITL_EXPIRED", "the detached decision has expired")
+        use = hitl_key("detached-use", principal.tenant_id, principal.team, held)
+        if rows[use] is not None:
+            raise Problem(409, "NATIVE_HITL_ALREADY_AUTHORIZED", "this detached approval already carried one call")
+        marker = _State(**_team_scope(principal), pending_id=held, status="allow", decision_id=state.decision_id)
+        return grant_id, grant.expires_at, _write(use, marker, "create")
+
     def _authorize_effect(self, principal, intent, rows, now, result):
         command = intent.command
         principal.require(principal.team, "consume")
@@ -1007,7 +1172,14 @@ class NativeHitlService:
         if rows[akey] is not None:
             raise Problem(409, "NATIVE_HITL_ALREADY_AUTHORIZED", "read the original authorization; never acquire another claim")
         grant_id, expires = None, now + timedelta(seconds=self.ttl_seconds)
-        if rows[pid] is not None:
+        writes = ()
+        if command.detached is not None:
+            if rows[pid] is not None and pid != command.detached.pending_id:
+                # A call that raised its own card is answered by that card, not by an earlier one.
+                raise Problem(409, "NATIVE_HITL_ACTION_CHANGED", "this call has its own card")
+            grant_id, expires, used = self._detached_grant(principal, command, rows, now)
+            writes, ask = (used,), False
+        elif rows[pid] is not None:
             status = self._live_wait_status(principal, command, pid, rows, now)
             ask = ask or status == "allow"
         if ask or command.approval is not None:
@@ -1015,10 +1187,10 @@ class NativeHitlService:
         authorization = NativeHitlAuthorization(
             authorization_id=akey, call=command.action.call, action_digest=command.action_digest,
             review=command.review, effect_token=command.effect_token, approval=command.approval, grant_id=grant_id,
-            expires_at=expires)
+            expires_at=expires, detached=command.detached)
         record = _Authorization(tenant_id=principal.tenant_id, team_id=principal.team,
                                 authorization=authorization, intent_id=intent.intent_id)
-        return ControlChanges(writes=(_write(akey, record, "create"),),
+        return ControlChanges(writes=(*writes, _write(akey, record, "create")),
                               result={**result, "authorization": authorization.model_dump(mode="json")})
 
     # One handler per command kind, after _changes' shared identity check and its one clock read.
@@ -1049,14 +1221,15 @@ class NativeHitlService:
             reference = self._reference(pending)
             invalid = _readback_conflict(principal, pending, state, decision, grant, grant_key, reference)
             now = self._now()
-            expired = now >= pending.expires_at
+            expired = now >= self._deadline(pending, grant)
             ikey = self._index_key(principal, self._turn(pending.command.action.call))
             _, index = self._index(principal, self._turn(pending.command.action.call),
                                    {ikey: self.store.read_record(ikey)})
             akey = hitl_key("authorization", principal.tenant_id, principal.team, pid)
             arow = self.store.read_record(akey)
             authorization = None if arow is None else _parse(arow.payload["data"], _Authorization).authorization
-            attention = None if state.status != "pending" or expired or index.closed or authorization is not None else NativeAttentionItem(
+            ended = self._wait_ended(pending, index)
+            attention = None if state.status != "pending" or expired or ended or authorization is not None else NativeAttentionItem(
                 item_id=pid, approval=reference, created_at=pending.created_at, expires_at=pending.expires_at)
             value = NativeHitlReadback(
                 pending=pending, approval=reference, status=state.status,
@@ -1170,7 +1343,8 @@ class NativeHitlService:
             end = query.after + query.limit
             references, attention = [], []
             for pid in index.pending_ids[query.after:end]:
-                item = self._pending_projection(principal, pid, self.store.read_record(pid))
+                row = self.store.read_record(pid)
+                item = self._pending_projection(principal, pid, row)
                 if self._turn(item.approval.call) != query.turn:
                     raise Problem(409, "NATIVE_HITL_RECORD_INVALID", "the pending index names another original turn")
                 skey = hitl_key("state", principal.tenant_id, principal.team, pid)
@@ -1178,8 +1352,9 @@ class NativeHitlService:
                 akey = hitl_key("authorization", principal.tenant_id, principal.team, pid)
                 reference = item.approval
                 references.append(reference)
-                if (not index.closed and state.status == "pending" and self._now() < item.expires_at
-                        and self.store.read_record(akey) is None):
+                if (state.status == "pending" and self._now() < item.expires_at
+                        and self.store.read_record(akey) is None
+                        and not (index.closed and self._wait_ended(self._pending(principal, pid, {pid: row}), index))):
                     attention.append(item)
             return NativeHitlPendingPage(
                 turn=query.turn, references=tuple(references), attention=tuple(attention), closed=index.closed,

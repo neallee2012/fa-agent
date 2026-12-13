@@ -92,20 +92,21 @@ def test_a_team_connector_is_on_for_every_agent_without_a_capability_slot(team):
     assert [grant.entry_id for grant in preview.grants] == ["connector-teams_read", "connector-teams_write"]
 
 
-def test_turning_a_connector_off_for_one_agent_changes_only_its_new_conversations(team):
+def test_turning_a_connector_off_for_one_agent_reaches_its_conversations_on_their_next_turn(team):
     team.service.version = "v1"
     before = first_turn(team, team.a, "a-before")
     assert narrow(team, team.a, "a-off", ("teams",), 0) == {
         "schema_version": "fa-agent-connectors-v1", "revision": 1, "disabled_connector_ids": ["teams"],
-        "applies_to": "new-conversations-only"}
+        "applies_to": "next-turns"}
     assert connectors(first_turn(team, team.a, "a-after")) is None
+    assert connectors(next_turn(team, team.a, before, "a-before-2")) is None
     assert connectors(first_turn(team, team.b, "b-after")) == ON_V1
-    assert connectors(next_turn(team, team.a, before, "a-before-2")) == ON_V1
     assert narrow(team, team.a, "a-on", (), 1)["revision"] == 2
     assert connectors(first_turn(team, team.a, "a-again")) == ON_V1
+    assert connectors(next_turn(team, team.a, before, "a-before-3")) == ON_V1
 
 
-def test_a_team_disable_reaches_every_conversation_on_its_next_turn_and_reenable_returns_within_it(team):
+def test_a_team_disable_reaches_every_conversation_on_its_next_turn_and_reenable_brings_it_back(team):
     team.service.version = "v1"
     a, b = first_turn(team, team.a, "a-1"), first_turn(team, team.b, "b-1")
     team.service.version = None
@@ -126,19 +127,18 @@ def loop():
     value.close()
 
 
-def test_a_conversation_never_gains_a_connector_the_team_adds_later(loop, team):
+def test_an_existing_conversation_gains_a_connector_the_team_adds_later(loop, team):
     old = first_turn(team, team.a, "a-old")
     assert connectors(old) is None
     team.service.version = "v1"
-    assert connectors(next_turn(team, team.a, old, "a-old-2")) is None
-    new = first_turn(team, team.a, "a-new")
+    new = next_turn(team, team.a, old, "a-old-2")
     assert connectors(new) == ON_V1
 
     def fits(conversation, turn):
         return loop.run_until_complete(NativeTurnRuntime._capture_fits(
             None, SimpleNamespace(capture=conversation, base_ckpt=None, rid=None), turn))
 
-    assert fits(old, new) is False, "Hosted refuses a connector its conversation did not start with"
+    assert fits(old, new) is True, "Hosted runs a connector its conversation did not start with"
     assert fits(new, old) is True
 
 
@@ -178,16 +178,16 @@ def test_the_agent_settings_api_saves_one_owner_choice_per_request_with_compare_
         return response.json()
 
     assert current() == {"schema_version": "fa-agent-connectors-v1", "revision": 0, "disabled_connector_ids": [],
-                         "applies_to": "new-conversations-only"}
+                         "applies_to": "next-turns"}
     before = api.store._guard()
     assert post(body("read-only", ("teams",), 0), api.reader)[0] == 403
-    status, refused = post(body("unknown", ("github",), 0))
+    status, refused = post(body("unknown", ("gitlab",), 0))
     assert (status, refused["error"]["code"]) == (422, "AGENT_CONNECTOR_UNKNOWN")
     assert api.store._guard() == before
 
     saved = post(body("off", ("teams",), 0))
     assert saved == (200, {"schema_version": "fa-agent-connectors-v1", "revision": 1,
-                           "disabled_connector_ids": ["teams"], "applies_to": "new-conversations-only"})
+                           "disabled_connector_ids": ["teams"], "applies_to": "next-turns"})
     after = api.store._guard()
     assert post(body("off", ("teams",), 0)) == saved
     assert api.store._guard() == after
@@ -257,3 +257,45 @@ def test_a_selected_capture_reads_back_as_the_same_capture_and_an_in_memory_turn
     kept = InstructionTask(content="hi", conversation_id="c1", turn_number=1, capabilities=both,
                            prompt_profile="fa-instruction-v4")
     assert kept.capabilities is both and type(both).__name__ == "TurnGrants"
+
+
+def test_a_routine_run_gets_a_connector_the_team_added_after_its_approval_conversation(team):
+    from shared_context.behavior_native_turn_wire import NativeAgentCommand
+    from shared_context.behavior_native_capture import resolve_routine_capture
+
+    home = first_turn(team, team.a, "a-home")
+    assert connectors(home) is None
+    team.service.version = "v1"
+    conversation = NativeConversation(
+        agent_id="agent", hosted_session_id="session", conversation_id="cid-home", last_turn=1,
+        last_request_id="a-home", capture=home, capture_digest=home.sha256)
+    run = resolve_routine_capture(team.a, team.c.authority, NativeAgentCommand(
+        request_id="run-1", conversation_id="cid-home", content="Daily", model=home.model.id),
+        conversation=conversation, authorize=lambda: None)
+    assert connectors(run) == ON_V1
+
+
+def test_a_continuation_keeps_its_original_connectors_and_stops_when_the_agent_turns_one_off(team):
+    from dataclasses import replace
+
+    from shared_context.behavior_native_capture import resolve_continuation_capture
+
+    first = first_turn(team, team.a, "a-plain")
+    conversation = NativeConversation(
+        agent_id="agent", hosted_session_id="session", conversation_id="cid-plain", last_turn=1,
+        last_request_id="a-plain", capture=first, capture_digest=first.sha256)
+    agent = replace(team.c.human, oid=team.a.policy.template.agent_oid, kind="agent", actor_id="agent-a")
+    command = InstructionSubmit(request_id="a-plain", conversation_id="cid-plain", content="Hello")
+
+    def resume(original):
+        return resolve_continuation_capture(team.a, team.c.authority, agent,
+                                            SimpleNamespace(capture=original, agent_id=team.a.policy.agent_id),
+                                            command, conversation)
+
+    team.service.version = "v1"
+    assert connectors(resume(first)) is None, "a connector added mid-request is not mixed into its continuation"
+    connected = first_turn(team, team.a, "a-connected")
+    narrow(team, team.a, "a-off", ("teams",), 0)
+    with pytest.raises(Exception) as refused:
+        resume(connected)
+    assert refused.value.body["error"]["code"] == "NATIVE_CONTINUATION_CAPTURE_REVOKED"

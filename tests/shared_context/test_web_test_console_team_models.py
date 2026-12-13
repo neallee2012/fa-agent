@@ -7,8 +7,8 @@ import pytest
 
 from web_test_console.adapter import ConsoleError
 from web_test_console.team_models import MESSAGES, TEAM_MODEL_ERRORS, TeamModels
-from test_m3_auth import jwk_client, signing_key  # noqa: F401
-from test_team_models import FACTS, NEW, api  # noqa: F401
+from test_m3_auth import jwk_client, signing_key
+from test_team_models import FACTS, NEW, api
 
 
 def console_for(api, identity="owner", mutate=None):

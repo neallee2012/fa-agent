@@ -1,0 +1,138 @@
+"""Dev 2026-12-12: an alert turn sat behind another turn of its Hosted session that waited a day for the owner's answer,
+while its facts message said 「助理正在查原因」. A VM runs one turn at a time, so the facts message names that wait and
+how to clear it. The HITL service and its routes are real (signed local HTTP); Hosted's receipts, the relay and its
+token and the Table's discovery query (test_native_hitl_attention) are offline doubles. No Teams, relay or Azure."""
+
+from dataclasses import replace
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from conftest import InMemoryRepository
+from shared_context.errors import Problem
+from shared_context.native_result_event import ResultEvents
+from shared_context.native_teams_reach import RelayReference, TeamsReach, reach_key
+from shared_context.native_teams_relay import CHAT_PARTITION
+from test_m3_auth import HUMAN_OID, jwk_client, signing_key  # noqa: F401
+from test_native_card_notice_send import REFERENCE, RELAY, URL
+from test_native_hitl import hitl, post  # noqa: F401
+from test_native_hitl_attention import attention, connect, pending, question  # noqa: F401
+from test_native_hitl_questions import ask
+
+ESSENTIALS = {"alertRule": "cpu-high", "severity": "Sev3"}
+WORKING = "告警「cpu-high」（Sev3，觸發）\n\n助理正在查原因，查完會把回覆傳給你。"
+
+
+@pytest.fixture
+def bare(attention):
+    """Every turn the alert path reads runs on VM vm-one (``asking``); no card is open yet."""
+    c = attention
+    c.records, c.sent = InMemoryRepository(), []
+    c.asking = {"hosted_session_id": "vm-one", "status": "started"}
+    reader = replace(c.owner, actions=frozenset({"read"}))  # the owner as the alert path reads (``_turns``)
+    c.reads = []
+
+    def read(owner, query):
+        c.reads.append(query.request_id)
+        if callable(c.asking):
+            return c.asking()
+        return SimpleNamespace(**c.asking), None
+
+    gateway = SimpleNamespace(read=read)
+    sender = SimpleNamespace(token=lambda label: "token",
+                             send=lambda url, result, token, label: c.sent.append(result.text) or "sent")
+    c.events = ResultEvents(c.app.state.native_hitl, c.records, lambda agent_id: (gateway, reader), lambda: c.now,
+                            relays={"native-a": SimpleNamespace(relay_oid=RELAY, invocations_url=URL)}, sender=sender)
+    partition = CHAT_PARTITION.format(tenant=c.owner.tenant_id, team=c.owner.team)
+    TeamsReach(c.records, partition, "native-a", reach_key(RELAY, "native-a", HUMAN_OID)).remember(
+        RelayReference.model_validate(REFERENCE), 1)
+    return c
+
+
+@pytest.fixture
+def facts(bare):
+    """Turn rid-one of native-a runs on VM vm-one and waits on an interactive question asked at START."""
+    assert post(bare, "/questions", ask(bare).model_copy(update={"wait": "interactive"}), bare.agent).status_code == 200
+    return bare
+
+
+def facts_of(c, alert_rid="alert-rid"):
+    alert = SimpleNamespace(agent_id="native-a", request_id=alert_rid, hosted_session_id="vm-one", status="accepted")
+    assert c.events.facts(SimpleNamespace(request_id=alert_rid, trigger_data={"essentials": ESSENTIALS}), "native-a",
+                          alert)
+    return c.sent
+
+
+def test_the_facts_of_an_alert_queued_behind_an_open_question_name_it_and_how_to_clear_it(facts):
+    # Asked at START (09:00 UTC); an interactive question waits a day. Times are Asia/Taipei.
+    assert facts_of(facts) == [
+        "告警「cpu-high」（Sev3，觸發）\n\n"
+        "助理在台北時間 10-02 17:00 問了你下面的問題，還在等你回答；這則告警排在後面，回答完才會開始查原因。"
+        "沒回答的話，問題會在台北時間 10-03 17:00 過期。\n\n"
+        "問題：Which colour should the synthetic chart use?\n1. red\n2. blue\n\n"
+        "請到工作台回答；這段聊天若也顯示過這個問題，照那則訊息的說明回答也可以。"]
+
+
+@pytest.mark.parametrize("asking", [{"status": "completed"}, {"hosted_session_id": "vm-before"}])
+def test_an_open_card_whose_turn_holds_nothing_on_the_alert_s_vm_keeps_the_working_line(facts, asking):
+    facts.asking.update(asking)
+    assert facts_of(facts) == [WORKING]
+
+
+def test_a_long_question_is_quoted_up_to_the_preview_length(bare):
+    asked = ask(bare)
+    asked = asked.model_copy(update={"wait": "interactive", "question": asked.question.model_copy(
+        update={"question": "Q" * 300})})
+    asked = asked.model_copy(update={"question_digest": asked.question.sha256})
+    assert post(bare, "/questions", asked, bare.agent).status_code == 200
+    assert "問題：" + "Q" * 199 + "…\n1. red" in facts_of(bare)[0]
+
+
+@pytest.mark.parametrize("make,said", [
+    (lambda c: pending(c, "native-a", c.agent, "rid-one"),
+     "助理在台北時間 10-02 17:00 有一步要你批准，還在等你處理；這則告警排在後面，處理完才會開始查原因。"
+     "沒處理的話，這一步會在台北時間 10-02 17:10 過期。"),
+    (lambda c: connect(c, "native-a", c.agent, "rid-one"),
+     "助理在台北時間 10-02 17:00 要你完成連線，還在等你處理；這則告警排在後面，處理完才會開始查原因。"
+     "沒處理的話，連線要求會在台北時間 10-02 17:10 過期。")])
+def test_an_approval_or_connect_card_ahead_is_named_and_cleared_in_the_workbench(bare, make, said):
+    make(bare)
+    assert facts_of(bare) == ["告警「cpu-high」（Sev3，觸發）\n\n" + said + "\n\n請到工作台處理。"]
+
+
+def test_a_slow_queue_lookup_never_spends_the_send_s_lease(facts):
+    """The lookup runs before the claim, so the send still has its whole lease (``RELAY_BUDGET`` of ``LEASE``)."""
+    def slow():
+        facts.now += timedelta(seconds=60)
+        return SimpleNamespace(hosted_session_id="vm-one", status="started"), None
+
+    facts.asking = slow
+    assert facts_of(facts)[0].endswith("照那則訊息的說明回答也可以。")
+
+
+def test_a_settled_facts_row_reads_no_card_again(facts):
+    facts_of(facts)
+    facts.reads.clear()
+    assert facts_of(facts) and facts.reads == [] and len(facts.sent) == 1
+
+
+@pytest.mark.parametrize("where", ["turn", "cards"])
+def test_an_unreadable_queue_still_sends_the_working_line(facts, monkeypatch, where):
+    def down(*_args, **_kwargs):
+        raise Problem(503, "NATIVE_EXECUTION_UNAVAILABLE", "OFFLINE")
+
+    if where == "turn":
+        facts.asking = down
+    else:
+        monkeypatch.setattr("shared_context.native_result_event.read_team_attention", down)
+    assert facts_of(facts) == [WORKING]
+
+
+def test_a_card_of_another_agent_is_not_what_the_alert_waits_behind(bare):
+    question(bare, "native-b", bare.other_agent, "rid-b")
+    assert facts_of(bare) == [WORKING] and bare.reads == []
+
+
+def test_a_card_on_the_alert_turn_itself_is_not_what_it_waits_behind(facts):
+    assert facts_of(facts, alert_rid="rid-one") == [WORKING] and facts.reads == []

@@ -1,8 +1,35 @@
 # FA 進度與交接狀態
 
-更新日期：2026-11-18。
+更新日期：2026-12-09。
 
 **閱讀分工：** 新工作階段先讀 [CURRENT-STATE](status/CURRENT-STATE.md)。本檔保留詳細事件、結果與歷史；以下「目前／下一步」屬各段日期的觀察，不自動代表最新工作狀態或操作批准。維護方式見 [CONVENTIONS](CONVENTIONS.md#8-current-state)。
+
+<a id="current-state-trim-1209"></a>
+## 2026-12-09：CURRENT-STATE 移出的原文（第61～64版未驗證）
+
+- stage沒實測；#1374重送dev沒跑到；#1350頁數12-02晚上量；capacity 1部署的`NATIVE_MODEL_REFUSED`還沒跑到（dev助理都要看圖模型）；Kimi工具回合帳本單價未核（[結果](adr/0016-in-stream-provider-refusal.md#phase-3-dev-1129)）；「修改」dev只驗到表單帶入，送草稿、批准沒做。
+
+<a id="alert-e2e-1210"></a>
+## 2026-12-09～10：resolved-only 告警端到端（dev r5127，gpt-6.1-sol）
+
+- **VM（ro2）、AKS（ro4）、Container App（ro5）都通過**：Azure Monitor 解除後 21 秒、56 秒、34 秒結案「已解決」，觀察期間沒有檢查回合。每次按卡前都先用 HITL API 核對是 start 那一個資源。
+- **重開（dl1）**：關掉自動解除的指標規則在恢復期間又觸發，FA 結案「重開」。
+- **期限（al1）**：活動記錄告警沒有解除，進入觀察 30 分鐘後（10:34）結案「需要你處理」，通知照常送出。
+- **沒按卡（ro3）、Activity Log 延遲沒提案（ro1）**：都照預期結案、沒有寫入。
+- 細節與表格見 [ADR-0023 驗證結果](adr/0023-alert-incident-lifecycle.md#resolved-only-results)。收尾讀回 rg-fa-demo-dev，啟用中的告警規則是 0 條（停用，沒刪）。
+
+<a id="alert-e2e-1209"></a>
+## 2026-12-08～09：ADR-0023 告警端到端（dev r5123～r5125，gpt-6.1-sol）
+
+- **VM（r5123，#1481 修復提案的「驗證：」當穩定定義）**：run23、run24 都在第 1 次檢查判「穩定」並結案「已解決」，run22 的誤升級不再出現。
+- **不需修改（r5124，#1482 結案通知處置行、台北時間、檢查回覆兩行）**：ok4 查不出原因、沒有修復提案，結案「已回報」，沒有寫入。
+- **AKS（停 aks-fa-demo2；告警是 Log Analytics `KubeNodeInventory` 筆數 <1，可自動解除）**：
+  - aks01：建議卡沒人按，提案逾時，沒有動到任何東西。
+  - aks02：沒觸發新告警。原因是 aks01 的規則在叢集恢復前就停用，舊告警一直是 Fired；換新規則名稱就恢復正常。Activity Log／Resource Health 告警不會自動解除，watch 會一直等，不適合拿來測。
+  - aks03：修好後約定的訊號 09:40 起全部成立，但開機期間的 KubeEvents 警告被拿去和停機時段的 0 筆比，第 1 次檢查判「復發」並升級。#1483 改成錯誤訊號從 `recovered_at` 之後才算（[ADR 補充](adr/0023-alert-incident-lifecycle.md#recovered-at)）。
+  - aks04（r5125）：**通過**。按卡前先用 HITL API 核對是 start aks-fa-demo2；第 1、2 次檢查都判「穩定」，告警 10:50 解除後結案「已解決」，結案通知格式正確。
+- **Container App（ca05，12-09）**：14:23 處置、Azure Monitor 14:39 解除；第 1、2 次檢查無法確認（記錄還不滿 10 分鐘、查詢回 SEM0100），第 3 次穩定，14:56 才結案「已解決」，比解除晚 17 分鐘。這是改成只看 Azure Monitor 解除（[resolved-only](adr/0023-alert-incident-lifecycle.md#resolved-only)）的證據之一。
+- **收尾**：aks-fa-demo2 已停機；測試規則都停用（沒刪）。
 
 <a id="adr0019-decisions-1204"></a>
 ## 2026-12-04：ADR-0019 三項決定
@@ -91,7 +118,7 @@
   - **內容**（`0ff1e3ec..d7bbc650`）：上列 PR，以及文件 #1344、#1346、#1349、#1352、#1359～#1363、#1365。
   - **部署**：deploy-staging run 46638365208 成功（19:38～19:52），guard 讀到 `serving 0ff1e3ecaa27; core changed: True; Hosted-only changed: 0`，與 release PR 本機推算相同；相容閘門 decision: pass（0 refusals）；sync 與 follow 的 job 都 Succeeded。public-sync run 46640643430 成功（19:52～19:57），`[A] fingerprint matches`、`gate 2: PASS`，公開 tag `v2026.12.01-62`，公開樹 `66e683af`（與第一道指紋相同）。
   - **第一道另外處理**：ADR-0018 引用別的專案已刪資源群組的告警名稱，清單比對抓不到（資源已刪），新增替換規則 `name-othersample`。
-  - **#1355 的兩個風險待 stage 首跑**：stage 有兩個每日排程，agent `00000000`（台灣 08:07，stage A）與 `00000000`（08:30，B 的 x-daily-digest）。12-01（第 61 版）帳戶 `InputTokens`：08:08 那分鐘 34,584；08:31～08:42 共 1,055,346（dev 與 stage 共用帳戶，可能混到 dev）。12-02 首跑後比對：A 接回當初長到 306K 的對話，看 input tokens 與 429／TPM。另一個排程 `baf9ada6` 每天 `PROFILE_SELECTION_SOURCES_CHANGED` 被拒，11-30 起就有，不是本版造成。
+  - **#1355 的兩個風險待 stage 首跑**：stage 有兩個每日排程，agent `00000000`（台灣 08:07，stage A）與 `00000000`（08:30，B 的 x-daily-digest）。12-01（第 61 版）帳戶 `InputTokens`：08:08 那分鐘 34,584；08:31～08:42 共 1,055,346（dev 與 stage 共用帳戶，可能混到 dev）。12-02 首跑後比對：A 接回當初長到 306K 的對話，看 input tokens 與 429／TPM。另一個排程 `baf9ada6` 被 `PROFILE_SELECTION_SOURCES_CHANGED` 拒絕，不是本版造成。（12-10 更正：`baf9ada6` 是 11-30 那一次的 request ID；B 的 08:30 排程在 11-25～11-30 每天被拒；11-30 01:36Z 主人重新核准 08:30 排程後沒再被拒，12-01 起除 12-02 停在 `unknown` 外每天跑完。）
   - **#1350**：dev 12-01 19:14 建了一張卡（拒絕），約 12-02 20:15 後才能量到一輪從約 21 頁降到約 1 頁。
   - **沒有驗證**：stage 沒有實測分頁、排程接原對話、加速與長工具名稱；各 Agent 實際換版沒讀回。
 

@@ -741,6 +741,40 @@ def test_a_new_version_keeps_the_portal_skills_policies_and_description_of_its_b
     assert toolboxes.calls[-1][2] == {"description": "FA Team MCP", "metadata": {}, "tools": [tool]}
 
 
+def test_a_team_mcp_change_keeps_the_pinned_official_skills_at_their_version(monkeypatch):
+    """ADR-0024: azure-diagnostics is attached pinned to skill version 1; a Team MCP change must not unpin or drop it."""
+    import azure.ai.projects as projects
+    from azure.ai.projects.models import ToolboxVersionObject
+
+    toolboxes = _FakeToolboxes()
+    pinned = [{"type": "skill_reference", "name": "azure-diagnostics", "version": "1"},
+              {"type": "skill_reference", "name": "azure-resource-lookup", "version": "1"}]
+    tool = {"type": "mcp", "server_label": "Docs", "server_url": "https://mcp.example.test/docs",
+            "require_approval": "always", "allowed_tools": ["search"]}
+    toolboxes.versions.append(ToolboxVersionObject({
+        "object": "toolbox.version", "id": "id", "name": "fa-team-t", "version": "15", "metadata": {},
+        "tools": [tool], "skills": pinned, "created_at": 1}))
+    looked_up = []
+
+    class FakeProject:
+        def __init__(self, **kwargs):
+            self.toolboxes = toolboxes
+            self.beta = SimpleNamespace(skills=SimpleNamespace(
+                get=lambda name: looked_up.append((name,)), get_version=lambda *key: looked_up.append(key)))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(projects, "AIProjectClient", FakeProject)
+    TeamMcpFoundryClient("https://project.test", object()).create_version(
+        "fa-team-t", tools=[tool], metadata={"fa_request_id": "c" * 32}, base="15")
+    assert toolboxes.calls[-1][2]["skills"] == pinned
+    assert looked_up == [("azure-diagnostics", "1"), ("azure-resource-lookup", "1")], "checked at the pinned version"
+
+
 def test_a_failed_grants_read_is_reused_briefly_so_an_outage_waits_once(monkeypatch, team_mcp):
     c = team_mcp
     monkeypatch.setenv(TEAM_MCP_ENABLED_ENV, "1")

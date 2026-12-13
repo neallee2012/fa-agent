@@ -84,4 +84,4 @@
 
 新增 `docs/status/CURRENT-STATE.md`，與原 `progress.md` 的詳細歷史互補；文件角色表沿用 CONVENTIONS，不另外建立空的 backlog 或 handover 文件。AGENTS、README 與舊交接入口統一導向短摘要。
 
-更新由變更負責者在狀態改變的同一組交付中完成。FA 另選 60 行及 UTF-8 8 KiB 的篇幅限制；沒有新排程、harness hook、生成器或 CI gate。這些是本次適配，不倒稱來源 repo 已有相同機制。
+更新由變更負責者在狀態改變的同一組交付中完成。FA 另選 60 行及 UTF-8 8 KiB 的篇幅限制；篇幅與條數由 `scripts/check_agent_docs.py` 在 PR 上檢查，沒有新排程、harness hook 或生成器。這些是本次適配，不倒稱來源 repo 已有相同機制。

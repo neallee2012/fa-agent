@@ -30,9 +30,9 @@ from shared_context.native_result_notice import ResultNotices, result_key
 from shared_context.native_sdk import NativeSdkExecutor
 from shared_context.native_teams_reach import NOTIFY_RELAYS_ENV, RelayReference, TeamsReach, reach_key
 from shared_context.native_teams_relay import AGENTS_ENV, CHAT_PARTITION, ENABLED_ENV
-from test_m3_auth import HUMAN_OID, jwk_client, signing_key  # noqa: F401
+from test_m3_auth import HUMAN_OID, jwk_client, signing_key
 from test_native_card_notice_send import REFERENCE, RELAY, URL, Token
-from test_native_hitl import hitl  # noqa: F401
+from test_native_hitl import hitl
 from test_native_hitl_h2 import human_decide, pending_view, permit, setup_gate
 from test_native_routine_hitl import routine_gate
 

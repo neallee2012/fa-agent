@@ -17,7 +17,7 @@ from .behavior_assistant_wire import Answer, Empty
 from .behavior_assistant_wire import ContextResult, EffectResult, ToolReceipt, parse_instruction_context
 from .behavior_http_diagnostics import AssistantModelFailure, model_failure
 from .m3_skills import SkillReadResult, PurposeSkillReadResult, ResourceSkillReadResult
-from .m3_models import Filename, SkillResourceRead
+from .m3_models import ResourcePath, SkillResourceRead
 from .behavior_user_turn import UserTurnRead
 from .behavior_text_files import UserFileRead
 from .behavior_assistant_reply import AssistantReplyRead
@@ -38,6 +38,12 @@ from .behavior_work_memory import WorkMemoryRead
 from .behavior_skill_copy import SopCopyReceipt
 from .behavior_skill_draft import SkillDraftReceipt
 
+# Codes for a call whose arguments were wrong and that ran nothing: the model can correct them and call again.
+# Each code is raised by one tool only, so the code alone identifies the tool.
+_ARGUMENT_CODES = frozenset({
+    "AGENT_MESSAGE_ARGUMENTS", "SKILL_NAME_ARGUMENTS", "SKILL_RESOURCE_ARGUMENTS", "USER_FILE_OFFSET",
+    "SDK_TOOL_OUTPUT_RANGE"})
+
 
 def _unique(pairs):
     result = dict(pairs)
@@ -56,7 +62,7 @@ def _manifest_aliases(detail):
     return f"; available: {', '.join(names)}" if 0 < len(names) <= 4 else ""
 
 
-_ALIASES = TypeAdapter(tuple[Filename, ...])
+_ALIASES = TypeAdapter(tuple[ResourcePath, ...])
 
 
 async def _read_body(response, limit):
@@ -254,18 +260,14 @@ class AssistantModelBoundary:
                     "AGENT_MESSAGE_RECEIPT_INVALID", "AGENT_MESSAGE_WAIT_UNAVAILABLE",
                     "NATIVE_RELAY_OUTCOME_UNKNOWN"}:
                 return f"Peer outcome is unconfirmed [{code}]. {guidance}"
-            if guidance is not None and (name, code) == ("read_skill_resource", "SKILL_RESOURCE_ARGUMENTS"):
+            if guidance is not None and code in _ARGUMENT_CODES:
                 return f"Invalid arguments [{code}]. {guidance}"
             if guidance is not None and (name, code) == ("read_skill_resource", "SKILL_RESOURCE_NOT_FOUND"):
                 return f"File not found [{code}]{_manifest_aliases(detail)}. {guidance}"
             if guidance is not None and (name, code) == ("read_user_file", "USER_FILE_NOT_FOUND"):
                 return f"File not found [{code}]. {guidance}"
-            if guidance is not None and (name, code) == ("read_user_file", "USER_FILE_OFFSET"):
-                return f"Invalid arguments [{code}]. {guidance}"
             if guidance is not None and name == "read_user_file" and code in {"USER_FILE_GONE", "USER_FILE_NO_TEXT"}:
                 return f"File unreadable [{code}]. {guidance}"
-            if guidance is not None and (name, code) == ("read_tool_output", "SDK_TOOL_OUTPUT_RANGE"):
-                return f"Invalid arguments [{code}]. {guidance}"
             if guidance is not None and (name, code) == ("read_tool_output", "SDK_TOOL_OUTPUT_MISSING"):
                 return f"File not found [{code}]. {guidance}"
             return None if guidance is None else (

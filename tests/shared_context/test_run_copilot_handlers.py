@@ -11,7 +11,8 @@ from copilot.client import GetStatusResponse
 from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
 from copilot.session import CopilotSession
 
-from shared_context import behavior_assistant_progress, live_text, m2_copilot
+from shared_context import (
+    behavior_agent_message_tools, behavior_assistant_progress, live_text, m2_copilot, native_capability_tools)
 from shared_context.behavior_assistant_boundary import AssistantModelBoundary
 from shared_context.behavior_capability_prompt import CapabilitySession
 from shared_context.m2_copilot import ToolFailure, ToolOutput, ToolSpec
@@ -380,17 +381,24 @@ def test_tool_call_from_another_session_is_not_run(harness):
 
 
 @pytest.mark.parametrize("name, code", [
-    ("read_skill_resource", "SKILL_RESOURCE_ARGUMENTS"), ("send_agent_message", "AGENT_MESSAGE_ARGUMENTS"),
+    ("read_skill", "SKILL_NAME_ARGUMENTS"), ("read_skill_resource", "SKILL_RESOURCE_ARGUMENTS"),
+    ("send_agent_message", "AGENT_MESSAGE_ARGUMENTS"),
 ])
-def test_malformed_arguments_of_catalog_tools_log_their_fixed_code(harness, name, code, caplog):
+@pytest.mark.parametrize("bound", [True, False], ids=["capability", "job"])
+def test_malformed_arguments_of_catalog_tools_log_the_code_the_model_sees(harness, name, code, bound, caplog):
     async def handler(_packet):
         return ToolOutput("unused")
     parameters = {"type": "object", "required": ["text"]}
     tools = [ToolSpec(name, "Fixture", parameters, handler), ToolSpec("snap", "Fixture", {"type": "object"}, handler)]
+    boundary = AssistantModelBoundary(lambda *_: "token", text_reply=True, capability_results={name: object}) \
+        if bound else AssistantModelBoundary(lambda *_: "token")
     with caplog.at_level(logging.WARNING):
-        result, _ = harness.run(invoked(invocation(name, {})), tools=tools)
-    assert result.result_type == "failure"
-    assert f'"code": "{code}"' in caplog.text
+        result, _ = harness.run(invoked(invocation(name, {})), tools=tools, behavior_boundary=boundary)
+    seen = code if bound else "TOOL_ARGUMENTS_INVALID"
+    assert result.result_type == "failure" and result.error.startswith(f"Invalid arguments [{seen}].")
+    owner = behavior_agent_message_tools if name == "send_agent_message" else native_capability_tools
+    assert (owner.CAPABILITY_TOOL_GUIDANCE[code] in result.error) is bound
+    assert f'"code": "{seen}"' in caplog.text
 
 
 def test_argument_errors_name_at_most_three_schema_rules(harness, caplog):

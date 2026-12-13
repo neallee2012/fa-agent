@@ -12,6 +12,8 @@ from test_m3_auth import jwk_client, signing_key  # fixtures used by team_skills
 from test_team_skills_api import SKILL, SKILL_TEXT, RESOURCE_TEXT, owner_draft, team_skills, upload_skill
 from assistant_api_helpers import assistant_api, picker_api
 from instruction_flow_helpers import instruction_models
+from test_team_skills_api_toolbox_import import NESTED, toolbox_import  # noqa: F401
+from test_team_skills_api_toolbox_import import body as import_body, digest as pack_digest
 
 
 def console_for(api, identity="owner"):
@@ -134,9 +136,9 @@ def test_console_routes_are_installed_once():
     assert paths == sorted({
         "/api/team-skills/reviews", "/api/team-skills/skills/{artifact}",
         "/api/team-skills/skills/{artifact}/versions/{version_id}",
-        "/api/team-skills/skills/{artifact}/versions/{version_id}/resources/{name}",
+        "/api/team-skills/skills/{artifact}/versions/{version_id}/resources/{name:path}",
         "/api/team-skills/skills/{artifact}/decisions", "/api/team-skills/skills/{artifact}/deactivations",
-        "/api/team-skills/skills/{artifact}/deletions", "/api/team-skills/drafts"})
+        "/api/team-skills/skills/{artifact}/deletions", "/api/team-skills/drafts", "/api/team-skills/toolbox-imports"})
     assert not any(getattr(route, "methods", set()) & {"DELETE", "PUT", "PATCH"}
                    for route in app.routes if route.path.startswith("/api/team-skills"))
 
@@ -176,3 +178,26 @@ def test_bridge_admits_the_bounded_owner_draft_and_nothing_larger(picker_api):
     assert (oversized.status_code, oversized.json()["error"]["code"]) == (413, "TEAM_SKILL_DRAFT_INVALID")
     admitted = ui.post(path, json=owner_draft(), headers=headers).json()["error"]["code"]
     assert admitted not in {"LOCAL_REQUEST_DENIED", "TEAM_SKILL_DRAFT_INVALID"}
+
+
+def test_console_imports_a_toolbox_pack_once_by_its_digest_and_reads_a_nested_file(toolbox_import):
+    c = toolbox_import
+    skills, sent = console_for(SimpleNamespace(client=c.client, headers=lambda identity: c.headers()))
+    command = import_body(pack_digest(c.files))
+    entry = skills.toolbox_import(command)["entry"]
+    pack = entry["latest_version"]["skill_pack"]
+    assert entry["status"] == "awaiting_decision" and entry["title"] == command["name"]
+    assert (pack["skill_version"], pack["pack_sha256"]) == (command["skill_version"], command["pack_sha256"])
+    assert skills.toolbox_import(command)["entry"]["artifact_id"] == entry["artifact_id"]
+    resource = skills.resource(entry["artifact_id"], entry["latest_version"]["version_id"], NESTED)
+    assert resource["text"].encode("utf-8") == c.files[NESTED]
+
+    posts = len([item for item in sent if item[0] == "POST"])
+    with pytest.raises(ConsoleError) as changed:
+        skills.toolbox_import(import_body("0" * 64))
+    assert changed.value.code == "TEAM_TOOLBOX_SKILL_CHANGED"
+    with pytest.raises(ConsoleError) as invalid:
+        skills.toolbox_import({**command, "pack_sha256": "not-a-digest"})
+    assert invalid.value.code == "TEAM_SKILL_INPUT_INVALID"
+    assert len([item for item in sent if item[0] == "POST"]) == posts + 1
+    assert is_team_skill_write("/api/team-skills/toolbox-imports")

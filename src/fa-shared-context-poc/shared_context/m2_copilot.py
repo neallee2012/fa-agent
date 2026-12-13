@@ -1245,9 +1245,16 @@ def _prepare_turn(turn):
 
 _TIMESTAMPED_EVENTS = frozenset({"m2.provider_failed", "m2.tool_failure", "m2.permission", "m2.relay_queued"})
 # Tools whose malformed arguments have a fixed public code of their own.
-_SCHEMA_FAILURE_CODES = {"send_agent_message": "AGENT_MESSAGE_ARGUMENTS", "read_skill_resource": "SKILL_RESOURCE_ARGUMENTS"}
+_SCHEMA_FAILURE_CODES = {"send_agent_message": "AGENT_MESSAGE_ARGUMENTS", "read_skill": "SKILL_NAME_ARGUMENTS",
+                         "read_skill_resource": "SKILL_RESOURCE_ARGUMENTS"}
 # Dynamic skill and memory catalogs carry read authority, including their schemas.
 _AUTHORITY_SCHEMA_TOOLS = frozenset({"read_skill", "read_skill_resource", "read_work_memory", "send_agent_message"})
+# Their schema failures still hide the violated rule, yet must read as correctable: a refusal made the model give up.
+_ARGUMENT_FAILURE_TEXT = (
+    "Invalid arguments [TOOL_ARGUMENTS_INVALID]. The arguments do not match this tool's schema, so nothing ran; "
+    "this is not a permission refusal. Copy every name and ID exactly as this tool lists it and call again with "
+    "the corrected arguments. If what you need is not listed, tell the user it is not available instead of "
+    "substituting another.")
 
 
 def _mcp_error_parts(error):
@@ -1531,7 +1538,11 @@ class _TurnHandlers:
         # The failure's own text goes along only as data; the boundary decides whether any of it is shown.
         fixed = (renderer(name, public_code, public_error)
                  if turn.instruction and public_code is not None and callable(renderer) else None)
-        return fixed or "Authority refused the action; do not resend unknown effects or claim completion."
+        if fixed:
+            return fixed
+        if turn.instruction and schema_error:
+            return _ARGUMENT_FAILURE_TEXT
+        return "Authority refused the action; do not resend unknown effects or claim completion."
 
     def _public_failure_code(self, name, public_code):
         turn, code = self.turn, None
@@ -1550,12 +1561,16 @@ class _TurnHandlers:
     def tool_failure(self, name, call_id, public_error, *, schema_error=False, public_code=None, error=None):
         if self.turn.instruction and schema_error:
             public_code = _SCHEMA_FAILURE_CODES.get(name, public_code)
+        text = self._public_failure_text(name, public_error, schema_error, public_code)
+        if text == _ARGUMENT_FAILURE_TEXT:
+            # The model saw no tool-specific code, so the log and the event must not claim one.
+            public_code = None
         exception_class, log_code = _tool_failure_log(public_code, schema_error, error)
         # Fixed tool/code/exception class only; never arguments, messages or results (SK-12 had no trace of these).
         logging.getLogger(__name__).warning("FA_CUSTOM_TOOL_FAILED %s", json.dumps({
             "tool": name if name in self.prepared.validators else "unknown", "code": log_code,
             "exception_class": exception_class}, sort_keys=True))
-        safe_error = self.redact(self._public_failure_text(name, public_error, schema_error, public_code))
+        safe_error = self.redact(text)
         if len(safe_error) > 1024:
             safe_error = safe_error[:1021] + "..."
         code = self._public_failure_code(name, public_code)

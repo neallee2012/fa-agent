@@ -30,6 +30,8 @@ _log = logging.getLogger(__name__)
 GRANTS_SECONDS = 30.0
 FAILED_GRANTS_SECONDS = 10.0  # as Team MCP: one capture per window waits on a Foundry outage, not every capture
 _CLIENT_ID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+# A non-Entra provider's client ID, e.g. a GitHub App's "Iv23li..." (older apps: "Iv1." plus hex).
+_APP_CLIENT_ID = re.compile(r"^[A-Za-z0-9.]{8,64}$")
 _AUTHORITY = "https://login.microsoftonline.com/{tenant}/oauth2/v2.0/"
 NETWORK_MODE_ENV = "FA_NETWORK_MODE"  # ADR-0010; unset or anything but "private" is public
 
@@ -98,16 +100,23 @@ class TeamConnectorService:
             return False
         if existing is not None and existing.get("fa_request_id") == command.request_id:
             return False  # an earlier send of this request wrote it; a lost reply is never a second write
-        client_id = self.app_settings.get(ref.authentication.app_setting) or ""
-        if _CLIENT_ID.fullmatch(client_id) is None:
+        auth = ref.authentication
+        client_id = self.app_settings.get(auth.app_setting) or ""
+        if auth.token_url is None:
+            authority = _AUTHORITY.format(tenant=principal.tenant_id)
+            client_ids, app, authorization_url, token_url = (
+                _CLIENT_ID, "Entra app", authority + "authorize", authority + "token")
+        else:
+            client_ids, app, authorization_url, token_url = (
+                _APP_CLIENT_ID, "OAuth app", auth.authorization_url, auth.token_url)
+        if client_ids.fullmatch(client_id) is None:
             raise Problem(422, "TEAM_MCP_CONNECTION_CREATE_UNAVAILABLE",
-                          "this environment has no Entra app for this connector")
-        authority = _AUTHORITY.format(tenant=principal.tenant_id)
+                          f"this environment has no {app} for this connector")
         try:
             foundry.put_oauth2_connection(
                 name, target=ref.server_url, client_id=client_id,
-                client_secret=command.client_secret.get_secret_value(), authorization_url=authority + "authorize",
-                token_url=authority + "token", scopes=ref.authentication.scopes,
+                client_secret=command.client_secret.get_secret_value(), authorization_url=authorization_url,
+                token_url=token_url, refresh_url=auth.refresh_url, scopes=auth.scopes,
                 metadata={"fa_team": principal.team, "fa_connector": ref.id, "fa_request_id": command.request_id})
         except Exception as error:
             _log.warning("TEAM_CONNECTOR_CONNECTION_WRITE_FAILED status=%s", _status(error))

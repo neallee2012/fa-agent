@@ -1,1 +1,1 @@
-{"version":"2026.12.05-71","milestone":"第 71 版：stage 開啟告警結果的建議下一步按鈕卡（FA_ALERT_SUGGESTION_CARD，#1431）與 Teams 1:1 自己回合的批准按鈕（FA_TEAMS_RELAY_APPROVAL_BUTTONS，#1429）；保留過長告警通知的建議下一步段（#1430）；批准回合的圖片（#1432）；relay 已另外換成第 3 版"}
+{"version":"2026.12.14-73","milestone":"第 73 版：重開第 72 版（#1521 少了 public-sync 指紋，未部署）。ADR-0028 第 3、4 步上 stage。告警修復改走批准卡（Hosted FA_NATIVE_HITL_DETACHED、API FA_NATIVE_HITL_DETACHED_EXECUTOR），建議卡與讀回覆文字已刪，告警回合只拿平台的幾句規則；開事件觀察 30 分鐘（FA_ALERT_VERIFY_WINDOW_MINUTES）；FA_ALERT_SUGGESTION_CARD 留在設定（Neal 12-13）"}

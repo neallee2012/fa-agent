@@ -43,7 +43,8 @@ from .native_hitl_wire import (
     NATIVE_HITL_HTTP_BYTES, NativeHitlControlReceipt, NativeHitlQuestion, NativeHitlQuestionCreate,
     NativeHitlQuestionReadback, ConnectorConsentCreate, ConnectorConsentReadback,
     NATIVE_HITL_FAILURE_GUIDANCE, native_hitl_failure_feedback, native_hitl_effect_material,
-    MAX_RULES, RULE_REASON_CHARS, RuleReason, CARD_NOTICE_ENV, CARD_NOTICE_PATH, RESULT_NOTICE_PATH,
+    MAX_RULES, RULE_REASON_CHARS, RuleReason, CARD_NOTICE_ENV, CARD_NOTICE_PATH, DETACHED_ENV, RESULT_NOTICE_PATH,
+    QUESTION_NOTICE_PATH, unattended_ask_seconds,
 )
 
 _log = logging.getLogger(__name__)
@@ -63,6 +64,9 @@ SLOW_POLL_AFTER = timedelta(seconds=60)
 CARD_NOTICE_AFTER = timedelta(seconds=60)
 CARD_NOTICE_RETRY = timedelta(seconds=60)
 CARD_NOTICE_TIMEOUT_SECONDS = 5
+# ADR-0020 補充 (Neal 2026-12-06): an unattended turn's question is reported at once and again this often until sent.
+QUESTION_NOTICE_RETRY = timedelta(seconds=30)
+QUESTION_ENDED = frozenset({"NATIVE_HITL_STATE_CONFLICT", "NATIVE_HITL_TURN_CLOSED", "NATIVE_HITL_EXPIRED"})
 RESULT_NOTICE_TIMEOUT_SECONDS = 10
 # ADR-0020 section 3: the API answers ``inline`` for up to 310 s and holds a ``sending`` claim 120 s, three times.
 # Waits of 15, 30, 60, then 120 s (about 825 s over the 10 attempts core allows) cover both; the count survives restarts.
@@ -79,7 +83,7 @@ _AUTHORITY_WRITE_OPERATIONS = {
     "/questions": "question_create", "/answers": "answer_write",
     "/turn-pending": "turn_pending_read", "/turn-questions": "turn_questions_read",
     "/consents": "consent_create", "/consent-decisions": "consent_decision_write", "/turn-consents": "turn_consents_read",
-    CARD_NOTICE_PATH: "card_notice", RESULT_NOTICE_PATH: "result_notice",
+    CARD_NOTICE_PATH: "card_notice", RESULT_NOTICE_PATH: "result_notice", QUESTION_NOTICE_PATH: "question_notice",
 }
 _AUTHORITY_DIAGNOSTIC_CODES = NATIVE_HITL_ERRORS | frozenset({
     "NATIVE_HITL_AUTHORITY_UNAVAILABLE", "BEHAVIOR_COMMIT_UNKNOWN", "BEHAVIOR_CONFLICT",
@@ -122,6 +126,13 @@ def _authority_failure(operation, status, code, error):
 
 
 CARD_NOTICE_TRANSIENT = frozenset({404, 412, 429})
+
+
+def _lost_read(error):
+    """A GET of a saved wait that the owner's write raced (412) or that got no usable reply (5xx): read it again."""
+    code = error.body["error"]["code"]
+    return (error.status, code) == (412, "BEHAVIOR_CONFLICT") or (
+        error.status >= 500 and code == "NATIVE_HITL_AUTHORITY_UNAVAILABLE")
 
 
 class _NoticeState:
@@ -211,6 +222,12 @@ class NativeHitlClient:
         """ADR-0020: the background card this turn waits on has waited 60 s; the API's notice state for it."""
         return await self._request(CARD_NOTICE_PATH, _NoticeState, body=json.dumps({"pending_id": pid}).encode(),
                                    accepted=202)
+
+    async def report_question(self, qid, answer_by):
+        """ADR-0020 補充: this unattended turn's question waits for the owner in Teams until ``answer_by``; the API's
+        notice state for it."""
+        body = json.dumps({"question_id": qid, "answer_by": answer_by.isoformat()}).encode()
+        return await self._request(QUESTION_NOTICE_PATH, _NoticeState, body=body, accepted=202)
 
     async def report_result(self, turn):
         """ADR-0020: this background turn ended; the API's state for its result in Teams."""
@@ -596,6 +613,8 @@ class _Call:
     # ADR-0020: the next card report is due at notice_at (None: at the next poll); noticed ends the reports.
     notice_at: datetime | None = None
     noticed: bool = False
+    # ADR-0028 step 2: the detached card's full reference when this call is the action that card allowed.
+    carried: NativeHitlApprovalReference | None = None
 
 
 class NativeHitlRuntime:
@@ -607,9 +626,17 @@ class NativeHitlRuntime:
         self.poll_seconds, self.slow_poll_seconds, self.human_inputs = poll_seconds, slow_poll_seconds, human_inputs
         # ADR-0006: the same-Team VM states the turn's origin; the API picks the deadline from it.
         self.wait = "interactive" if context.receipt.human_origin else "background"
+        # ADR-0028 step 2: only an alert or scheduled turn has no one to wait for; an Agent's or a child's turn still
+        # waits inside the work that asked for it. Questions and Connect cards keep self.wait.
+        self.detach = context.receipt.routine is not None and os.environ.get(DETACHED_ENV) == "1"
+        # An executor turn carries out the one action its owner allowed on a detached card, and nothing else that
+        # needs approval; used says this run authorized it.
+        self.carry = None if context.receipt.routine is None else context.receipt.routine.executes
+        self._card, self.used = None, False
         # A plain comparison, not card_notice_enabled: an optional report never fails a turn, and sync already
         # refuses a deployed value other than 0 or 1.
         self.card_notice = os.environ.get(CARD_NOTICE_ENV) == "1"
+        self.unattended_ask = timedelta(seconds=unattended_ask_seconds() if self.card_notice else 0)
         self.calls = {}
         # B1 PA-11: a fresh local ID per runtime, so a restarted turn never reopens an old question or its answer.
         self._wait_id, self._questions, self._consents, self._connects = secrets.token_hex(16), 0, 0, 0
@@ -791,23 +818,30 @@ class NativeHitlRuntime:
                 if review.outcome == "deny" or review.takeover_required:
                     raise Problem(403, "NATIVE_HITL_TAKEOVER" if review.takeover_required else "NATIVE_HITL_REVIEW_DENIED",
                                   "the independent review refuses this original action")
+                if self.carry is not None and call.carried is None:
+                    call.carried = await self._carried(call)
+                if call.carried is not None:
+                    await self._save(call, call.claim.record.hitl.model_copy(update={"phase": "ready"}))
+                    return rules, review, None
                 view = await self._view(call)
             except Problem as error:
-                if (call.pending_expires_at is None or error.status != 412
-                        or error.body["error"]["code"] != "BEHAVIOR_CONFLICT"):
+                if call.pending_expires_at is None or not _lost_read(error):
                     raise
-                # Only an existing wait's conflicting GET returns to its original, deadline-bound polling.
-                _log.warning("NATIVE_HITL_WAIT_READ_CHANGED code=BEHAVIOR_CONFLICT")
+                # Only an existing wait's GET returns to its original, deadline-bound polling.
+                _log.warning("NATIVE_HITL_WAIT_READ_RETRY status=%s code=%s", error.status, error.body["error"]["code"])
                 await asyncio.sleep(self._poll_delay(since))
                 continue
-            if review.outcome == "allow" or view is not None and view.status == "allow" and view.grant is not None:
+            if review.outcome == "allow" or view is not None and view.status == "allow" and view.grant is not None and not self.detach:
                 await self._save(call, call.claim.record.hitl.model_copy(update={"phase": "ready"}))
                 return rules, review, view
             if view is None:
+                if self.carry is not None:
+                    raise Problem(409, "NATIVE_HITL_CARRY_ONLY", "an executor turn runs only its card's action")
                 command = NativeHitlPendingCreate(
                     request_id=material_digest({"kind": "hitl-pending", "action": call.action.sha256,
                                                 "review": review.model_dump(mode="json")}),
-                    action=call.action, action_digest=call.action.sha256, review=review, wait=self.wait)
+                    action=call.action, action_digest=call.action.sha256, review=review,
+                    wait="detached" if self.detach else self.wait)
                 try:
                     result = await self._write("/pending", command)
                 except Problem as error:
@@ -815,16 +849,44 @@ class NativeHitlRuntime:
                     if error.body["error"]["code"] == "NATIVE_HITL_RULES_CHANGED" and attempts < RULES_CHANGED_ATTEMPTS:
                         continue
                     raise
-                view = await self.client.read(result["pending_id"])
-                if view.pending.command != command or view.approval.pending_digest != result["pending_digest"]:
+                view = await self._created(result["pending_id"])
+                held = view.pending.command
+                # One detached card per turn and action: a retry gets the card an earlier call of this turn raised.
+                reused = (self.detach and held.wait == "detached"
+                          and held.action.detached_sha256 == call.action.detached_sha256)
+                if held != command and not reused or view.approval.pending_digest != result["pending_digest"]:
                     raise Problem(409, "NATIVE_HITL_ACTION_CHANGED", "the original pending response has different material")
-                await self._save(call, call.claim.record.hitl.model_copy(
-                    update={"pending": view.approval, "phase": "waiting"}))
-                call.pending_expires_at = view.pending.expires_at
+                if held == command:
+                    await self._save(call, call.claim.record.hitl.model_copy(
+                        update={"pending": view.approval, "phase": "waiting"}))
+                    call.pending_expires_at = view.pending.expires_at
+            if self.detach:
+                raise Problem(409, "NATIVE_HITL_APPROVAL_REQUESTED", "the detached card waits for its owner, not this turn")
             since = since or self.clock()
             if self.card_notice and self.wait == "background" and call.pending_expires_at is not None:
                 await self._report_card(call, since)
             await asyncio.sleep(self._poll_delay(since))
+
+    async def _carried(self, call):
+        """The card's full reference when ``call`` is exactly the action it allowed (same tool, target and arguments);
+        None for any other call. The card is read once per turn; ``/authorize`` still decides whether it may run."""
+        if self._card is None:
+            self._card = await self._created(self.carry.pending_id)
+        held = self._card
+        if (held.approval.pending_digest != self.carry.pending_digest or held.pending.command.wait != "detached"
+                or held.pending.command.action.detached_sha256 != call.action.detached_sha256):
+            return None
+        return held.approval
+
+    async def _created(self, pending_id):
+        """The card the owner already sees: a lost first read is read again a few times, as in ``_owner_reply``."""
+        for early in range(FIRST_READ_RETRIES + 1):
+            try:
+                return await self.client.read(pending_id)
+            except Problem as error:
+                if early == FIRST_READ_RETRIES or not _lost_read(error):
+                    raise
+            await asyncio.sleep(self.poll_seconds * 2 ** early)
 
     async def _report_card(self, call, since):
         """ADR-0020 best effort, like a realtime hint: outside the write lock, bounded, and it never raises, so the
@@ -855,7 +917,7 @@ class NativeHitlRuntime:
                                             "review": review.model_dump(mode="json"), "token": call.claim.record.token}),
                 action=call.action, action_digest=call.action.sha256, review=review,
                 expected_rules_etag=rules.etag, effect_token=call.claim.record.token,
-                approval=None if view is None or view.status != "allow" else view.approval)
+                approval=None if view is None or view.status != "allow" else view.approval, detached=call.carried)
             try:
                 result = await self._write("/authorize", command)
             except Problem as error:
@@ -866,12 +928,14 @@ class NativeHitlRuntime:
             authorization = NativeHitlAuthorization.model_validate_json(json.dumps(result["authorization"]))
             if (authorization.call != call.action.call or authorization.action_digest != call.action.sha256
                     or authorization.effect_token != call.claim.record.token or authorization.review != review
-                    or authorization.approval != command.approval or self.clock() >= authorization.expires_at):
+                    or authorization.approval != command.approval or authorization.detached != command.detached
+                    or self.clock() >= authorization.expires_at):
                 raise Problem(409, "NATIVE_HITL_ACTION_CHANGED", "authorization does not match the live original claim")
             await self._active()
             await self._save(call, call.claim.record.hitl.model_copy(
                 update={"authorization": authorization, "phase": "dispatched"}))
             call.dispatched = True
+            self.used = self.used or call.carried is not None
             return
 
     async def permission(self, request, invocation):
@@ -983,10 +1047,20 @@ class NativeHitlRuntime:
 
         Only the original question is saved (lost ACK -> reconcile, never a new wait) and read back. The owner's
         reply returns as the SDK answer; expiry, a closed turn or a stop raise, so no answer is invented.
+
+        #1440: an alert or scheduled turn (``receipt.routine``) has no one watching. With card notices on and
+        ``FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS`` above 0 its question goes to the owner's Teams and waits that long
+        (``_ask_in_teams``); otherwise it refuses at once, saving nothing. Either way an unanswered question ends in
+        NATIVE_HITL_UNATTENDED: like expiry, the model then reads the runtime's fixed "user could not respond" and
+        finishes with what it has; an alert reply reaches Teams when the alert result notice is on. A relay turn
+        (another Agent's message) still asks: its question joins the owner's root task in the workbench.
         """
         try:
             if invocation.get("session_id") != self.context.scope.sdk_session_id:
                 raise Problem(403, "NATIVE_HITL_SCOPE_DENIED", "the original SDK session is required")
+            unattended = self.context.receipt.routine is not None
+            if unattended and not self.unattended_ask:
+                raise Problem(409, "NATIVE_HITL_UNATTENDED", "an alert or scheduled turn has no one to answer")
             await self._active()
             self._questions += 1
             question = NativeHitlQuestion(
@@ -1006,6 +1080,8 @@ class NativeHitlRuntime:
                     return {"answer": view.answer.answer, "wasFreeform": view.answer.was_freeform}
                 self._still_open(view)
                 return None
+            if unattended:
+                return await self._ask_in_teams(result["question_id"], answered)
             return await self._owner_reply(self.client.read_question, result["question_id"], answered,
                                            lambda view: view.question.expires_at)
         except Problem as error:
@@ -1014,6 +1090,54 @@ class NativeHitlRuntime:
         except ValueError:
             _log.warning("NATIVE_HITL_QUESTION_UNANSWERED code=NATIVE_HITL_INVALID_REQUEST")
             raise
+
+    async def _ask_in_teams(self, qid, answered):
+        """ADR-0020 補充 (Neal 2026-12-06): the saved question goes to the owner's Teams at once, and the wait ends at
+        ``answer_by``, fixed from the first readback so a resent report never moves it. It is judged by the API's clock
+        (``observed_at``), the one a late Teams press is refused by, so an answer the API took is never dropped. The
+        API giving up (no relay or address, Teams blocked) or refusing the report means no one can answer: the turn
+        stops waiting at once. A report the API did not settle is sent again every QUESTION_NOTICE_RETRY. A report
+        refused because the question stopped waiting since the last read (answered, closed, expired) ends the reports
+        only: the next read returns that answer or raises that end."""
+        answer_by = due = None
+        sent = False
+
+        def unattended():
+            return Problem(409, "NATIVE_HITL_UNATTENDED", "the owner did not answer from Teams in time")
+
+        def settled(view):
+            nonlocal answer_by
+            if answer_by is None:
+                answer_by = min(view.observed_at + self.unattended_ask, view.question.expires_at)
+            value = answered(view)
+            if value is None and view.observed_at >= answer_by:
+                raise unattended()
+            return value
+
+        async def report():
+            nonlocal due, sent
+            now = self.clock()
+            if answer_by is None or sent or due is not None and now < due:
+                return
+            try:
+                async with asyncio.timeout(CARD_NOTICE_TIMEOUT_SECONDS):
+                    state = await self.client.report_question(qid, answer_by)
+            except Exception as error:
+                status = error.status if isinstance(error, Problem) else None
+                _log.warning("NATIVE_HITL_QUESTION_NOTICE_UNSENT status=%s exception_class=%s", status,
+                             _exception_type(error))
+                if status in {409, 410} and error.body["error"]["code"] in QUESTION_ENDED:
+                    sent = True
+                    return
+                if status is not None and status < 500 and status not in {412, 429}:
+                    raise unattended() from None
+                due = now + QUESTION_NOTICE_RETRY
+                return
+            if state == "gave_up":
+                raise unattended()
+            sent, due = state == "sent", now + QUESTION_NOTICE_RETRY
+
+        return await self._owner_reply(self.client.read_question, qid, settled, lambda view: answer_by, report)
 
     async def connect(self, consent):
         """C3: show the owner a Connect card for this Agent's missing or revoked toolbox connection and wait for one
@@ -1062,10 +1186,11 @@ class NativeHitlRuntime:
                           "NATIVE_HITL_EXPIRED" if view.expired else "NATIVE_HITL_TURN_CLOSED",
                           "the original wait ended without the owner's reply")
 
-    async def _owner_reply(self, read, identifier, settled, expires_at):
+    async def _owner_reply(self, read, identifier, settled, expires_at, between=None):
         """Read one saved wait until ``settled`` returns its value or raises. Only a GET: the owner's own reply can race
         it (412) or a read can fail transiently, so it is read again until the original deadline and a saved reply is
-        never dropped; nothing is resubmitted. Before the first view gives the deadline, a few short retries only."""
+        never dropped; nothing is resubmitted. Before the first view gives the deadline, a few short retries only.
+        ``between`` is awaited before each pause and may end the wait by raising."""
         deadline, since, early = None, self.clock(), 0
         while True:
             delay = self._poll_delay(since)
@@ -1086,6 +1211,8 @@ class NativeHitlRuntime:
                     return value
                 deadline = expires_at(view)
             await self._active()
+            if between is not None:
+                await between()
             await asyncio.sleep(delay)
 
     def observe(self, event):
@@ -1118,12 +1245,13 @@ class NativeHitlRuntime:
             await self._observe_failure(call)
 
     async def _observe_failure(self, call, *, not_sent=False):
-        reference = call.claim.record.hitl.pending
+        reference = call.claim.record.hitl.pending or call.carried
         if reference is None or call.claim.record.status == "done":
             return
         try:
             view = await self.client.read(reference.pending_id)
-            if view.status not in {"pending", "allow"}:
+            # A detached card outlives this call: only its own dispatched use can leave the effect unknown.
+            if view.status not in {"pending", "allow"} or view.pending.command.wait == "detached" and not call.dispatched:
                 return
             status = ("interrupted" if not_sent else
                       "effect_unknown" if call.dispatched or view.authorization is not None else
@@ -1145,6 +1273,8 @@ class NativeHitlRuntime:
         if self.context.control.shutdown and not self.context.control.cancelled:
             _log.info("NATIVE_HITL_WAIT_RETAINED reason=official_shutdown")
             return
+        if self.carry is not None and not self.used:
+            await self._close_unused()
         if not self.opened:
             # Nothing was opened for review in this turn, so nothing can be pending. The terminal notification
             # (notify_terminal) still ends the turn once, after the result is saved, off the reply's path.
@@ -1153,6 +1283,21 @@ class NativeHitlRuntime:
             await self.finish_turn(self.client, self.context.runtime, self.context.receipt)
         except Problem:
             pass  # logged in finish_turn; never fails the turn, and notify_terminal ends it again with retries
+
+    async def _close_unused(self):
+        """ADR-0028 step 2: the executor turn ended without its card's action, so the card closes as interrupted
+        (approved, not executed). The API refuses this once the card carried a call, even in an earlier run."""
+        _log.warning("NATIVE_HITL_DETACHED_UNUSED")
+        try:
+            view = await self.client.read(self.carry.pending_id)
+            if view.status != "allow" or view.approval.pending_digest != self.carry.pending_digest:
+                return
+            await self._write("/observations", NativeHitlClose(
+                request_id=material_digest({"kind": "hitl-observation", "pending": self.carry.pending_id,
+                                            "status": "interrupted"}),
+                pending_id=self.carry.pending_id, pending_digest=self.carry.pending_digest, status="interrupted"))
+        except Problem as error:
+            _log.warning("NATIVE_HITL_OBSERVATION_UNCONFIRMED code=%s", error.body["error"]["code"])
 
     @staticmethod
     def _end(receipt):
@@ -1171,8 +1316,8 @@ class NativeHitlRuntime:
                 page = await client.pending(NativeHitlPendingQuery(turn=turn, after=after))
                 for reference in page.references:
                     view = await client.read(reference.pending_id)
-                    if view.status not in {"pending", "allow"}:
-                        continue
+                    if view.status not in {"pending", "allow"} or view.pending.command.wait == "detached":
+                        continue  # a detached card outlives its turn (ADR-0028 step 2)
                     action = view.pending.command.action
                     material = NativeHitlRuntime._material(receipt, action)
                     if action.category == "delegation":
@@ -1213,7 +1358,8 @@ class NativeHitlRuntime:
                 page = await client.pending(NativeHitlPendingQuery(turn=turn, after=after))
                 for reference in page.references:
                     view = await client.read(reference.pending_id)
-                    if view.status != "pending" or view.authorization is not None:
+                    if (view.status != "pending" or view.authorization is not None
+                            or view.pending.command.wait == "detached"):
                         continue
                     await client.write("/observations", NativeHitlClose(
                         request_id=material_digest({"kind": "hitl-observation", "pending": reference.pending_id,

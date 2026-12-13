@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from shared_context.connector_registry import ARM
+from shared_context.connector_registry import ARM, GITHUB
 from web_test_console.adapter import ConsoleError, PullAdapter
 from web_test_console.team_connectors import TeamConnectors, install_team_connector_routes, is_connector_write
 from test_m3_auth import jwk_client, signing_key  # fixtures used by connectors
@@ -48,6 +48,10 @@ def teams_card(version, status, settings):
 
 ARM_CARD = {"connector_id": "arm", "display_name": ARM.display_name, "disclosure": ARM.disclosure,
             "revoke_url": ARM.revoke_url, "version": None, "status": "not-added", "settings": None}
+# Only a connector without write tools carries read_only, so the page offers it no write approval.
+GITHUB_CARD = {"connector_id": "github", "display_name": "GitHub", "disclosure": GITHUB.disclosure,
+               "revoke_url": "https://github.com/settings/apps/authorizations", "version": None, "status": "not-added",
+               "settings": None, "read_only": True}
 
 
 def command(request_id, version, *, enabled=True, read="never", write="always", secret=None):
@@ -64,7 +68,7 @@ def test_owner_adds_teams_with_the_secret_once_and_a_lost_reply_resend_reuses_th
     caplog.set_level(logging.DEBUG)
     owner, sent = console_for(connectors)
     assert owner.connectors() == {"schema_version": "fa-console-team-connectors-v1", "can_manage": True,
-                                  "connectors": [teams_card(None, "not-added", None), ARM_CARD]}
+                                  "connectors": [teams_card(None, "not-added", None), ARM_CARD, GITHUB_CARD]}
     add = command("a" * 32, None, secret=SECRET)
     connectors.foundry.fail["create_after"] = None
     with pytest.raises(ConsoleError) as unknown:
@@ -98,6 +102,19 @@ def test_approval_change_disable_and_re_enable_each_write_one_version_without_a_
     assert [b"client_secret" in body for body in posts(sent)] == [True, False, False, False]
 
 
+def test_owner_adds_github_without_a_write_approval_and_its_card_stays_read_only(connectors):
+    connectors.environ["FA_CONNECTOR_GITHUB_CLIENT_ID"] = "Iv23liOFFLINE0test01"
+    owner, sent = console_for(connectors)
+    add = {"schema_version": "fa-team-connector-change-v1", "request_id": "1" * 32, "connector_id": "github",
+           "expected_version": None, "enabled": True, "read_approval": "never", "client_secret": SECRET}
+    assert owner.change(add)["connector"] == {**GITHUB_CARD, "version": "v1", "status": "enabled",
+                                              "settings": {"enabled": True, "read_approval": "never"}}
+    with pytest.raises(ConsoleError) as refused:
+        owner.change({**add, "request_id": "2" * 32, "expected_version": "v1", "write_approval": "always"})
+    assert (refused.value.code, refused.value.status) == ("TEAM_CONNECTOR_INPUT_INVALID", 400)
+    assert len(posts(sent)) == 1 and len(connectors.foundry.created) == 1
+
+
 def test_a_stale_version_or_a_missing_first_secret_is_refused_before_any_write(connectors):
     owner, _ = console_for(connectors)
     with pytest.raises(ConsoleError) as missing:
@@ -125,7 +142,7 @@ def test_a_private_network_refusal_reaches_the_page_with_its_own_code(connectors
 def test_a_read_only_login_sees_the_card_but_cannot_change_and_a_non_owner_sees_nothing(connectors):
     reader, sent = console_for(connectors, "read_only")
     assert reader.connectors() == {"schema_version": "fa-console-team-connectors-v1", "can_manage": False,
-                                   "connectors": [teams_card(None, "not-added", None), ARM_CARD]}
+                                   "connectors": [teams_card(None, "not-added", None), ARM_CARD, GITHUB_CARD]}
     with pytest.raises(ConsoleError) as denied:
         reader.change(command("8" * 32, None, secret=SECRET))
     assert (denied.value.code, denied.value.status) == ("TEAM_CONNECTOR_OWNER_ONLY", 403)
@@ -184,10 +201,11 @@ def agent_console(replies, scopes=("Behavior.Read", "Behavior.Approve")):
 
 def view(revision, disabled):
     return {"schema_version": "fa-agent-connectors-v1", "revision": revision, "disabled_connector_ids": disabled,
-            "applies_to": "new-conversations-only"}
+            "applies_to": "next-turns"}
 
 
 ARM_ON = {"connector_id": "arm", "display_name": ARM.display_name, "on": True}
+GITHUB_ON = {"connector_id": "github", "display_name": "GitHub", "on": True}
 
 
 def switch(request_id, expected, disabled):
@@ -199,15 +217,15 @@ def test_an_agent_switch_resends_only_its_original_body_after_a_lost_reply():
     agent, sent = agent_console([view(0, []), httpx.ReadTimeout("synthetic lost reply"), view(1, ["teams"]),
                                  (409, {"error": {"code": "AGENT_CONNECTORS_CHANGED"}})])
     assert agent.agent_connectors() == {"schema_version": "fa-console-agent-connectors-v1", "revision": 0,
-                                        "applies_to": "new-conversations-only", "can_manage": True,
+                                        "applies_to": "next-turns", "can_manage": True,
                                         "connectors": [{"connector_id": "teams", "display_name": "Microsoft Teams",
-                                                        "on": True}, ARM_ON]}
+                                                        "on": True}, ARM_ON, GITHUB_ON]}
     off = switch("b" * 32, 0, ["teams"])
     with pytest.raises(ConsoleError) as lost:
         agent.select_agent_connectors(off)
     assert lost.value.code == "BACKEND_OFFLINE"
     assert agent.select_agent_connectors(off)["connectors"] == [
-        {"connector_id": "teams", "display_name": "Microsoft Teams", "on": False}, ARM_ON]
+        {"connector_id": "teams", "display_name": "Microsoft Teams", "on": False}, ARM_ON, GITHUB_ON]
     with pytest.raises(ConsoleError) as stale:
         agent.select_agent_connectors(switch("c" * 32, 0, []))
     assert (stale.value.code, stale.value.status) == ("AGENT_CONNECTORS_CHANGED", 409)

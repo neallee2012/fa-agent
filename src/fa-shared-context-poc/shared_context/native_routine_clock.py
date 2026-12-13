@@ -48,6 +48,9 @@ class NativeRoutineClock(BackgroundLoop):
         self._blocked = {}
         # ADR-0018 (FA_ALERT_INGRESS=1): sends a saved alert the webhook did not, and frees its binding once final.
         self.alerts = None
+        # ADR-0028 step 2 (FA_NATIVE_HITL_DETACHED_EXECUTOR=1): sends an allowed detached card's executor turn that the
+        # owner's decision did not (a crash between the two), and follows it to its end.
+        self.executor = None
 
     def _note(self, key, value, message, *args, settled=False):
         if self._notes.get(key) != value:
@@ -98,6 +101,11 @@ class NativeRoutineClock(BackgroundLoop):
                 self.alerts.tick(self._note, deadline, self.monotonic)
             except Exception as error:
                 self._note(("alerts",), _code(error), "FA_ALERT_CLOCK_INDEX code=%s", _code(error))
+        if self.executor is not None and not self._stopping:
+            try:
+                self.executor.tick(self._note, deadline, self.monotonic)
+            except Exception as error:
+                self._note(("detached",), _code(error), "FA_DETACHED_EXECUTOR_CLOCK_INDEX code=%s", _code(error))
         return counts
 
     def _visit(self, agent_id, deadline, counts):

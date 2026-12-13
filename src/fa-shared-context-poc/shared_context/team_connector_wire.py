@@ -1,5 +1,6 @@
 """Team connectors: one registered connector (``connector_registry.py``) per Team, in its own Foundry toolbox
-``fa-connector-{team}-{connector}`` with a read and a write entry on one stable OAuth project connection.
+``fa-connector-{team}-{connector}`` with a read entry, and a write entry when the server has writes, on one stable
+OAuth project connection.
 
 The toolbox's default version is the only record. Its metadata says whether the connector is enabled; disabling
 writes a new version with the same tools and ``fa_connector_enabled=false``, so no toolbox is emptied or deleted.
@@ -54,7 +55,8 @@ class TeamConnectorChange(Command):
     expected_version: ToolboxVersion | None
     enabled: bool
     read_approval: ApprovalSetting
-    write_approval: ApprovalSetting
+    # Exactly when the connector has a write entry.
+    write_approval: ApprovalSetting | None = Field(default=None, exclude_if=lambda value: value is None)
     # Needed only when the Team's connection does not exist yet; a later secret replaces it under the same name.
     client_secret: Annotated[SecretStr, Field(min_length=1, max_length=MAX_SECRET_CHARS)] | None = Field(
         default=None, exclude_if=lambda value: value is None)
@@ -73,6 +75,12 @@ class TeamConnectorChange(Command):
             raise ValueError("the client secret is one line")
         return value
 
+    @model_validator(mode="after")
+    def write_approval_for_writes(self):
+        if (self.write_approval is None) != (self.ref.write is None):
+            raise ValueError("write_approval is set exactly when the connector has write tools")
+        return self
+
     @property
     def ref(self) -> ConnectorRef:
         return CONNECTORS[self.connector_id]
@@ -88,7 +96,7 @@ class TeamConnectorSettings(WireModel):
 
     enabled: bool
     read_approval: ApprovalSetting
-    write_approval: ApprovalSetting
+    write_approval: ApprovalSetting | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class TeamConnectorState(WireModel):
@@ -119,8 +127,10 @@ class TeamConnectorChangeResult(WireModel):
 
 
 def connector_tools(ref: ConnectorRef, connection: str, command: TeamConnectorChange) -> list[dict]:
-    """The version's two entries: only the registry's URL, connection and allowlisted tools."""
-    approvals = {ref.read.server_label: command.read_approval, ref.write.server_label: command.write_approval}
+    """The version's entries: only the registry's URL, connection and allowlisted tools."""
+    approvals = {ref.read.server_label: command.read_approval}
+    if ref.write is not None:
+        approvals[ref.write.server_label] = command.write_approval
     return [{"type": "mcp", "server_label": entry.server_label, "server_url": ref.server_url,
              "require_approval": approvals[entry.server_label], "allowed_tools": list(entry.allowed_tools),
              "project_connection_id": connection} for entry in ref.entries]
@@ -135,7 +145,7 @@ def connector_metadata(team_id: str, ref: ConnectorRef, connection: str, command
 
 def connector_servers(team_id: str, ref: ConnectorRef, connection: str, metadata: dict,
                       servers: dict[str, TeamMcpServer], tool_count: int):
-    """The settings and the two servers when the default version is exactly one FA wrote for this Team and
+    """The settings and the entries' servers when the default version is exactly one FA wrote for this Team and
     connector; otherwise None, and the version offers no tools."""
     enabled = {"true": True, "false": False}.get(metadata.get("fa_connector_enabled"))
     if (enabled is None or metadata.get("fa_team") != team_id or metadata.get("fa_connector") != ref.id
@@ -146,8 +156,9 @@ def connector_servers(team_id: str, ref: ConnectorRef, connection: str, metadata
         if (server.server_url != ref.server_url or server.project_connection_id != connection
                 or server.require_approval is None or not set(server.allowed_tools) <= set(entry.allowed_tools)):
             return None
-    settings = TeamConnectorSettings(enabled=enabled, read_approval=servers[ref.read.server_label].require_approval,
-                                     write_approval=servers[ref.write.server_label].require_approval)
+    settings = TeamConnectorSettings(
+        enabled=enabled, read_approval=servers[ref.read.server_label].require_approval,
+        write_approval=None if ref.write is None else servers[ref.write.server_label].require_approval)
     return settings, tuple(servers[entry.server_label] for entry in ref.entries)
 
 
@@ -161,8 +172,8 @@ def connector_of(entry_id: str) -> str | None:
 
 class ConnectorCapture(WireModel):
     """The Team connectors one turn may call, kept beside the human-selected CapabilityCapture: connectors are on by
-    default and take no selection slot. A conversation's first turn fixes its connectors; a later turn keeps only
-    those the Team still enables (team_connector_narrowing.resolve_connectors)."""
+    default and take no selection slot. Each turn takes the Team's enabled connectors minus the Agent's disabled ones
+    (team_connector_narrowing.resolve_connectors)."""
 
     schema_version: Literal["fa-connector-capture-v1"] = "fa-connector-capture-v1"
     grants: Annotated[tuple[CapabilityGrant, ...], Field(min_length=1, max_length=MAX_CONNECTOR_GRANTS)]
@@ -176,13 +187,9 @@ class ConnectorCapture(WireModel):
             raise ValueError("A connector grant must be a registered connector's toolbox entry")
         return self
 
-    @property
-    def connector_ids(self) -> frozenset[str]:
-        return frozenset(connector_of(grant.entry_id) for grant in self.grants)
-
 
 class SelectAgentConnectors(Command):
-    """The owner's whole per-Agent connector choice for new conversations; a connector not listed stays on."""
+    """The owner's whole per-Agent connector choice, from each conversation's next turn; a connector not listed stays on."""
 
     schema_version: Literal["fa-agent-connectors-command-v1"]
     # The revision the owner read; 0 while this Agent has never changed it.
@@ -201,4 +208,4 @@ class AgentConnectorsView(WireModel):
     schema_version: Literal["fa-agent-connectors-v1"] = "fa-agent-connectors-v1"
     revision: Annotated[int, Field(ge=0)]
     disabled_connector_ids: tuple[ConnectorId, ...]
-    applies_to: Literal["new-conversations-only"] = "new-conversations-only"
+    applies_to: Literal["next-turns"] = "next-turns"

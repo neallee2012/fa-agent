@@ -298,7 +298,7 @@ def test_an_idle_current_sid_is_read_once_and_never_woken_for_its_crashes(file_a
 
 
 @pytest.mark.parametrize("case", ["rollback_moved_none", "earlier_switch_moved_none"])
-def test_rolled_back_keeps_the_no_files_sentence_visible(file_api, monkeypatch, case):
+def test_rolled_back_records_the_no_files_sentence_and_teams_shows_only_rolled_back(file_api, monkeypatch, case):
     from shared_context.native_teams_relay import NOTICE_TEXT, notice_text
     from test_native_cut import _remove
 
@@ -314,8 +314,8 @@ def test_rolled_back_keeps_the_no_files_sentence_visible(file_api, monkeypatch, 
     notice = row.notice()
     assert row.switch_notice == "rolled_back_without_files"
     assert notice.model_dump(mode="json") == {"kind": "environment_rolled_back", "without_files": True}
-    assert notice_text(notice) == (
-        "助理已退回先前的版本；剛才中斷的訊息請再送一次。" + NOTICE_TEXT["environment_switched_without_files"])
+    # The notice keeps without_files for the workbench (NOTICE_TEXT); Teams shows only 已退回 (ADR-0009 §8 補充).
+    assert notice_text(notice) == NOTICE_TEXT["environment_rolled_back"]
     assert notice_text(row.model_copy(update={"switch_notice": "rolled_back"}).notice()) == (
         "助理已退回先前的版本；剛才中斷的訊息請再送一次。")
     assert abandon.store(fixture).clear_notice(row.agent_id, notice).notice() is None  # delivered once, then cleared

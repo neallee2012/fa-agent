@@ -7,13 +7,9 @@ message's final reply carries the result) and ``/acks`` marks it ``sent`` with `
 ``settle`` are the result event's side of the same row (``native_result_event``), which sends it on its own.
 
 The result text never goes into a log line or into the row: the row keeps only the ``shape`` the text was sent in.
-
-With ``FA_ALERT_SUGGESTION_CARD=1`` an alert result's closing 「建議下一步」 items (``suggestions``) also go to the relay as
-one button card; that card's press continues the alert's conversation (``native_teams_relay``).
 """
 
 import hashlib
-import re
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
 
@@ -22,7 +18,7 @@ from pydantic import Field, model_validator
 from .behavior_operations import _parse
 from .behavior_wire import Identifier, WireModel
 from .errors import Problem
-from .native_hitl_wire import _switch
+from .native_alert_watch import LINES, TAIPEI, close_out_text, visible
 
 # The Activity relay polls one Teams message for at most 280 s from when it received it (src/fa-teams-relay WAIT_SECONDS),
 # which is before the API first sees it, so past ``until`` that message no longer polls.
@@ -39,29 +35,15 @@ MESSAGE_BYTES = 24_000
 # A result too long for one message sends its opening: at most this much, readable on a phone (ADR-0020 section 3).
 OPENING_BYTES = 4_000
 HEADING = "先前批准的背景工作已完成（「{message}」）："
+# ADR-0028 step 2: the reply of the turn that carried out an allowed detached card; it may not have run the step.
+EXECUTOR_HEADING = "你允許的那一步，執行回合的回報："
 # An ADR-0018 alert turn's result (``FA_ALERT_RESULT_NOTICE``): short, so at most OPENING_BYTES of the reply.
 ALERT_HEADING = "告警「{rule}」（{details}）處理結果："
 ALERT_UNNAMED = "未命名規則"
 ALERT_CONDITION = {"Fired": "觸發", "Resolved": "已解除"}
 ALERT_OPENING = "（以上是開頭，完整內容在工作台）"
 ALERT_TOO_LONG = "（結果太長，完整內容在工作台）"
-ALERT_OMITTED = "（部分內容省略，完整內容在工作台）"
-# A long alert reply keeps its closing 「建議下一步」 section, cut at a line to at most this much.
-SUGGESTIONS_BYTES = 1_200
-# Markdown marks or numbering such as 「## 」「**」「3. 」「三、」.
-_MARKS = r"(?:[ \t　#*>+\-]|\d+[.)、．]|[一二三四五六七八九十]+[、.．])*"
-# A line that starts, after such marks, with 「建議下一步」.
-SUGGESTIONS = re.compile(r"^" + _MARKS + "建議下一步", re.M)
-# One 「建議下一步」 item: a tag, then what to do and why on the same line. Any dot between 可直接做 and 唯讀 is the same tag;
-# bold marks around the item are not its text.
-SUGGESTION = re.compile(_MARKS + r"【(可直接做[・·‧•]唯讀|需主人批准)】\**[ \t　]*([^\s*].*?)\**\s*")
-TAGS = ("可直接做・唯讀", "需主人批准")
-NOTHING_TO_DO = "目前不需要動作"
-MAX_SUGGESTIONS = 3
-# One button's instruction, in characters: a one-line item is far shorter; a longer one is not a button.
-SUGGESTION_CHARS = 300
 ALERT_RESULT_NOTICE_ENV = "FA_ALERT_RESULT_NOTICE"
-SUGGESTION_CARD_ENV = "FA_ALERT_SUGGESTION_CARD"
 ALERT_FAILED = "這次處理沒有完成，請到工作台查看。"
 ALERT_BUSY = "助理當時正忙，這次告警沒有處理。"
 ALERT_WORKBENCH = "工作台："
@@ -138,15 +120,26 @@ def _cut(result, limit=OPENING_BYTES):
     for mark, keep in (("\n\n", 0), ("\n", 0), ("。", 1)):
         head = room[:room.rfind(mark) + keep] if mark in room else ""
         if head.strip():
-            return head.rstrip()
+            head = head.rstrip()
+            return head + "\n```" if _fenced(head) else head
     return ""
 
 
-def result_text(message, result, workbench_url):
+def _fence(line):
+    """True when ``line`` opens or closes a code block: it starts with ``` and does not also close it on the line."""
+    return line.lstrip().startswith("```") and line.count("```") % 2 == 1
+
+
+def _fenced(text):
+    """True when ``text`` ends inside a code block it opened."""
+    return sum(map(_fence, text.split("\n"))) % 2 == 1
+
+
+def result_text(message, result, workbench_url, *, heading=None):
     """``(text, shape)``: the turn's result paragraph as Teams shows it, whether as the allow message's final reply or
     sent on its own (ADR-0020 section 3 「長度」). The whole result when the message fits ``MESSAGE_BYTES``, else its
-    opening and the workbench."""
-    heading = HEADING.format(message=opening(message))
+    opening and the workbench. ``heading`` replaces the one naming ``message``."""
+    heading = heading or HEADING.format(message=opening(message))
     full = heading + "\n" + result
     if _size(full) <= MESSAGE_BYTES:
         return full, "full"
@@ -156,34 +149,23 @@ def result_text(message, result, workbench_url):
     return heading + "\n" + head + "\n\n" + _pointer("以上是開頭；", workbench_url), "summary"
 
 
-def _lines(text, limit):
-    """``text``'s first whole lines within ``limit``; "" when even the first does not fit."""
-    kept = ""
-    for line in text.splitlines(keepends=True):
-        if _size((kept + line).rstrip()) > limit:
-            break
-        kept += line
-    return kept.rstrip()
-
-
-def _alert_summary(reply):
-    """A reply over ``OPENING_BYTES``: its opening, and when a line starts its closing 「建議下一步」 section, that section
-    at the end (the last such line onward, at most ``SUGGESTIONS_BYTES``); the whole stays within ``OPENING_BYTES``."""
-    found = [*SUGGESTIONS.finditer(reply)]
-    section = _lines(reply[found[-1].start():], SUGGESTIONS_BYTES) if found else ""
-    if "\n" not in section:
-        section = ""  # a title with no item under it says nothing; keep the old opening
-    if not section:
-        head = _cut(reply)
-        return head + "\n\n" + ALERT_OPENING if head else ALERT_TOO_LONG
-    tail = "\n\n" + section
-    head = _cut(reply[:found[-1].start()].rstrip(), OPENING_BYTES - _size("\n\n" + ALERT_OMITTED + tail))
-    return (head + "\n\n" + ALERT_OMITTED if head else ALERT_TOO_LONG) + tail
+def teams_lines(text):
+    """``text`` with every line break outside code blocks and tables a paragraph break: Teams joins lines one
+    newline apart, and a blank line between table rows ends the table."""
+    out, fenced = [], False
+    for line in text.split("\n"):
+        table = out and out[-1].lstrip().startswith("|") and line.lstrip().startswith("|")
+        if not fenced and not table and out and out[-1].strip() and line.strip():
+            out.append("")
+        if _fence(line):
+            fenced = not fenced
+        out.append(line)
+    return "\n".join(out)
 
 
 def alert_text(essentials, monitor_condition, reply, workbench_url):
     """``(text, shape)``: an alert turn's result as its own Teams message. ``essentials`` is the alert's saved
-    ``trigger_data["essentials"]``; ``reply`` is the ended turn as Teams shows it (``ended_reply``)."""
+    ``trigger_data["essentials"]``; ``reply`` is the ended turn as Teams shows it (``ended_reply``), sent as it is."""
     severity = " ".join(essentials.get("severity", "").split())
     heading = ALERT_HEADING.format(rule=" ".join(essentials.get("alertRule", "").split()) or ALERT_UNNAMED,
                                    details="，".join(filter(None, (severity, ALERT_CONDITION[monitor_condition]))))
@@ -192,48 +174,99 @@ def alert_text(essentials, monitor_condition, reply, workbench_url):
     elif _size(reply.text) <= OPENING_BYTES:
         body, shape = reply.text, "full"
     else:
-        body, shape = _alert_summary(reply.text), "summary"
-    text = heading + "\n" + body
+        head = _cut(reply.text)
+        body, shape = head + "\n\n" + ALERT_OPENING if head else ALERT_TOO_LONG, "summary"
+    text = heading + LINES + teams_lines(body)
     return (text + "\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else text), shape
 
 
-class Suggestion(WireModel):
-    """One 「建議下一步」 item of an alert turn's reply, as its card button shows it and sends it back."""
-
-    tag: Literal[TAGS]
-    text: Annotated[str, Field(min_length=1, max_length=SUGGESTION_CHARS)]
-
-
-def suggestions(reply):
-    """The items of ``reply``'s closing 「建議下一步」 section, or () unless every line under it (and any text after the
-    heading) is one tagged item, there are one to ``MAX_SUGGESTIONS``, each within ``SUGGESTION_CHARS``, and it does not
-    say 目前不需要動作. Anything else keeps the text notice alone."""
-    found = [*SUGGESTIONS.finditer(reply)]
-    if not found:
-        return ()
-    heading, _, rest = reply[found[-1].end():].partition("\n")
-    heading = heading.strip(" \t　*#:：")
-    if NOTHING_TO_DO in heading:
-        return ()
-    items = []
-    for line in [heading, *rest.splitlines()]:
-        if not line.strip():
-            continue
-        item = SUGGESTION.fullmatch(line)
-        if item is None or len(item[2]) > SUGGESTION_CHARS or len(items) == MAX_SUGGESTIONS:
-            return ()
-        items.append(Suggestion(tag=TAGS[0] if item[1].startswith("可直接做") else TAGS[1], text=item[2]))
-    return tuple(items)
+FACTS_HEADING = "告警「{rule}」（{details}）"
+FACTS_WORKING = "助理正在查原因，查完會把回覆傳給你。"
+# Dev 2026-12-12: the alert turn queues behind another turn of the VM that waits for the owner (one turn at a time).
+FACTS_QUEUED = ("助理在{asked} {what}，還在等你{act}；這則告警排在後面，{act}完才會開始查原因。"
+                "沒{act}的話，{it}會在{expires} 過期。")
+# What an open attention item waits for, by its type: what the assistant did, what the owner does, what expires.
+WAITS_ON = {"question_required": ("問了你下面的問題", "回答", "問題"),
+            "approval_required": ("有一步要你批准", "處理", "這一步"),
+            "connect_required": ("要你完成連線", "處理", "連線要求")}
+# A question shown in a Teams chat says there how to answer it (typing or the workbench); cards are workbench-only here.
+FACTS_UNBLOCK = {"question_required": "請到工作台回答；這段聊天若也顯示過這個問題，照那則訊息的說明回答也可以。"}
+FACTS_UNBLOCK_CARD = "請到工作台處理。"
+# How much of a question a message quotes when it is not the reply that answers it.
+QUESTION_PREVIEW_CHARS = 200
+# Its first line under this one already says 「狀態：<how>」 (``close_out_text``).
+CLOSE_OUT_HEADING = "告警「{rule}」{details}"
+REFUSED = ("告警「{rule}」{details}沒有交給助理：送出前就被拒絕（{code}），重送也一樣，所以這則先結束，下一則告警照常處理。"
+           "常見原因是助理的設定或 skill 改了，請到工作台確認。")
+# Resource names the facts message lists; the trigger data keeps at most five IDs.
+FACTS_RESOURCE_CHARS = 80
 
 
-def suggestion_card_enabled(environ):
-    """``FA_ALERT_SUGGESTION_CARD=1`` (default off, API only): an alert result notice's suggestions also go out as a
-    button card, and ``/teams-relay/v1/suggestions`` takes its presses. Only on top of ``FA_ALERT_RESULT_NOTICE=1``."""
-    if not _switch(SUGGESTION_CARD_ENV, environ):
-        return False
-    if not _switch(ALERT_RESULT_NOTICE_ENV, environ):
-        raise ValueError(SUGGESTION_CARD_ENV + "=1 requires " + ALERT_RESULT_NOTICE_ENV + "=1")
-    return True
+def _named(essentials, condition=None):
+    """``(rule, details)`` of an alert's saved essentials, as its result heading names them, escaped."""
+    rule = visible(" ".join(str(essentials.get("alertRule", "")).split())[:200]) or ALERT_UNNAMED
+    severity = visible(" ".join(str(essentials.get("severity", "")).split())[:32])
+    return rule, "，".join(filter(None, (severity, ALERT_CONDITION.get(condition, ""))))
+
+
+def facts_text(essentials, ahead=None):
+    """ADR-0023 「告警事實訊息」: what fired, on which resources and when (Asia/Taipei), before the turn's result.
+    ``ahead``: the open attention item the alert turn waits behind; named, with how to clear it, instead of
+    「正在查原因」."""
+    rule, details = _named(essentials, "Fired")
+    lines = [FACTS_HEADING.format(rule=rule, details=details)]
+    targets = essentials.get("alertTargetIDs")
+    names = [visible(str(item).rstrip("/").rsplit("/", 1)[-1])[:FACTS_RESOURCE_CHARS]
+             for item in (targets if isinstance(targets, list) else [])]
+    count = essentials.get("alertTargetCount")
+    if names:
+        more = count - len(names) if isinstance(count, int) and count > len(names) else 0
+        lines.append("資源：" + "、".join(names) + (f"（另有 {more} 個）" if more else ""))
+    fired = essentials.get("firedDateTime")
+    try:
+        lines.append("觸發時間：" + datetime.fromisoformat(fired).astimezone(TAIPEI).strftime("%Y-%m-%d %H:%M")
+                     + "（台北時間）")
+    except (TypeError, ValueError):
+        pass
+    return LINES.join([*lines, *(_queued(ahead) if ahead is not None else (FACTS_WORKING,))])
+
+
+def _taipei(moment):
+    return "台北時間 " + moment.astimezone(TAIPEI).strftime("%m-%d %H:%M")
+
+
+def waiting_on(template, item):
+    """``template`` filled for the open attention ``item``: when it was created and expires (Asia/Taipei) and what it
+    waits for (``WAITS_ON``)."""
+    what, act, it = WAITS_ON[item.type]
+    return template.format(asked=_taipei(item.created_at), what=what, act=act, it=it, expires=_taipei(item.expires_at))
+
+
+def preview(text, cut=QUESTION_PREVIEW_CHARS):
+    return text if len(text) <= cut else text[:cut - 1] + "…"
+
+
+def _queued(item):
+    said = [waiting_on(FACTS_QUEUED, item)]
+    if item.type == "question_required":
+        said.append("\n".join(("問題：" + preview(item.text),
+                               *(f"{n}. {choice}" for n, choice in enumerate(item.choices, 1)))))
+    return [*said, FACTS_UNBLOCK.get(item.type, FACTS_UNBLOCK_CARD)]
+
+
+def refused_message(essentials, code, workbench_url):
+    """ADR-0028: an alert that never reached the assistant, as its own Teams message."""
+    rule, details = _named(essentials, "Fired")
+    text = REFUSED.format(rule=rule, details=f"（{details}）" if details else "", code=visible(code))
+    return text + "\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else text
+
+
+def close_out_message(watch, workbench_url):
+    """A close-out nothing else carries (``AlertWatch.standalone``), as its own Teams message."""
+    rule, details = _named(watch.essentials)
+    heading = CLOSE_OUT_HEADING.format(rule=rule, details=f"（{details}）" if details else "")
+    text = heading + LINES + close_out_text(watch)
+    return text + "\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else text
 
 
 class ResultNotices:

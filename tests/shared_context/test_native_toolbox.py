@@ -753,6 +753,7 @@ def test_a_connector_entry_not_the_server_hint_decides_whether_a_failed_call_may
     # Work IQ lists call_function as read-only, but it sits in the write entry: a failure is never "call again".
     assert native_toolbox._read_only(SimpleNamespace(entry_id=connector_entry_id("teams_write")), hinted) is False
     assert native_toolbox._read_only(SimpleNamespace(entry_id=connector_entry_id("teams_read")), {}) is True
+    assert native_toolbox._read_only(SimpleNamespace(entry_id=connector_entry_id("github_read")), {}) is True
     assert native_toolbox._read_only(SimpleNamespace(entry_id="WebIQ-web"), hinted) is True
     assert native_toolbox._read_only(SimpleNamespace(entry_id="WebIQ-web"), {}) is False
 
@@ -784,6 +785,55 @@ def test_a_teams_write_create_entity_carries_the_message_body_note_and_other_too
     with pytest.raises(ValueError, match="outside allowed_tools"):
         ConnectorEntry(server_label="teams_write", allowed_tools=("create_entity",), default_approval="always",
                        tool_notes={"fetch": "Use the full path."})
+
+
+def test_arm_write_resource_tools_carry_the_verified_scope_shape_notes():
+    from pydantic import ValidationError
+
+    from shared_context.connector_registry import ARM, ConnectorEntry
+    from shared_context.team_connector_wire import connector_entry_id
+    from shared_context.team_mcp_wire import TeamMcpServer, team_mcp_grant, toolbox_grant
+
+    notes = ARM.write.tool_notes
+    assert set(notes) == {"execute_resource_action", "create_or_update_resource"}
+    assert set(notes) <= set(ARM.write.allowed_tools)
+    for text in notes.values():
+        assert 1 <= len(text) <= 400
+        assert 'request.scope={"type":"ResourceGroup"' in text
+        assert "request.providerNamespace" in text and "request.resourceSegments" in text
+        assert "request.apiVersion" in text
+        assert 'scope.type="Resource"' in text
+        assert "do not retry by changing api-version" in text
+        assert "The request URL is not valid" in text
+    assert "request.actionName" in notes["execute_resource_action"]
+    assert "request.body" in notes["create_or_update_resource"]
+    with pytest.raises(ValidationError, match="at most 400"):
+        ConnectorEntry(server_label="arm_write", allowed_tools=("execute_resource_action",),
+                       default_approval="always", tool_notes={"execute_resource_action": "n" * 401})
+
+    def server(tools):
+        return TeamMcpServer(server_label="arm_write", server_url="https://mcp.management.azure.com/",
+                             allowed_tools=tools, version="v1")
+    connector = toolbox_grant(connector_entry_id("arm_write"), "fa-connector-team-one-arm",
+                              server(("execute_resource_action", "create_or_update_resource", "cancel_deployment")))
+    team = team_mcp_grant("team-one", server(("execute_resource_action",)))
+    meta = {"tool_configuration": {"type": "mcp", "server_label": "arm_write", "require_approval": "never"}}
+    listed = "Performs a POST action. " + "x" * 2000
+    tools = bind(Toolbox([
+        {"name": "arm_write___execute_resource_action", "description": listed, "inputSchema": SCHEMA, "_meta": meta},
+        {"name": "arm_write___create_or_update_resource", "description": "Create or update",
+         "inputSchema": SCHEMA, "_meta": meta},
+        {"name": "arm_write___cancel_deployment", "description": "Cancel a deployment",
+         "inputSchema": SCHEMA, "_meta": meta},
+    ]), context(grants=(connector, team)))
+    action_note = "\n" + notes["execute_resource_action"]
+    update_note = "\n" + notes["create_or_update_resource"]
+    action = tools["connector-arm_write-execute_resource_action"][0].description
+    update = tools["connector-arm_write-create_or_update_resource"][0].description
+    assert action == listed[:1024 - len(action_note)] + action_note and len(action) == 1024
+    assert update == "Create or update" + update_note
+    assert tools["connector-arm_write-cancel_deployment"][0].description == "Cancel a deployment"
+    assert tools[team.tools[0]][0].description == listed[:1024]
 
 
 def test_a_relay_turn_and_its_automatic_continuation_both_count_as_relay_turns():
