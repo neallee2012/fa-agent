@@ -653,9 +653,11 @@ commit 成功後才把 `complete_for` 設成新 SID、`complete_since` 設成這
   （`BEHAVIOR_ACCESS_DENIED`／`BEHAVIOR_CONFLICT`／`BEHAVIOR_NOT_FOUND`），細節只在 log。需要新版 relay 才會把圖送到 Teams；
   舊 relay 忽略新欄位，照常只送文字。測試在 `test_native_teams_relay_images.py`。
 - **自己回合的批准按鈕（ADR-0020 補充，CODE/offline；2026-12-08 Neal 決定程式預設開，dev 未驗）。** `FA_TEAMS_RELAY_APPROVAL_BUTTONS` 設 `0` 是關，
-  沒設、空或 `1` 是開，其他值啟動失敗；只在 relay 路由開著時解析，不需要 `FA_NATIVE_HITL_CARD_NOTICE`。關的時候每個回覆和之前一模一樣。
+  沒設、空或 `1` 是開，其他值啟動失敗；只在 relay 路由開著時解析，不需要 `FA_NATIVE_HITL_CARD_NOTICE`。關的時候不帶 `approvals`，回覆照打字的指令（個人聊天照樣列出內容）。
   開了時，`/turns` 或 `/decisions` 回這則訊息自己回合的 `needs_approval`、而回合有互動批准卡時，回覆多帶
-  `approvals`（依 `text` 的順序，每張 `{code, summary}`，`summary` 就是文字行裡括號那段）；`text` 不變。排程（routine）卡、
+  `approvals`（依 `text` 的順序，每張 `{code, summary}`，`summary` 就是文字行裡括號那段）。群組與頻道的 `text` 不變；個人聊天（relay 會 ack）
+  且不超過 3 張時，`text` 改成指向下面的卡片，並在每個代碼下列出工具、目標與參數（canonical JSON，跳脫同卡片通知；
+  一則合計 16,000 UTF-16 bytes，放不下的指向工作台；Neal 2026-12-14），打字的指令只在超過 3 張時出現，同樣列出內容。排程（routine）卡、
   背景卡（開卡片通知時）、提問與 Connect 卡、附上的先前訊息都不帶。在個人聊天，同一張互動卡只有**做出決定的那則 Teams 訊息**拿到回合的回覆（群組與頻道沒有按鈕，照舊同一個選擇回同一個成功）：
   別則訊息（按鈕或打字，body 相同）或工作台已決定的卡，同一個選擇也回「這個項目已處理過。」並帶已存的 `card`。
   比對的是卡上存的決定 `request_id` 是否等於這則訊息的 `td-` 值（用決定當時記下的規則版本算）。測試在

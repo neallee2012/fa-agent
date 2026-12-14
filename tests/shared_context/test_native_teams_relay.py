@@ -41,10 +41,11 @@ class FakeHitl:
         self.cards, self.submitted, self.collide = {}, [], False
 
     def card(self, pid, request_id, *, conversation_id="conv-server-1", category="shell", status="pending",
-             expired=False, wait="interactive"):
+             expired=False, wait="interactive", target="workspace", arguments=None):
         call = SimpleNamespace(agent_id=self.agent_id, conversation_id=conversation_id, request_id=request_id)
         self.cards[pid] = SimpleNamespace(pid=pid, call=call, category=category, status=status, expired=expired,
-                                          turn_closed=False, decision=None, wait=wait, command=None)
+                                          turn_closed=False, decision=None, wait=wait, command=None,
+                                          target=target, arguments=arguments or {})
 
     def pending(self, principal, query):
         self.seen.append(("approval", principal.oid, principal.kind, query.turn.request_id))
@@ -74,7 +75,7 @@ class FakeHitl:
         return SimpleNamespace(
             approval=SimpleNamespace(pending_id=pid, pending_digest="d" * 64, call=card.call),
             pending=SimpleNamespace(command=SimpleNamespace(wait=card.wait, action=SimpleNamespace(
-                category=card.category, tool="shell", arguments={}))),
+                category=card.category, tool="shell", target=card.target, arguments=card.arguments))),
             status=card.status, expired=card.expired, turn_closed=card.turn_closed,
             wait_ended=card.turn_closed and ENDS_WITH_TURN[card.wait],
             decision=None if card.decision is None else card.command or SimpleNamespace(choice=card.decision))

@@ -135,6 +135,23 @@ def test_an_allow_opens_one_executor_turn_at_the_cards_rid_in_its_own_conversati
                             headers=case.agent_headers).status_code == 403
 
 
+def test_a_card_an_executor_turn_raised_opens_the_next_executor_turn_in_the_same_conversation(executor_api):
+    """ADR-0028 step 2b: the executor turn goes on after its card and asks for the next step on a card of its own."""
+    case = executor_api
+    turn = alert_turn(case)
+    card = raise_card(case, turn)
+    allow(case, card)
+    first = case.remote.records[executor_rid(case, turn, card)]
+    following = raise_card(case, first, {**ARGUMENTS, "action": "deallocate"}, "call-next")
+    allow(case, following)
+    rid = executor_rid(case, turn, following)
+    assert set(executor_turns(case)) == {first.request_id, rid}
+    sent = case.remote.records[rid]
+    assert sent.conversation_id == turn.conversation_id and sent.routine.alert == turn.routine.alert
+    assert sent.routine.executes.pending_id == following["pending_id"]
+    assert "接著處理" in sent.command.content
+
+
 def test_a_crash_between_the_allow_and_the_send_is_sent_once_by_the_clock(executor_api):
     case = executor_api
     turn = alert_turn(case)

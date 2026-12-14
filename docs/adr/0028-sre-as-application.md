@@ -58,7 +58,7 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
 1. 告警回合查完原因，模型想修就直接呼叫真正的寫入工具。
 2. 這個動作要主人批准（Team 規則或 toolbox `require_approval`），而回合沒有人在場時，平台存下這次完整的呼叫，出一張顯示完整參數的批准卡，立刻回給模型「已送出批准卡，本回合不要再試，寫完回覆就結束」。回合照常結束，不占執行鎖。
 3. 這張卡不隨回合結束而關閉。主人按允許後，API 在同一個對話開一個平台回合，帶著這張卡的批准參照；模型照卡上的工具與參數呼叫，平台確認工具、目標、參數和卡上完全相同，就用這張卡的授權執行，而且只能執行一次。參數不同就不算。
-4. 執行回合只為這一個動作開：回合裡其他要批准的呼叫直接拒絕，不再出卡，免得一張接一張。回合結束時卡還沒用掉（模型沒呼叫、或呼叫的參數不同），就照「已批准、未執行」結束並告訴主人。
+4. 執行回合只為這一個動作開：回合裡其他要批准的呼叫直接拒絕，不再出卡，免得一張接一張。（[第 2 步之二](#step2b) 提案改成做完接著處理。）回合結束時卡還沒用掉（模型沒呼叫、或呼叫的參數不同），就照「已批准、未執行」結束並告訴主人。
 5. 主人拒絕或卡片逾時，什麼都不執行。
 
 **「沒有人在場」指排程與告警回合**（回條的 `routine` 不是 None），沿用 `native_hitl_runtime.py` 現在判斷「無人值守」的方式。助理間傳話與委派的子回合不算：它們照舊在主人原本的工作裡問，否則子回合會把「已送出批准卡」回給等著結果的上層。
@@ -73,7 +73,7 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
 
 - 卡片的等待種類加 `detached`：回合結束不關卡（`finish_turn` 與接手時的 `interrupt_handed_off` 都跳過它），回合關閉後仍可決定。
 - 回條加一個欄位帶卡片的批准參照，執行回合由它開。執行回合沿用原本回合的 `routine`（所以仍算沒有人在場，審查照排程與告警的規則），告警的執行回合不佔綁定的 `in_flight`（那一格在告警回合結束時就清掉，主人按允許時可能已有新事件），只在助理的 `execution_lock` 上排隊。Hosted 看到這個欄位就進入「只做這一個動作」：這張卡以外要批准的呼叫立刻拒絕，不出卡、不等。
-- API 自己能關卡：事件結束（外部解除、期限到、全部卡都被拒或逾時、或其中一張已執行）時，API 把這則事件還開著或已允許未用的 `detached` 卡標成關閉，`/authorize` 之後就拒絕。現有的 observation 不能用：它只收原助理的身分（`native_hitl.py` 的 `_close_changes` 呼叫 `_agent`），而且 `expired` 要等卡片到期。
+- API 自己能關卡：事件結束（外部解除、期限到、全部卡都被拒或逾時、或其中一張已執行）時，API 把這則事件還開著或已允許未用的 `detached` 卡標成關閉，`/authorize` 之後就拒絕。現有的 observation 不能用：它只收原助理的身分（`native_hitl.py` 的 `_close_changes` 呼叫 `_agent`），而且 `expired` 要等卡片到期。（[第 2 步之二](#step2b) 提案修改。）
 - 動作摘要另算一個不含呼叫 ID 的版本（類別、工具、目標、參數）。
 - `/authorize` 可帶一張 `detached` 卡的參照：API 檢查卡是 `detached`、主人允許、未過期、未被關閉、同一個助理、動作摘要相同，並建立一筆「已使用」紀錄（同一列只能建一次），所以一張卡只執行一次。
 
@@ -85,7 +85,7 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
 - 直接打 API 的 `/authorize` 也會拒：同一張卡第二次（`NATIVE_HITL_ALREADY_AUTHORIZED`）、參數不同（`NATIVE_HITL_ACTION_CHANGED`）、主人拒絕或還沒決定（`NATIVE_HITL_PERMISSION_REQUIRED`）、不是 `detached` 的卡（`NATIVE_HITL_ACTION_CHANGED`）。
 - 改動約 70 行（`native_hitl_wire.py`、`native_hitl.py`、`native_hitl_runtime.py`），原型 4 個測試。既有批准相關測試（`test_native_hitl*`、排程、續跑、relay、toolbox 批准）共 676 個全部通過；這些測試沒有開 `detached`，只證明原本的路沒壞，不證明每種回合都能改成不等人。
 
-**API 半部（2026-12-10 已實作，dev r5129 起上線，stage 未上線；`tests/shared_context/test_native_hitl_detached.py`）：**
+**API 半部（2026-12-10 已實作，dev r5129 起上線，stage 第 73 版起上線；`tests/shared_context/test_native_hitl_detached.py`）：**
 
 - `detached` 卡回合結束後仍可決定，也照樣列在主人的待處理清單。
 - 同一回合、同一個不含呼叫 ID 的動作摘要只有一張卡：一筆索引列指向那張卡，重試拿到同一張；卡已逾時、被拒或已用掉才換新卡。
@@ -94,25 +94,25 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
 - 版本相容：`wait` 多了 `detached` 這個值，只有之後帶第 2 步 runtime 的 Hosted 會送出。環境依 ADR-0009 退回較舊的 image 後，舊 image 在兩處會讀到這種卡：收尾上一個 session 留下的回合（`close_cards`），以及接續回合讀前面回合的人類脈絡。讀卡會當成 503 `NATIVE_HITL_AUTHORITY_UNAVAILABLE` 失敗，不授權、不寫入、不關卡，只有那一次讀取或工具呼叫失敗；收尾會停在那張卡，同一回合其他還開著的卡等到期限才關。
 - 留給 Hosted 那一半：`finish_turn` 與 `interrupt_handed_off` 遇到 409 會停掉整輪關卡，要先跳過 `detached` 卡；助理仍可把已允許、未用的卡關成 `effect_unknown`，Hosted 只在真的送出過呼叫時才這樣關。（已由下方 Hosted 半部（一）做完。）
 
-**Hosted 半部（一）（2026-12-10 已實作，dev r5129 起上線，stage 未上線；`tests/shared_context/test_native_hitl_detached_runtime.py`）：**
+**Hosted 半部（一）（2026-12-10 已實作，dev r5129 起上線，stage 第 73 版起上線；`tests/shared_context/test_native_hitl_detached_runtime.py`）：**
 
-- Hosted 旗標 `FA_NATIVE_HITL_DETACHED=1`（預設關，只開在 dev）而且回合沒有人在場（回條的 `routine` 不是 None）時，要問主人的動作出一張 `detached` 卡，立刻回 `NATIVE_HITL_APPROVAL_REQUESTED`，不等。FA 自己的工具與 toolbox 直接接的 MCP 工具都走這條路；人發的回合、助理間傳話與委派的子回合照舊等。
+- Hosted 旗標 `FA_NATIVE_HITL_DETACHED=1`（預設關，dev 與 stage（第 73 版起）開）而且回合沒有人在場（回條的 `routine` 不是 None）時，要問主人的動作出一張 `detached` 卡，立刻回 `NATIVE_HITL_APPROVAL_REQUESTED`，不等。FA 自己的工具與 toolbox 直接接的 MCP 工具都走這條路；人發的回合、助理間傳話與委派的子回合照舊等。
 - 同一回合重試同一個動作，拿到的是同一張卡，照樣回 `NATIVE_HITL_APPROVAL_REQUESTED`；這次呼叫的紀錄不記別的呼叫的卡。
 - `finish_turn`、`interrupt_handed_off` 與單次呼叫失敗時的收尾都跳過 `detached` 卡，同一回合其他卡照常關。這種卡不會觸發卡片通知。
-- 開了旗標後，排程與告警回合要批准的動作只會留下一張卡，API 沒開執行回合（`FA_NATIVE_HITL_DETACHED_EXECUTOR` 沒設）時按允許也不會執行；開了就照下方「API 開執行回合」（Teams 通知與回合結束後的決定見下方「Teams 通知與決定」）。stage 兩個旗標都不開。另外兩點也先照這樣：委派（`task`）一樣出 `detached` 卡，但模型收到的是委派的「沒有批准、不要重送」；主人在排程回合進行中插話，這個回合仍算沒有人在場。
-- 告警回合改走這張卡：固定說明已改（見下方「第 2 步本身要讓修復走得通」，2026-12-11，dev r5132 起上線，stage 未上線）。「一起刪掉」那些舊流程已做、未合併（見下方「一起刪掉」）。事件結束時關卡已做，見下方「告警事件跟著卡片紀錄」。批准卡、Hosted 執行模式與 API 開執行回合已由下方 Hosted 半部（二）與「API 開執行回合」做完；旗標關時告警回合依固定說明不呼叫寫入工具，只有排程回合會出這種卡。
+- 開了旗標後，排程與告警回合要批准的動作只會留下一張卡，API 沒開執行回合（`FA_NATIVE_HITL_DETACHED_EXECUTOR` 沒設）時按允許也不會執行；開了就照下方「API 開執行回合」（Teams 通知與回合結束後的決定見下方「Teams 通知與決定」）。stage 第 73 版起兩個旗標都開。另外兩點也先照這樣：委派（`task`）一樣出 `detached` 卡，但模型收到的是委派的「沒有批准、不要重送」；主人在排程回合進行中插話，這個回合仍算沒有人在場。
+- 告警回合改走這張卡：固定說明已改（見下方「第 2 步本身要讓修復走得通」，2026-12-11，dev r5132 起上線，stage 第 73 版起上線）。「一起刪掉」那些舊流程已做、未合併（見下方「一起刪掉」）。事件結束時關卡已做，見下方「告警事件跟著卡片紀錄」。批准卡、Hosted 執行模式與 API 開執行回合已由下方 Hosted 半部（二）與「API 開執行回合」做完；旗標關時告警回合依固定說明不呼叫寫入工具，只有排程回合會出這種卡。
 
-**Hosted 半部（二）（2026-12-11 已實作，dev r5131 起上線，stage 未上線；`tests/shared_context/test_native_hitl_detached_executor_runtime.py`）：**
+**Hosted 半部（二）（2026-12-11 已實作，dev r5131 起上線，stage 第 73 版起上線；`tests/shared_context/test_native_hitl_detached_executor_runtime.py`）：**
 
 - 回條的 `routine` 多一個選填欄位 `executes`（卡片的 `pending_id` 與 `pending_digest`，`native_routine_wire.py` 的 `NativeDetachedCard`）；沒有時不進序列化，既有回條與摘要不變。有它的回合 request ID 由卡片決定（`native_executor_request_id`：Team、助理、卡片 ID），同一張卡永遠同一個 ID；其餘沿用原回合的 `routine`，所以照舊算沒有人在場。
-- Hosted 看到 `executes` 就只做卡上那一個動作：呼叫的工具、目標、參數和卡上相同（不含呼叫 ID 的摘要），就帶這張卡的參照打 `/authorize`，不出卡；審查判拒絕或要人接手時照舊拒絕。其他要批准的呼叫（同一個工具但參數不同也算）立刻回 `NATIVE_HITL_CARRY_ONLY`，不出卡、不等。同一張卡第二次用，API 回 `NATIVE_HITL_ALREADY_AUTHORIZED`。
+- Hosted 看到 `executes` 就只做卡上那一個動作：呼叫的工具、目標、參數和卡上相同（不含呼叫 ID 的摘要），就帶這張卡的參照打 `/authorize`，不出卡；審查判拒絕或要人接手時照舊拒絕。其他要批准的呼叫（同一個工具但參數不同也算）立刻回 `NATIVE_HITL_CARRY_ONLY`，不出卡、不等。同一張卡第二次用，API 回 `NATIVE_HITL_ALREADY_AUTHORIZED`。（[第 2 步之二](#step2b) 提案修改。）
 - 回合結束時這一輪沒用到卡（沒呼叫、或只呼叫了別的），Hosted 把卡關成 `interrupted`，紀錄上就是「已允許、這一輪沒執行」：允許的決定、`interrupted` 的關卡、沒有 `detached-use` 列。API 只在卡已允許而且沒有 `detached-use` 列時收這個關卡，而且收同一個助理任何回合的關卡，不限執行回合（Team 是信任邊界，ADR-0006）；所以當機後重跑同一個 ID、前一次已用過卡時不會被改。主人從執行回合的回覆得知：固定說明與 `NATIVE_HITL_CARRY_ONLY` 要模型在沒執行時寫「已批准、未執行」；執行回合本身不出卡；2026-12-11 起它結束後的回覆照下方「執行回合的回覆送到 Teams」送到主人的個人聊天，工作台也看得到。
-- 執行回合的固定說明（`NativeRoutineTurnSource.suffix`）只說「照卡上的工具與參數呼叫一次」，不帶告警查因的說明，也不再帶告警的 `trigger_data` 與 `alert`（第一輪已放進同一段對話，而且標成不可信資料）。
+- 執行回合的固定說明（`NativeRoutineTurnSource.suffix`）只說「照卡上的工具與參數呼叫一次」，不帶告警查因的說明，也不再帶告警的 `trigger_data` 與 `alert`（第一輪已放進同一段對話，而且標成不可信資料）。（[第 2 步之二](#step2b) 提案修改。）
 - 舊版 Hosted 收到帶 `executes` 的回合會在收下前拒絕（wire 不收未知欄位，`NATIVE_REQUEST_INVALID`），什麼都不執行。依 ADR-0009 退回舊 image 後，舊 image 讀到新 image 存下的執行回合回條或對話歷史會解析失敗，只影響那個回合與那段對話的讀取。
 
-**API 開執行回合（2026-12-11 已實作，dev r5131 起上線，stage 未上線；`tests/shared_context/test_native_hitl_detached_executor.py`、`test_native_hitl_detached_notice.py`）：**
+**API 開執行回合（2026-12-11 已實作，dev r5131 起上線，stage 第 73 版起上線；`tests/shared_context/test_native_hitl_detached_executor.py`、`test_native_hitl_detached_notice.py`）：**
 
-- API 旗標 `FA_NATIVE_HITL_DETACHED_EXECUTOR=1`（只有 API 讀，預設關，只開在 dev 的 `api_environment`；要 `FA_NATIVE_ROUTINE_CLOCK=api` 與 HITL 都開才會裝）。程式在 `native_detached_executor.py`。
+- API 旗標 `FA_NATIVE_HITL_DETACHED_EXECUTOR=1`（只有 API 讀，預設關，dev 與 stage（第 73 版起）的 `api_environment` 開；要 `FA_NATIVE_ROUTINE_CLOCK=api` 與 HITL 都開才會裝）。程式在 `native_detached_executor.py`。
 - 一個送出點：工作台 `/decisions` 與 Teams 的決定都經 `NativeHitlService.submit`；允許寫入後，那裡把卡交給執行器自己的單一執行緒，不擋主人的回覆。登記助理（工作台走 `/agents/<id>/native-hitl/v1/decisions`）有自己的 app 與 HITL 服務，執行器只有一個，掛在擁有者 composition 上，每個服務的允許都交給它；它讀卡一律用主 app 的服務（同一個 Team 儲存）。執行器只在「`detached`、已允許、授權還沒到期」時送出；Hosted 已收下的回合不論授權是否到期都跟到結束。送出前存了紀錄、送出卻失敗（例如不認得 `executes` 的舊 image 回 422）時，時鐘只在授權期限內重送，期限一過就不再送，卡讀起來是逾時。
 - 執行回合：request ID 由卡片決定；`routine` 是原回合回條的 `routine` 加上 `executes`（沿用原回合的 model），在卡片的那段對話接續；設定跟排程回合一樣用 `resolve_routine_capture` 依那段對話重新核對（技能版本變了就是 `PROFILE_SELECTION_SOURCES_CHANGED`）；內容是固定的一句話加卡上工具、目標、參數的 canonical JSON。第一次送出前先存一筆只能建立一次的送出紀錄，之後重送都用它；Hosted 的 `/routine/check` 也靠這筆紀錄認得執行回合。告警的執行回合不碰綁定的 `in_flight`。
 - 當機：決定與送出是兩步。例行時鐘每一輪讀最近的開卡列（`hitl-open-…` 依卡片期限排序，從現在往前三個 `detached` 期限，到現在加一個 `detached` 期限為止，所以 24 小時的互動卡只在最後半小時內被讀到），已允許、還沒送過的卡就送；還沒送過而且狀態不是允許（未決定、拒絕、逾時、已關）的卡讀卡片、完成、送出與狀態四筆列就跳過，不讀卡片的完整檢視。看的是送出紀錄與 Hosted 的回條，不看 `detached-use`，所以模型沒呼叫的執行回合不會被重送。回條到最終狀態並入帳後寫一筆完成紀錄，時鐘不再碰它。
@@ -120,12 +120,12 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
 - 忙碌：Responses 通道（dev、stage）上沒有人在場的回合在助理忙時排在執行鎖後面，不會被拒（讀程式所得：`native_turns.py` 只對 `human_origin` 回 `busy_refused`；Hosted 現有行為，這次沒改，沒有實測）；Invocations 通道上排程類回合在佇列滿、重試用完後仍會 `busy_refused`（`_start_enqueued`；讀程式所得，沒有在 Hosted 重現），執行回合也一樣。這時執行回合沒開始，卡沒被用，也沒有回合把它關成 `interrupted`：卡停在「已批准、未執行」，授權到期就失效。完成紀錄記 `busy_refused` 與 `NATIVE_TURN_BUSY`，記一次 `FA_DETACHED_EXECUTOR_NOT_RUN`。由 API 自己把這種卡關掉，是上面「API 自己能關卡」那條還沒做的路。
 - 內容放不下（平台回合內容上限 8192 UTF-8 bytes）：執行器開著時 `/pending` 就用既有的 413 `NATIVE_HITL_CARD_TOO_LARGE` 拒絕，不出卡，主人永遠看不到一張按了也不會執行的卡。執行器開之前存下的這種卡，送出前一樣以 413 結束（完成紀錄 `refused`）。
 - Teams 的允許回覆照實際情況：執行器開著、而且執行回合的回覆會送到 Teams（見下一點）時說「已允許。平台會另開一輪嘗試執行這一步一次；那一輪有跑完，它的回報會送到這段聊天；被擋下沒跑的，請到工作台查看。」；執行器開著但回覆不送 Teams 時說「已允許。平台會另開一輪嘗試執行這一步一次；結果與是否執行請到工作台查看。」（relay 不知道 Hosted 的結果，執行回合也可能沒執行，所以兩句都不說已執行）；執行器關著回「已允許，但這一步不會自動執行，所以沒有執行。」（Neal 12-11 09:21 dev 實測：舊回覆承諾了沒發生的執行回合）。工作台允許後沒有承諾執行的文字，不用改。
-- **執行回合的回覆送到 Teams（Neal 2026-12-11：「所有訊息應該要都可以在 teams 看到」；已實作，未部署）**：執行回合結束（`completed`，或 `unknown`）、完成紀錄寫好之後，API 把它的回覆送到主人的 Teams 個人聊天一次，標題「你允許的那一步，執行回合的回報：」，太長時照背景結果的規則取開頭並附工作台；`unknown` 送「這一輪沒有完成，請到工作台查看。」。`busy_refused` 與 `refused` 沒有開始，不送。用告警結果通知的送訊（`ResultEvents.executor_result`）：一筆 `ResultNotice`，key 是執行回合的 RID，所以只送一次；送出確認 `sent` 後，聊天指向卡片那段對話（Responses lane 才寫），主人接著打字就接在那段告警對話。完成紀錄不等這次送訊（`fate` 與 `run` 照舊讀它）；沒送成的由例行時鐘下一次 `run` 這張卡時再送，範圍就是時鐘原本的回看（卡片期限往前三個 `detached` 期限）。條件：執行器開、告警結果通知（`FA_ALERT_RESULT_NOTICE=1`）與這個助理的 notify relay 都有；缺一個就不送，Teams 的允許回覆也改說到工作台看（上一點）。只有排程回合出的卡（沒有開告警路由）目前也不送，結果在工作台。程式：`native_detached_executor.py` 的 `_report`、`native_result_event.py` 的 `executor_result`；測試 `tests/shared_context/test_native_hitl_detached_executor.py`。
-- 事件結束時關卡：已做（2026-12-11，dev r5132 起上線，stage 未上線），見下方「告警事件跟著卡片紀錄」。
+- **執行回合的回覆送到 Teams（Neal 2026-12-11：「所有訊息應該要都可以在 teams 看到」；已實作，dev 與 stage 第 73 版起上線，dev 見〈[第 4 步刪除後的 dev 實測](#step4-dev-1213)〉的執行結果通知，stage 12-13 實測 API 送出 200，見〈[stage 實測](#stage-1213)〉）**：執行回合結束（`completed`，或 `unknown`）、完成紀錄寫好之後，API 把它的回覆送到主人的 Teams 個人聊天一次，標題「你允許的那一步，執行回合的回報：」，太長時照背景結果的規則取開頭並附工作台；`unknown` 送「這一輪沒有完成，請到工作台查看。」。`busy_refused` 與 `refused` 沒有開始，不送。用告警結果通知的送訊（`ResultEvents.executor_result`）：一筆 `ResultNotice`，key 是執行回合的 RID，所以只送一次；送出確認 `sent` 後，聊天指向卡片那段對話（Responses lane 才寫），主人接著打字就接在那段告警對話。完成紀錄不等這次送訊（`fate` 與 `run` 照舊讀它）；沒送成的由例行時鐘下一次 `run` 這張卡時再送，範圍就是時鐘原本的回看（卡片期限往前三個 `detached` 期限）。條件：執行器開、告警結果通知（`FA_ALERT_RESULT_NOTICE=1`）與這個助理的 notify relay 都有；缺一個就不送，Teams 的允許回覆也改說到工作台看（上一點）。只有排程回合出的卡（沒有開告警路由）目前也不送，結果在工作台。程式：`native_detached_executor.py` 的 `_report`、`native_result_event.py` 的 `executor_result`；測試 `tests/shared_context/test_native_hitl_detached_executor.py`。
+- 事件結束時關卡：已做（2026-12-11，dev r5132 起上線，stage 第 73 版起上線），見下方「告警事件跟著卡片紀錄」。
 - 還沒做：`NATIVE_HITL_CARD_TOO_LARGE` 給模型的說明只講「放不進 Teams 通知」；執行器開著時原因也可能是執行回合的內容上限，說明要改成不指定原因（Hosted 文字，要隨 Hosted 部署）。
 - 還沒做：助理固定說明的 `NATIVE_HITL_APPROVAL_REQUESTED`（「主人按允許後，平台會開新回合執行」）在 API 執行器關著時仍不成立；Hosted 不知道 API 的旗標。
 
-**Teams 通知與決定（2026-12-10 已實作，dev r5130 起上線，stage 未上線；relay 沒有隨部署更新，dev 的通知參數仍是舊的有空白格式，接近上限的卡可能放不下，relay 要補部署；`tests/shared_context/test_native_hitl_detached_notice.py`）：**
+**Teams 通知與決定（2026-12-10 已實作，dev r5130 起上線，stage 第 73 版起上線；relay 沒有隨部署更新，dev 的通知參數仍是舊的有空白格式，接近上限的卡可能放不下，relay 要補部署（stage 的 relay 12-13 已換成第 4 版）；`tests/shared_context/test_native_hitl_detached_notice.py`）：**
 
 - 通知由 API 在 `/pending` 存下 `detached` 卡後立刻送（`native_card_notice.py` 的 `announce`），不等 60 秒、不併其他卡。原因：建卡的回合馬上結束，沒有 Hosted 會像背景卡那樣等 60 秒後回報，而且不必動 Hosted。一張卡一筆 `CardNotice` 列（只建一次），所以同一回合重試拿到同一張卡、或同一個建卡請求被重送、reconcile，都不會再送。只在 API 開了 `FA_NATIVE_HITL_CARD_NOTICE` 時送；沒有綁 relay 或主人沒和 relay 說過話，照 ADR-0020 記成 `no_reference`，卡片仍在工作台。
 - 建卡的回應遺失時，Hosted 改打 `/pending/reconcile`；讀回的卡若還在等，也由這裡送那一則通知（通知列只建一次，重複觸發不會多送）。
@@ -161,11 +161,11 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
 - **事件關閉時一起關卡。** 用上面「API 自己能關卡」那條路，晚到的允許不會在已解除的事件上執行修復。（已做，見下方「告警事件跟著卡片紀錄」。）
 - **排程回合的卡。** 執行回合一樣由 API 開；排程沒有觀察，結果照一般排程結果送出。（執行回合由 API 開已做，見上方「API 開執行回合」，dev r5131；結果怎麼送出還沒在 dev 看過。）
 
-**修復結果改看卡片紀錄。** 卡片屬於哪則事件，看卡上原本那次呼叫的回合 request ID（就是告警回合）。告警回合出了 `detached` 卡就是「待批准」；有一張卡的執行回合授權並執行完成，就開始等外部解除，其他卡跟著關掉；全部卡都被拒、逾時或「已批准、未執行」（包括批准後 Team 規則改了、審查改判拒絕），就結案並註明；執行失敗或結果不明，交給主人並註明「不確定有沒有改動」。卡片逾時由告警的時鐘（現有的 tick）讀卡片狀態後結案，不另開輪詢。全部來自批准紀錄與執行紀錄，不讀回覆文字，也不推測。
+**修復結果改看卡片紀錄。**（「執行過一張卡就等解除、其他卡關掉」由 [第 2 步之二](#step2b) 提案修改。）卡片屬於哪則事件，看卡上原本那次呼叫的回合 request ID（就是告警回合）。告警回合出了 `detached` 卡就是「待批准」；有一張卡的執行回合授權並執行完成，就開始等外部解除，其他卡跟著關掉；全部卡都被拒、逾時或「已批准、未執行」（包括批准後 Team 規則改了、審查改判拒絕），就結案並註明；執行失敗或結果不明，交給主人並註明「不確定有沒有改動」。卡片逾時由告警的時鐘（現有的 tick）讀卡片狀態後結案，不另開輪詢。全部來自批准紀錄與執行紀錄，不讀回覆文字，也不推測。
 
-**告警事件跟著卡片紀錄（2026-12-11 已實作，dev r5132 起上線，stage 未上線；`tests/shared_context/test_native_alert_cards.py`）：**
+**告警事件跟著卡片紀錄（2026-12-11 已實作，dev r5132 起上線，stage 第 73 版起上線；`tests/shared_context/test_native_alert_cards.py`）：**
 
-- 哪一種觀察，看紀錄不看旗標：告警回合（含續跑）出了 `detached` 卡，事件就跟著卡片走；沒有卡，照舊讀「處置結果」（文字流程；第 3 步已刪，沒有卡就不開觀察，見第 3 步實作紀錄）。所以 stage（兩個旗標都關，不會有 `detached` 卡）、dev、以及依 ADR-0009 還在舊版 image 的 session（寫文字提案、不出卡）都由同一條規則決定。「一起刪掉」之後，文字流程的「未執行（待批准）」不開觀察，舊 session 也沒有建議卡。只看 API 的執行器有沒有開（`FA_NATIVE_HITL_DETACHED_EXECUTOR`）：沒開就不讀卡，因為沒有東西會執行那些卡。
+- 哪一種觀察，看紀錄不看旗標：告警回合（含續跑）出了 `detached` 卡，事件就跟著卡片走；沒有卡，照舊讀「處置結果」（文字流程；第 3 步已刪，沒有卡就不開觀察，見第 3 步實作紀錄）。所以 stage、dev、以及依 ADR-0009 還在舊版 image 的 session（寫文字提案、不出卡）都由同一條規則決定。「一起刪掉」之後，文字流程的「未執行（待批准）」不開觀察，舊 session 也沒有建議卡。只看 API 的執行器有沒有開（`FA_NATIVE_HITL_DETACHED_EXECUTOR`）：沒開就不讀卡，因為沒有東西會執行那些卡。
 - 事件的卡記在 watch 的 `cards`（卡片 ID，空的時候不寫，所以文字流程的 watch 存法不變）。每張卡的結果只由紀錄與時間決定（`native_alert_watch.card_fate`）：狀態列、卡片期限、允許的期限、`detached-use` 列、執行器的完成紀錄；沒有東西會在逾時寫 `expired`，所以由現在的時間判斷。事件下一步（`card_step`）依序：有一張已執行完成 → `verifying`（等外部解除）；有一張結果不明（`effect_unknown`，或執行回合 `unknown` 而卡已被用）→ `escalated`（「不確定有沒有改動」）；有一張已授權、執行回合還沒結束 → 繼續等；Azure Monitor 已解除 → `resolved`（沒有改任何東西）；還有卡可決定 → 繼續等；全部被拒 → `rejected`；有「已批准、未執行」→ 新的結案狀態 `not_run`；其餘 → `expired`。結案通知的「處置」寫執行的那張卡的工具與參數，不讀回覆；沒有執行就寫「無（沒有改任何東西）」；根因行不寫（不讀文字）。
 - 事件離開「待批准」時，API 先關這則事件的全部卡（`NativeHitlService.end_detached`），再讀一次卡片紀錄，下一步沒變才寫 watch；中間有呼叫搶先用了卡，就留到下一輪。任何一步當機，下一輪從紀錄重新推一次。
 - API 關卡：不帶助理身分，每張卡一筆只建一次的請求，讀狀態、`detached-use` 與允許三列後 CAS。還沒決定、或已允許而還沒被用的卡改成 `interrupted`（沿用既有狀態，沒有 wire 變更）；已被用、已結束、或卡片／允許期限已過的卡不動。之後晚到的允許回 409 `NATIVE_HITL_STATE_CONFLICT`、Teams 顯示「已逾時」、`/authorize` 回 403 `NATIVE_HITL_PERMISSION_REQUIRED`、執行器不送、Hosted 的 `_close_unused` 讀到不是 `allow` 就停。
@@ -177,11 +177,11 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
 - **工具本身失敗算「已執行」（Neal 12-11 核准）。** ADR 說「執行失敗……交給主人」，但 API 沒有工具結果的紀錄：`/authorize` 只記授權，Hosted 只在結果不明時關成 `effect_unknown`。所以執行回合 `completed` 而卡已被用，就算已執行、開始等外部解除；工具若回了錯誤，外部不會解除，觀察期滿才交給主人（最多 `FA_ALERT_VERIFY_WINDOW_MINUTES`）。要立刻交給主人，得讓 Hosted 把工具失敗寫回卡片紀錄，另案。
 - Team 規則自動允許的寫入不出卡，在告警回合裡直接執行；這種回合沒有卡，事件走文字流程（第 3 步後不開觀察），不會等外部解除，也沒有結案通知。
 - 觀察期關（`FA_ALERT_VERIFY_WINDOW_MINUTES=0`）時沒有 watch，卡片也就不會隨事件關閉。
-- 退版：watch 列多了 `cards` 與 `not_run`，退回這版之前的 API 讀到這種列會驗證失敗；webhook 在同一筆交易裡讀 watch，舊版 API 解析不了這種列，也就沒有東西會取代它，那個綁定的告警會一直被拒，要手動修列。目前只有 dev 有卡片事件；stage 開了旗標之後，API 不要退回這版之前。
+- 退版：watch 列多了 `cards` 與 `not_run`，退回這版之前的 API 讀到這種列會驗證失敗；webhook 在同一筆交易裡讀 watch，舊版 API 解析不了這種列，也就沒有東西會取代它，那個綁定的告警會一直被拒，要手動修列。dev 與 stage（第 73 版起）都有卡片事件，API 不要退回這版之前。
 
 **第 2 步本身要讓修復走得通。** 現在告警回合的固定說明要求只用唯讀工具查、把修復寫成「修復提案」文字（`native_routine_wire.py` 的 `suffix` 與 `ALERT_REMEDIATION_CONTRACT`），不改的話第 2 步之後沒有任何修復路徑。所以第 2 步同時：把那幾句改成「需要批准的變更直接呼叫工具，平台會出批准卡」；觀察改由卡片紀錄開始，不再看 `disposition`。其餘讀文字的程式留到第 3 步刪。
 
-（2026-12-11 已實作，dev r5132 起上線，stage 未上線；`tests/shared_context/test_native_alert_card_prompt.py`。12-12 起旗標開著時這段說明已換成第 4 步的七句，下面描述的是 12-11 版，見第 4 步實作紀錄）Hosted 用和 `NativeHitlRuntime.detach` 同一個開關（`FA_NATIVE_HITL_DETACHED`）選說明，所以同一個 process 裡說明和實際行為一致：開著時告警回合被告知「根因寫出前不呼叫寫入工具；能修、有工具、主人的指示允許修，就直接呼叫一次，帶確切的目標與參數；平台出批准卡、回 `NATIVE_HITL_APPROVAL_REQUESTED`，這一輪不要重試或改做別的；回覆說明這張卡改什麼、怎麼回復；不寫修復提案、不用文字提議修復」，不再要求「處置結果」與「修復提案」區塊。新的修復說明不帶逐案規則（Neal 12-09：SRE 說明不用逐案規則）：只說「證據或主人的指示顯示是有意的改動就不要復原」「修不了或不在工具範圍內就說主人要改什麼」「不替自己加權限」，不再列 `KNOWN_AUTOMATION`（MCAPS）與權限被擋時要寫哪些欄位，也拿掉了舊說明「人（Activity Log 的呼叫者是使用者）做的停止或改動本身不算刻意，除非主人的指示這樣說，照常提修法」這句（12-08 加的，commit `dd984836`）。所以卡片說明下，有人手動關機時模型可能判成有意的改動、只回報不出卡（dev 12-11 18:33 就是如此），主人要在綁定指示裡寫明才會出啟動卡；Neal 12-11 決定不放回；要手動關機後出啟動卡，主人在綁定指示裡寫明。dev 上的影響：MCAPS 每日關機的告警可能出一張啟動卡，由主人拒絕或放到逾時，事件照卡片紀錄結案（Neal 12-11 核准）。卡片說明下只回報、不修的回覆沒有「處置結果」或「修復提案」那行，`disposition` 讀成 `none`：不開觀察、也沒有「只回報、未修復」的結案通知，只有回合本身的結果。Team 規則自動允許的寫入現在也可能在告警回合裡直接執行，不出卡、不開觀察。共用的查因說明（`ALERT_RCA_CONTRACT` 裡的逐案規則）沒有動，留給第 4 步。關著時（stage）每一種排程與告警回合的說明逐字不變（測試釘住 `origin/main` 的 sha256）。
+（2026-12-11 已實作，dev r5132 起上線，stage 第 73 版起上線；`tests/shared_context/test_native_alert_card_prompt.py`。12-12 起旗標開著時這段說明已換成第 4 步的七句，下面描述的是 12-11 版，見第 4 步實作紀錄）Hosted 用和 `NativeHitlRuntime.detach` 同一個開關（`FA_NATIVE_HITL_DETACHED`）選說明，所以同一個 process 裡說明和實際行為一致：開著時告警回合被告知「根因寫出前不呼叫寫入工具；能修、有工具、主人的指示允許修，就直接呼叫一次，帶確切的目標與參數；平台出批准卡、回 `NATIVE_HITL_APPROVAL_REQUESTED`，這一輪不要重試或改做別的；回覆說明這張卡改什麼、怎麼回復；不寫修復提案、不用文字提議修復」，不再要求「處置結果」與「修復提案」區塊。新的修復說明不帶逐案規則（Neal 12-09：SRE 說明不用逐案規則）：只說「證據或主人的指示顯示是有意的改動就不要復原」「修不了或不在工具範圍內就說主人要改什麼」「不替自己加權限」，不再列 `KNOWN_AUTOMATION`（MCAPS）與權限被擋時要寫哪些欄位，也拿掉了舊說明「人（Activity Log 的呼叫者是使用者）做的停止或改動本身不算刻意，除非主人的指示這樣說，照常提修法」這句（12-08 加的，commit `dd984836`）。所以卡片說明下，有人手動關機時模型可能判成有意的改動、只回報不出卡（dev 12-11 18:33 就是如此），主人要在綁定指示裡寫明才會出啟動卡；Neal 12-11 決定不放回；要手動關機後出啟動卡，主人在綁定指示裡寫明。dev 上的影響：MCAPS 每日關機的告警可能出一張啟動卡，由主人拒絕或放到逾時，事件照卡片紀錄結案（Neal 12-11 核准）。卡片說明下只回報、不修的回覆沒有「處置結果」或「修復提案」那行，`disposition` 讀成 `none`：不開觀察、也沒有「只回報、未修復」的結案通知，只有回合本身的結果。Team 規則自動允許的寫入現在也可能在告警回合裡直接執行，不出卡、不開觀察。共用的查因說明（`ALERT_RCA_CONTRACT` 裡的逐案規則）沒有動，留給第 4 步。關著時（12-11 當時的 stage）每一種排程與告警回合的說明逐字不變（測試釘住 `origin/main` 的 sha256）。
 
 **告警走批准卡的 dev 實測（r5132 `89b15a6`，助理 A，gpt-6.1-sol；告警是 `vm-fa-demo2` 的 Activity Log 關機規則，測試時先把 VM 開起來再 `az vm stop`；證據是 dev API console log、回合與卡片讀回、`az vm` 狀態）：**
 
@@ -209,15 +209,15 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
   - 測完規則關閉、VM 解除配置（`az vm` 讀回 `deallocated`），14:28 讀 `/native-hitl/v1/attention` 為 0 項、綁定沒有 `in_flight`（手動讀回）。這兩輪讀到的 dev API console log 沒有 `Traceback`／`ERROR`（log 沒有 HTTP 狀態碼，這不代表沒有 5xx）。
 - 仍沒測到：卡執行後收到 Resolved 結案為 `resolved`（要用會自動解除的 metric／log 告警；12-13 已測，見〈[第 4 步刪除後的 dev 實測](#step4-dev-1213)〉）；執行回合失敗或結果不明；Teams 上拒絕或放到逾時的 `detached` 告警卡；同一事件多張卡；Connect 擋住時的說明。
 
-**上線順序與舊版 session。** API 先上線（認得 `detached` 與新的回條欄位），Hosted 後上線；新 Hosted 不能早於 API，因為舊 API 的 `WaitKind` 不收 `detached`。依 [ADR-0009](0009-version-model-g-actual-version-idle-upgrade.md)，還在舊版的 session 照舊寫文字提案；「一起刪掉」合併前，API 照舊開觀察、送建議卡（dev 12-11 18:20 實測如此）；「一起刪掉」合併後建議卡已刪，它的告警結果照樣送 Teams、沒有卡、不開觀察；換到新版 image 之前，這種 session 的告警沒有任何修復路徑，只能由主人自己處理。目前只有 dev 有綁定，影響可接受。
+**上線順序與舊版 session。** API 先上線（認得 `detached` 與新的回條欄位），Hosted 後上線；新 Hosted 不能早於 API，因為舊 API 的 `WaitKind` 不收 `detached`。依 [ADR-0009](0009-version-model-g-actual-version-idle-upgrade.md)，還在舊版的 session 照舊寫文字提案；「一起刪掉」合併前，API 照舊開觀察、送建議卡（dev 12-11 18:20 實測如此）；「一起刪掉」合併後建議卡已刪，它的告警結果照樣送 Teams、沒有卡、不開觀察；換到新版 image 之前，這種 session 的告警沒有任何修復路徑，只能由主人自己處理。dev 與 stage 都有綁定（stage 是 `1813860a`）。stage 第 73 版的告警回合跑在第 122 版的 session，沒有碰到這種情況，見〈[stage 實測](#stage-1213)〉。
 
-**這一步上 stage 時改變什麼（2026-12-11）。** 「告警事件跟著卡片紀錄」與固定說明的改動上 stage 時沒有可見改變：stage 兩個旗標都關，Hosted 不出 `detached` 卡、告警說明逐字不變（測試釘住），API 的執行器沒開、不讀卡，告警照舊走文字提案與建議卡。「一起刪掉」的合併條件見下方「一起刪掉」。
+**這一步上 stage 時改變什麼（2026-12-11）。** 「告警事件跟著卡片紀錄」與固定說明的改動上 stage 時沒有可見改變：stage 兩個旗標都關，Hosted 不出 `detached` 卡、告警說明逐字不變（測試釘住），API 的執行器沒開、不讀卡，告警照舊走文字提案與建議卡。「一起刪掉」的合併條件見下方「一起刪掉」。stage 第 73 版已開兩個旗標，見〈[stage 實測](#stage-1213)〉。
 
 **先修送出失敗會卡住綁定。** 執行回合也是平台送出的回合；第 4 步的「skill 版本改了就 `PROFILE_SELECTION_SOURCES_CHANGED`」與「送出前就確定會失敗（413、422）」若沒先修，執行回合送不出去，綁定會一直忙碌。所以第 4 步的這一項移到第 2 步之前做。
 
 **一起刪掉：** `propose_fix`（不做）、建議卡（`RelaySuggestions`、relay 的 suggestion 流程）、追問回合的追蹤（`followup_started`、`is_followup`、`_followup_poll`、`_release_parked`、`FOLLOWUP_WAIT`）、`fix_outcome` 的推測、以及「告警回合把 ask 改成 deny」的特例。
 
-（2026-12-11 已實作，未合併、未部署；`test_native_teams_relay.py`、`test_native_alert_two_step.py`、`test_native_alert_cards.py`）
+（2026-12-11 已實作；12-12 已合併，dev 上線，stage 第 73 版起上線；`test_native_teams_relay.py`、`test_native_alert_two_step.py`、`test_native_alert_cards.py`）
 
 - **合併條件（原本三項都要；Neal 12-12 改成先合併進 main，（2）改成 release PR 的內容，見第 3 步實作紀錄）：**（1）說明改版 #1509 已合併（2026-12-11 已達成）；（2）stage release 在每個有告警綁定的 Agent 的 Hosted 打開 `FA_NATIVE_HITL_DETACHED`，並在 API 打開 `FA_NATIVE_HITL_DETACHED_EXECUTOR`；（3）同一個 stage release 把 `deploy/stage/ci_deploy.py` 的 `api_alert_suggestion_card` 檢查（`FA_ALERT_INGRESS=1` 時要求已無作用的 `FA_ALERT_SUGGESTION_CARD=1`）換成「`FA_ALERT_INGRESS=1` 時要求兩個 detached 旗標」。原本這個 PR 不動 `deploy/stage/`、這些改動屬於 stage release；Neal 12-12 改成先合併進 main，（3）的檢查改由第 3 步的 PR（#1518）換掉，`stage.json` 仍由 release PR 改（見第 3 步實作紀錄）。只開 API 不夠：沒開 `FA_NATIVE_HITL_DETACHED` 的 Agent 照文字提案收尾，刪掉建議卡後就沒有修復路徑，所以 `deploy/dev/dev.json` 已讓 dev 每個助理（`fa-context-a`、`fa-context-b`）都開這個旗標。依 ADR-0009 還在舊版 image 的 session 也一樣沒有修復路徑，直到換到新版。旗標關時告警回合仍照 `ALERT_REMEDIATION_CONTRACT` 寫修復提案、以「建議下一步」收尾，卻沒有建議卡可按。這個 PR 不改說明。`FA_ALERT_INGRESS` 只出現在 `deploy/dev/dev.json`、`deploy/stage/stage.json` 與 `ci_deploy.py`，azd 沒有預設值。`deploy/dev/dev.json` 的 `FA_ALERT_SUGGESTION_CARD=1` 原本先留著給舊檢查驗；第 3 步（#1518）換掉檢查後一起拿掉，API 已不讀這個變數。
 - 刪掉：建議卡的解析與送出（`suggestions`、`Suggestion`、`TAGS`、`_without_outcome`、`FA_ALERT_SUGGESTION_CARD`、`kind: suggestions`）、API 的按卡流程（`RelayPick`、`SuggestionUse`、`composition.alert_followup`）、追問回合的追蹤與結果推送（`followup_started`、`is_followup`、`followup_ended`、`_followup_poll`、`_release_parked`、`suggestion_closed`、`followup_result`）、`fix_outcome`、`FA_ALERT_PROPOSAL_MINUTES`。「告警回合把 ask 改成 deny」：`native_hitl_runtime.py` 的 `_review` 與告警測試都沒有這段程式，沒有東西可刪。
@@ -229,6 +229,59 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
 - 這個 PR 合併時，[CURRENT-STATE](../status/CURRENT-STATE.md) 的「stage先換relay再上API」與「告警仍走建議卡」要一起改。
 
 **`ask_user` 與連接器授權不在這一步改。** 它們現在由 [ADR-0020](0020-pending-card-notify.md) 的 `FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS` 在 Teams 問主人；主人的回答沒有像批准卡那樣的執行回合可以接，要改得另外設計。
+
+<a id="step2b"></a>
+
+### 第 2 步之二：核准後接著處理（對齊 Azure SRE Agent）
+
+狀態：**已核准（2026-12-14，Neal「同意，開始實作」）；1、2 已實作；dev 12-14 跑通兩次（[實測](#step2b-dev-1214)）；通知順序不改（Neal 12-14）；太快按允許的測試待處理，見下方「目前進度」。** 分兩個 PR，各自在 dev 驗過：先上 API 的事件範圍與狀態（下方 2，單獨上線無害），再上 Hosted 與 API 的執行回合（下方 1）。兩個都驗過才一起進 stage release。3 先確認再決定做不做。
+
+**起因（stage 12-14 實測，台北時間）。** 訂單服務的資料庫被改成 root 擁有，09:37 告警觸發。告警回合先出一張只讀的 `runCommand` 檢查卡。主人允許後，執行回合在 VM 裡查到原因，但它依上方第 4 點不能再出卡，只能在回覆裡請主人「在對話中確認是否同意」。09:42 這張檢查卡一執行完，事件就照「修復結果改看卡片紀錄」進入 `verifying`，好像已經修好。主人 09:46 在 Teams 打字同意，修復卡才出現，而且是互動回合的卡，不屬於這則事件。Neal：「也需要出現按鈕，而不是需要使用者手動輸入同意」；「如果大原則是對齊Azure SRE Agent的運作方式，是否應該調整這個ADR」。
+
+**Azure SRE Agent 怎麼做 [官方]。**
+
+- 一則事件一條 thread，調查從頭到尾在同一條裡（[overview](https://learn.microsoft.com/en-us/azure/sre-agent/overview)）。做法是診斷、找出動作、執行或提出、再驗證修好了沒（[execute-mitigations](https://learn.microsoft.com/azure/sre-agent/execute-mitigations)）。
+- Review 模式下，寫入的 Azure 操作要按 Approve，讀取的 az 指令直接跑（[run-modes](https://learn.microsoft.com/en-us/azure/sre-agent/run-modes)、[execute-mitigations](https://learn.microsoft.com/azure/sre-agent/execute-mitigations)）。
+- Teams 的核准卡顯示命令、參數與範圍，每次核准只對應一個呼叫（[teams-integration](https://learn.microsoft.com/en-us/azure/sre-agent/teams-integration)）。
+- 文件沒有明寫「核准、讀結果、再提下一個核准」。這是從「同一條 thread、每次核准一個呼叫、做完要驗證」推得 [推論]。同時有幾張待核准、待核准會不會到期，文件都沒寫。
+
+**問題不在「一個回合幾張卡」。** 告警回合本來就能為不同動作各出一張卡（上方「同一回合的同一個動作只開一張卡」）。但修什麼要看檢查結果，一次全出等於請主人在看到證據前先批准修復。卡住的是兩條規則。一是執行回合只做一件事（上方第 4 點，Hosted 回 409 `NATIVE_HITL_CARRY_ONLY`，`native_hitl_runtime.py`）。二是執行過一張卡就開始等解除（`native_alert_watch.py` 的 `card_step`），其他卡由 `native_alerts.py` 的 `_cards_due` 關掉。
+
+**決定。**
+
+1. **執行回合做完卡上的動作，接著處理這段對話。**
+   - 卡上的動作照舊只執行一次，工具、目標與參數要和卡上完全相同（`/authorize` 的比對與「已使用」紀錄不變）。
+   - Hosted 在卡上的動作授權成功之後（`self.used`），這個回合其他要批准的呼叫，照告警回合的方式出新的 `detached` 卡，回給模型「已送出批准卡」。授權之前照舊回 409 `NATIVE_HITL_CARRY_ONLY`，所以模型一定先做完卡上的動作，才能提下一步。
+   - 執行回合的兩段說明一起改：固定說明 `NativeRoutineTurnSource.suffix`（`native_routine_wire.py`，原本寫著 "no new card is raised"）與 `executor_content`（`native_detached_executor.py`）。新說法是「照卡上的工具與參數呼叫一次，再依這段對話接著處理；要批准的動作只用呼叫工具提出，不在文字裡請主人同意」。後半句是告警回合已有的規則，現在執行回合拿不到，12-14 模型才會在文字裡請主人同意。
+   - API 的 `_submission`（`native_detached_executor.py`）讓執行回合出的卡也能開執行回合：沿用那個執行回合的 `routine`，`executes` 換成新卡。原本這種卡會回 409 `NATIVE_ROUTINE_INVALID`，按了允許也不會執行。新回合的 request ID 照舊由卡片決定。
+   - 不用批准的動作照常直接跑。要不要批准由 Team 規則與 toolbox 的 `require_approval` 決定，不看讀或寫，所以只讀的 `runCommand` 照舊要卡。
+   - 這是通用功能，排程卡的執行回合一樣接著做。
+2. **事件看全部的卡，執行過的卡不等於修好。**
+   - 事件名下的卡每次 tick 重新找：告警回合與它的接續回合出的卡，加上每張卡的執行回合與它的接續回合出的卡，一層一層往下（和 `native_result_event.py` 的 `cards`、`_chain` 同一種找法）。`watch.cards` 不變，只存告警回合的卡；`_cards_due` 與 `card_ended` 每次往下找（`_incident`，每張卡的狀態一次讀取只讀一次，晚出的卡下次讀到）。`_acting` 與 `_close_replaced` 不用改：某張卡底下有新卡，就表示那張卡已經執行過或正在跑。
+   - 外部解除優先。收到 Resolved 就結案，開著的卡沿用「API 自己能關卡」一起關掉（`card_ended` 已會擋下執行回合）。
+   - 沒收到解除時，還有卡在等主人、或還有執行回合在跑，就是「待批准」。沒有卡在等、沒有回合在跑，而且有卡執行過，才開始等外部解除。一張都沒執行就照舊結案並註明。
+   - 「待批准」和現在一樣沒有期限，靠每張卡 30 分鐘到期收尾。主人不理，最後一張卡到期時事件照「全部卡都被拒或逾時」結案；但已有卡執行過時，就改成開始等外部解除（例如檢查卡跑過、修復卡逾時）。
+   - 同一個回合出的卡互為替代。其中一張執行了，同一回合的其他卡照舊關掉，保住「兩張替代修復只會跑一張」。之後的回合出的卡不受影響。
+   - 只讀的檢查也算執行過，所以結束後仍會等外部解除。修好沒有，看外部解除，不看卡的內容。結案訊息的「處置」列出全部執行過的動作，不只一張（`card_action`）。
+3. **（先確認）自動放行的寫入也要等外部解除。** 現在主人設成自動放行的動作沒有卡，事件不知道有修過（下方「已知限制」）。SRE Agent 的 Autonomous 模式自動執行後照樣驗證（[run-modes](https://learn.microsoft.com/en-us/azure/sre-agent/run-modes)）。要先確認 API 讀得到告警對話裡自動放行的呼叫紀錄，讀不到就不做，不另加紀錄。現在只有出卡才開事件（`native_alerts.py`），這會多一條開事件的路，要一起評估。
+
+**「一張接一張」的界限。** 原本禁止它是怕停不下來。改後每一個要批准的動作仍要主人按一次允許。主人拒絕或不理，那張卡 30 分鐘後到期，這條路就停。每按一次允許，最多多一個付費回合。事件結案時開著的卡一起關掉。這和 SRE Agent 的 Review 模式相同，每個寫入各自核准。
+
+**不改。** 單次授權與比對、卡片 30 分鐘與授權從允許起算、卡片顯示完整參數、Teams 打字接續告警對話（仍可用，只是不再必要）、一個綁定一次一筆。
+
+**相容與上線順序。**
+- 只上 API（2 與 1 的 API 部分）：Hosted 仍回 409，不會出新卡，行為和現在一樣。
+- 新 Hosted 配舊 API：模型可能出新卡，Teams 也會送出按鈕。主人按允許後，舊 API 回 `NATIVE_ROUTINE_INVALID`，什麼都不執行，主人也收不到結果。不會多改到東西，但體驗壞掉，所以 Hosted 一定在 API 之後上線。
+
+**實作時要一起處理。**
+- **通知順序。** 新卡的通知在出卡當下就送（`native_card_notice.py`），執行回合的回報要等回合結束才送。主人會先看到修復按鈕，再看到查因結果，和上面「看到證據前先批准」的理由相反。提案：執行回合出的卡，通知等這個回合的回報送出後再送。
+- **太快按允許。** 主人在執行回合結束前就允許新卡，回報可能用錯標題（`native_result_event.py` 的回報列先被 Hosted 的結果佔走）。Invocations lane 上，第二個執行回合可能 `busy_refused`。兩個情況都要有測試。
+- **接續回合。** 執行回合交給接續回合時，新的回合還沒用過卡；它再呼叫卡上的動作會收到 `NATIVE_HITL_ALREADY_AUTHORIZED`，Hosted 就把卡當成已用過，之後照常出卡（已做，有測試）。接續回合的模型若直接提下一步，會先收到 `NATIVE_HITL_CARRY_ONLY`，它的說明叫模型先呼叫卡上的動作。不另加欄位讓 Hosted 自己讀出卡已用過，因為 API 已經用 `NATIVE_HITL_ALREADY_AUTHORIZED` 回答同一件事；API 先查卡用過、再查允許狀態與批准到期，所以主人允許後過多久、或卡已關成效果未確認，再呼叫都得到這個回答。
+- **目前進度（2026-12-14）。** 通知順序不改（Neal 12-14「通知順序不用改」）。dev 量到新卡的通知比執行回合的回報早 18～39 秒（[實測](#step2b-dev-1214)），卡上已列出完整參數。太快按允許的兩種情況還沒有測試；dev 與 stage 走 Responses lane，第二個執行回合排在第一個後面。
+
+**驗證。**
+- 單元測試：執行回合在卡上動作授權前出卡仍是 409，授權後出卡成功、卡上動作仍只執行一次；執行回合出的卡能開下一個執行回合；事件在執行回合出新卡時維持「待批准」，新卡執行完才等解除，收到解除時關掉開著的卡；同一回合的替代卡只跑一張。
+- dev 真模型（gpt-6.1-sol）跑同樣的情境：檢查卡、允許、修復卡、允許、解除，主人全程只按按鈕。stage 等 release。
 
 ### 第 3 步：刪掉讀回覆文字
 
@@ -267,7 +320,7 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
   - 更正（12-10 讀程式）：目前沒有路徑會替既有 skill 加第二版。主人草稿與 toolbox 匯入的 skill 名稱都由內容推出（`owner_artifact_id`、`toolbox_source`），內容一改就是新名稱的 skill；兩條 skill 上傳路徑（`team_skills_api`、`native_skill_draft_api`）都只在還沒有版本時呼叫 `upload`。所以實際會遇到的是「選的 skill 被停用」：名稱對不上，仍 409，現在會結束並通知，不再卡住。「取目前版本」要等有路徑能就地改版才會用到。要讓告警重新用上新 skill，主人要在新的對話選新 skill，再把綁定改到那個對話。
   - dev 實測（12-10，r5128，gpt-6.1-sol）：14:10 告警回合送出並完成，抓到的三個 skill 版本與目前核准版本相同；14:12 結案「已回報」，結果通知 14:12:11 送出（`FA_ALERT_RESULT_NOTICE_RELAY state=sent`），讀回綁定已釋放。「skill 被停用就結束並通知」沒在 dev 跑（要停用 dev 的 skill，會打斷主人的對話與綁定），由單元測試涵蓋。
   - 排程回合不在這次範圍。stage 助理 B 舊的 08:30 排程在 11-25～11-30 每天被 `PROFILE_SELECTION_SOURCES_CHANGED` 拒絕（`baf9ada6` 是 11-30 那一次的 request ID），11-30 主人重新核准 08:30 排程（01:36Z）之後就沒再被拒；12-01～12-10 除了 12-02 停在 `unknown`（沒讀回完成），每天都跑完。清單沒有歷史，看不出是新排程還是同一個排程重新核准；11-30 當天 08:30 還另有一次執行完成（12-10 讀 stage log 與排程清單）。
-- **遷移順序。** 先用主人的 API 發布新指示，再部署不接合約的 Hosted；在沒有進行中事件時發布（發布新版會讓進行中的那則被拒，`native_alerts.py` 的 `dispatch`）。目前只有 dev 有綁定。
+- **遷移順序。** 先用主人的 API 發布新指示，再部署不接合約的 Hosted；在沒有進行中事件時發布（發布新版會讓進行中的那則被拒，`native_alerts.py` 的 `dispatch`）。dev 與 stage 都有綁定。
 - **新欄位不能改變既有綁定的 hash**（`AlertBinding.sha256` 是告警回合的 `definition_sha256`）：新欄位預設值不進序列化（`exclude_if`），以測試鎖住。
 - **不加每個綁定各自的觀察分鐘數。** 等第二個綁定真的需要不同值再加。
 
@@ -299,10 +352,10 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
 
 ### 第 5 步：通用事件入口
 
-**狀態（12-13）：** 程式與單元測試已寫（`native_alert_event.py`、`native_alerts.py`，PR #1502，見下方實作紀錄）。dev 12-12 用 Container Apps job 當寄件方走過一次（不用 Logic App：訂閱沒註冊 `Microsoft.Logic`，Neal 選 job），結果見〈[第 4、5 步的 dev 實測](#step45-dev-1212)〉。12-13 Neal 核准註冊 `Microsoft.Logic`，用 Logic App 再走一次，見〈[第 5 步的 Logic App 實測](#step5-la-1213)〉。
+**狀態（12-13）：** 程式與單元測試已寫（`native_alert_event.py`、`native_alerts.py`，PR #1502，見下方實作紀錄）。dev 12-12 用 Container Apps job 當寄件方走過一次（不用 Logic App：訂閱沒註冊 `Microsoft.Logic`，Neal 選 job），結果見〈[第 4、5 步的 dev 實測](#step45-dev-1212)〉。12-13 Neal 核准註冊 `Microsoft.Logic`，用 Logic App 再走一次，見〈[第 5 步的 Logic App 實測](#step5-la-1213)〉。stage 第 73 版已含這段程式，12-13 用 Logic App 走過一次完整的出卡、允許、解除，見〈[第 5 步的 stage 實測](#stage-step5-1213)〉。
 
 - **綁定加 `senders`（允許送來的 Entra 身分 oid）**，`scopes` 與 `senders` 恰好填一個。`scopes` 是現在的 Azure Monitor 綁定，不用遷移。`senders` 收通用事件，不比對資源。
-- **順序：先驗 token、讀綁定、比對寄件者，最後才讀 body。** 綁定不存在、停用、身分不符，都回同一個 403；現在綁定不存在回 404（`native_alerts.py` 的 `receive`），身分檢查要移到讀綁定之後才能合併。`FA_ALERT_AZNS_OID` 改成選填：Azure Monitor 綁定仍要它，沒設時只收通用綁定。
+- **順序：先驗 token、讀綁定、比對寄件者，最後才讀 body。** 綁定不存在、停用、身分不符，都回同一個 403；設計當時綁定不存在回 404（`native_alerts.py` 的 `receive`；#1502 已改成同一個 403），身分檢查要移到讀綁定之後才能合併。`FA_ALERT_AZNS_OID` 改成選填：Azure Monitor 綁定仍要它，沒設時只收通用綁定。
 - **事件格式：**
   - `id`：這次投遞的 ID，用來去重（同一張工單重開要用新的 ID）。必填，1～256 字元。
   - `correlation_id`：選填，同一件事的鍵；`resolved` 用它找到要結案的事件。
@@ -344,7 +397,7 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
 - **一個綁定一次一筆。** Azure Monitor 綁定忙碌時新事件只記成 `binding_busy`，獨立工單型的來源要靠第 5 步的 503 讓轉接方重試；要真的排隊另外設計。
 - **通用入口沒有量的上限。** 每個不同的 `id` 就是一個付費的模型回合，一個綁定一次一筆只限並行，不限總量。寄件身分出問題時，主人從綁定的 `senders` 拿掉它；要按綁定設量或預算上限另外設計。
 - **一個助理一次一個回合**（`native_turns.py` 的 `execution_lock`），同時多個事件會排隊。
-- **自動放行的寫入不開觀察。** 主人設成自動放行的動作在告警回合直接執行，沒有批准卡，平台不知道要等解除。主人在 `detached` 卡上選「允許並建立規則」也一樣：這次照常觀察，之後同類修復變成自動放行，就不再觀察。
+- **自動放行的寫入不開觀察。**（[第 2 步之二](#step2b) 第 3 點先確認再決定。）主人設成自動放行的動作在告警回合直接執行，沒有批准卡，平台不知道要等解除。主人在 `detached` 卡上選「允許並建立規則」也一樣：這次照常觀察，之後同類修復變成自動放行，就不再觀察。
 - **主人在聊天裡自己要求修復**，那是主人自己的回合，平台不追蹤。
 - **改綁定指示或 skill 就改了行為。** 寫得差，查因品質就差；平台只保證信任界線與批准。
 
@@ -464,12 +517,150 @@ dev r5137（main `9984ae2c`，含 #1520）。告警回合只拿 `ALERT_EVENT_RUL
 - 證明了：刪掉舊說明之後，告警回合只靠平台的幾句規則、綁定與 Team 選用的 skill（API log 顯示這次回合，job `3f0aab9e1feb`，呼叫 `read_skill` 兩次、`read_skill_resource` 一次；讀了哪個 skill 沒記），仍然查到原因、只出一張卡、不自己執行；允許之後執行、觀察、Resolved 結案整條路走通。
 - 沒證明：Teams 結案畫面的文字；回合讀的是哪個 skill。
 
+<a id="stage-1213"></a>
+### 第 2～4 步的 stage 實測（12-13，台北時間）
+
+stage 第 73 版（main `afff2807`，#1525）。API 新 revision 健康、流量 100%，Hosted A 第 122 版。Neal 12-13 核准四項 stage 寫入：換 relay，發布、核准並讓 A 選用 sre-diagnosis，更新綁定 `1813860a`，demo VM、規則與 ARM 寫入。relay 在部署前已換成 `fa-teams-relay-stage-a` 第 4 版（image `fa-teams-relay:adr0028-ed11974e`）。Neal 不在電腦前，這次不測 Teams。
+
+**準備。**
+
+- 部署讀回：API 映像與 Hosted A 第 122 版的映像，都和部署推上去的 digest 相同。告警回合跑在 A 的 session `…d533a9d314c1`，平台回報它是第 122 版、active。環境 API 同時顯示 `needs_follow`，因為第 122 版預定的 session 還沒建立（見 ADR-0009）。B、C、D 只讀了定義。
+- sre-diagnosis 用 dev 驗過的同一份內容發布（body hash 和 dev 相同），狀態 `effective`。A 的選用從 0 個 skill 變成 1 個（上限 32）。腳本先跑 dry run，Team、skill ID 或上限和預期不符就停。
+- 綁定換成 `sre-diag-binding-7b489e9bbb031246`。內容是 dev 驗過的那份，只換資源群組與 VM 名稱，另把 VM 的遙測說明改成「沒有應用遙測」。依讀回，這台 VM 的擴充只有 MDE.Linux。
+- 告警規則用 metric：`alert-fa-adr0028-vm-demo-stage-availability`（VmAvailabilityMetric 平均 < 1，窗口 5 分鐘，每分鐘評估，自動解除）。stage 資源群組另外三條 metric 規則都停用，沒有 scheduled-query 或活動記錄規則，所以不會有別的規則搶著觸發。action group 的目標是 stage API 的綁定路徑，用 AAD 驗證。
+- 腳本在台北 15:45 到 17:30 之間拒絕啟動，避開訂閱治理自動關 VM 的時段。
+
+**流程（st1）。**
+
+時間取自來源本身：VM 狀態與規則是 Azure 讀回，卡片與回合是 API 紀錄，`powerOff` 是告警回合回覆引用的 Activity Log，允許是腳本收到回應的時間，其餘是 API log。
+
+| 時間 | 事件 |
+|---|---|
+| 13:42 | VM running，可用性連續 5 分鐘是 1.0；13:42:33 啟用規則 |
+| 13:43:35 | 開始關 VM（Activity Log 的 `powerOff`）；13:44:10 讀回 `stopped` |
+| 13:46:49 | 告警觸發（`firedDateTime`） |
+| 13:47:03 | 回合呼叫 `read_skill` 一次（API 的 `FA_TIMING`） |
+| 13:47:29 | 出一張 `detached` 卡，動作只有啟動 `vm-fa-demo-stage`，30 分鐘過期 |
+| 13:47:43 | 告警回合完成，沒有失敗 |
+| 13:48:07 | 主人 API 送 `allow_once`，回 200 |
+| 13:48:28 | 執行回合完成；13:49:09 API 記完成、送出執行結果通知；13:49:34 從 Azure 讀回 VM 是 running |
+| 13:50:03 | 事件進入 `verifying` |
+| 13:59:03 | 每分鐘的時鐘把事件記成 `resolved`（Azure Monitor 解除送到的確切時間看不到）；13:59:08 結案通知送出 |
+| 14:01 | 規則停用、VM 解除配置，兩項都讀回確認 |
+
+- 回覆先寫原因。它查了 VM 狀態、Activity Log、Resource Health 與可用性指標，找到 13:43:35 的 `powerOff`，Resource Health 記為 Customer Initiated。查不到「為什麼關機」，照實寫出。
+- 這個 Team 只選了 sre-diagnosis，所以推論那次 `read_skill` 讀的就是它。log 沒記 skill 名稱。這次沒有 `read_skill_resource`（dev ac12 有一次）。
+- 允許前腳本先讀卡，核對狀態是 pending、沒過期、只對這台 VM 做 `start`，而且沒有刪除、關機、重開、改大小或 runCommand。
+- 執行回合的回覆說它只呼叫 `start` 一次，回 202（回合紀錄沒記工具呼叫）。API 記了兩筆 `FA_DETACHED_EXECUTOR_SENT status=accepted`，相隔 0.25 秒。依程式，一筆是允許後直接送出，一筆是每分鐘的時鐘補送（`native_detached_executor.py` 的兩個呼叫點），兩者用卡片決定的同一個執行回合 ID。實際只有一個執行回合（`0e4696a1de0a`）。
+- relay 的 log 全是 200 `sent`：facts、卡片通知（`cards=1 shown=1`）、結果通知、執行結果、結案。這只證明 API 送出，不證明 Teams 畫面顯示。這次沒有 `FA_TEAMS_RELAY_DECISION`，卡上的決定只有主人 API 那一筆。
+- 結束後綁定沒有進行中的事件。本月整個訂閱 MTD 是 USD 792.70（測試前查），停損 USD 900。
+- 證明了：stage 上告警、診斷、批准卡、允許、執行、觀察、Resolved 結案整條路走通，和 dev ac12 一樣只出一張卡、不自己執行。
+- 沒證明：在 Teams 按「允許」（`/teams-relay/v1/decisions`）在 stage 會成功；卡片與結案訊息在 Teams 畫面上的樣子。
+
+<a id="stage-step5-1213"></a>
+### 第 5 步的 stage 實測（12-13，台北時間）
+
+stage 第 73 版已含第 5 步的程式（#1502），沒有新旗標擋這條路（告警入口旗標 stage 已開），所以不用發新版、不改設定。Neal 12-13 19:07 核准四件事：在 `rg-faexample-stage` 建 Logic App `la-fa-generic-event-stage`；把 `fa-alert-webhook-stage` 的 `ActionGroupsSecureWebhook` app role 指派給它的身分（Entra 寫入）；在助理 A 建通用綁定；付費彩排一次，用主人身分允許啟動 `vm-fa-demo-stage` 的卡。`Microsoft.Logic` 在同一個訂閱 12-13 已註冊。Neal 不在電腦前，這次不測 Teams。
+
+- Logic App 照 dev 那台做：HTTP 觸發，用系統指派身分取 stage audience 的 token，把事件 POST 到綁定路徑，不重試，把 FA 的狀態碼與 body 原樣回給觸發方。網址與 audience 從 `deploy/stage/stage.json` 和 stage API 位址讀，建完讀回定義核對。
+- 綁定 `200c9bb1` 的寄件者只有這台 Logic App，對話沿用 Azure Monitor 綁定 `1813860a` 的那個。指示由 `1813860a` 改寫：事件的 `details` 是不可信資料，能處理的資源只有 `vm-fa-demo-stage`，事件說的是其他資源就只查、只回報，寫入只能 `start` 而且要主人批准。轉成 JSON 字串是 1,766 bytes，上限 8,192。
+- 開跑前確認：Azure Monitor 的可用性規則停用、`1813860a` 沒有進行中的事件、不在 15:45～17:30（MCAPS 關機時段）、本月整個訂閱 MTD 低於 USD 880。名稱含 5xx 的告警規則只有 dev 資源群組那條，stage 資源群組的四條規則都停用（12-13 約 18:55 用 `az resource list` 依名稱讀回）；這次也不測忙碌的 503。
+
+時間取自 stage API log（`FA_*`）；腳本自己的動作（建資源、送事件、按允許、收尾）用腳本的時間；關機時間是回覆引用的 Activity Log：
+
+| 時間 | 經過 |
+|---|---|
+| 19:09 | Logic App 建好，定義讀回相符 |
+| 19:10 | app role 指派（`createdDateTime` 11:10:13Z） |
+| 19:10:39 | 送到不存在的綁定：403 `ALERT_SOURCE_DENIED`，log `reason=missing`。這只證明 stage 收下這個 token，角色要等下一項 |
+| 19:11 | 綁定 `200c9bb1` 建立並讀回 |
+| 19:11:45 | 送一則沒有 `id` 的事件：422 `BEHAVIOR_INVALID_REQUEST`。入口先驗 token、讀綁定、比對寄件者（含角色），最後才讀 body，所以 422 證明前面都過了；沒開回合 |
+| 19:12 | MTD USD 808.49 |
+| 19:15:42 | VM 關機（Activity Log 的 `powerOff`） |
+| 19:16:15 | Logic App 送模擬工單 `INC-STAGE-12131912`（`id` `st5-12131912-1`）：202 `outcome=dispatch` |
+| 19:16:17 | 回合已在跑：Hosted 開始呼叫 API（`FA_TIMING`，job `4c88b6573498`）；19:16:24 facts relay 200；19:16:30 呼叫 `read_skill` 一次；19:17:04 時鐘讀到 `started` |
+| 19:17:14 | 卡片通知 relay 200（`cards=1 shown=1`） |
+| 19:17:27～19:17:33 | 回合結束（`FA_RESULT_NOTICE` 到 `api_result`），一張 `detached` 卡，只對 `rg-faexample-stage` 的 `vm-fa-demo-stage` 做 `start`，19:47 過期 |
+| 19:17:44 | 讀卡核對後，主人 API 送 `allow_once`，200 |
+| 19:17:49 | `FA_DETACHED_EXECUTOR_SENT status=accepted`（`accepted` 這次只有一筆） |
+| 19:18:04 | 事件 `proposed`（`cards=1`）；19:18:09 結果通知 relay 200 |
+| 19:18:15 | 執行回合完成（執行器 request `c8a0b1414e0b`），執行結果 relay 200；VM running |
+| 19:19:04 | 事件進入 `verifying`（`from=cards`） |
+| 19:19:44 | Logic App 送同一張工單的 `resolved`（`id` `st5-12131912-2`）：202 `outcome=resolved` |
+| 19:20:03 | 時鐘把事件記成 `resolved`；19:20:07 結案通知 relay 200 |
+| 19:22 | Logic App 改成 Disabled，VM 解除配置，兩項都讀回確認 |
+
+- 回覆先寫原因：19:15:42 的 `powerOff`（Activity Log，附 correlation ID）、Resource Health 的「Stopped by user」、Instance View 的 `stopped`，也寫出工單在關機之後才開。沒驗證的部分照實列出：有效網路規則、客體 OS、應用遙測、CPU 指標沒有資料點。查不到為什麼關機，就照實寫出。依綁定的背景判斷不是要保留的關機，只開一張卡，沒有重送，也沒有自稱已解決。
+- 腳本等 log 出現 `state=verifying` 才送 `resolved`；太早送會記成解除在處置之前。
+- log 在 19:18:04.346 有一筆 `BEHAVIOR_REQUEST_FAILED`（`BEHAVIOR_CONFLICT`），比 `state=proposed` 早 3 毫秒；那個 request ID 不是事件也不是卡片的，來源沒查出來。之後只有一張卡、一個執行回合，事件照常結案，看不到影響。
+- 證明了：通用事件從外部經 Logic App 進來，和 Azure Monitor 那條路一樣走完診斷、批准卡、允許、執行、觀察、以 `correlation_id` 解除結案。這條組合之前只有一半有單元測試：`test_native_alert_generic_event.py` 的 `watched_generic` 先送事件、跑完回合，再手動種下 `verifying`，測解除與重開；通用事件出卡、允許到執行這段沒有測試，dev 第 5 步的綁定只查不寫，也沒出過卡。
+- 沒證明：在 Teams 按「允許」；Teams 畫面。依程式（`native_result_notice.py` 的 `ALERT_UNNAMED`），通用事件的結果通知標題是「告警「未命名規則」（觸發）處理結果：」，畫面沒看。這是第 5 步實作紀錄裡的已知缺口，還沒處理。
+- 留在 stage：Logic App `Disabled`；綁定 `200c9bb1` 仍啟用，但只收這台 Logic App，它停用時沒有人能送進來；app role 指派留著；VM 解除配置。demo 時要把 Logic App 改回 `Enabled`，這是 stage 寫入。
+- 花費：測試前 MTD USD 808.49，測試後（19:44 查）USD 814.11，停損 USD 900。報表可能還沒算進當晚的用量。
+- 測試腳本與各步讀回記在測試機的 `fa-e2e-stage-1213`（不進 repo）。
+
+<a id="step2b-dev-1214"></a>
+### 第 2 步之二的 dev 實測（12-14，台北時間）
+
+dev r5138（main `bfa5f1b5`，含 #1530、#1531，不含 #1532），助理 A 在 Hosted 第 287 版（image `f2ae218d`），模型 gpt-6.1-sol。
+
+**情境。**
+- 在 `vm-fa-demo2` 裡用 `systemd-run` 開兩個空轉程序（`report-reindex-1`、`-2`），CPU 到 99.7%。
+- 告警用 `alert-fa-demo2-cpu-2b`（平均 CPU > 60%，5 分鐘窗口）。原本的 `-sk2` 12-10 觸發後一直沒解除（VM 關機沒有數值），Azure Monitor 不會再對它發新告警，所以照它的設定另建一條。
+- 綁定 `b1eaba1f` 換成也允許對這台 VM 用 `runCommand` 的版本，測完換回原內容（`adr0028-2b-binding-002`）。
+
+**結果：告警到解除 13 分鐘，主人沒有打字。**
+
+| 時間 | 事件 |
+|---|---|
+| 12:28:56 | Azure Monitor 觸發，12:29:04 開告警回合 |
+| 12:30:16 | 第 1 張卡（只讀查證：CPU、程序、cgroup）通知送出 |
+| 12:30:47 | 腳本經主人 API 允許第 1 張卡 |
+| 12:31:50 | 第 1 張卡的執行回合出第 2 張卡（只讀：兩個服務的定義、狀態、journal） |
+| 12:32:09 | 第 1 張卡的執行回合回報送出 |
+| 12:32:19 | 在 Teams 按允許第 2 張卡 |
+| 12:33:32 | 第 2 張卡的執行回合出第 3 張卡（修復：核對 PID、cgroup、命令後送 `TERM`，再量 CPU） |
+| 12:33:54 | 在 Teams 按允許第 3 張卡（第 2 張卡的執行回合還沒結束） |
+| 12:34:11 | 第 2 張卡的執行回合回報送出；第 3 張卡的執行回合接著開始 |
+| 12:36:10 | 修復回報說兩個程序已結束，3 秒採樣 CPU 0.50%，不宣告解除 |
+| 12:37:04 | 事件進入等待解除（`verifying`） |
+| 12:42:03 | Azure Monitor 送「解除」，事件結案，12:42:09 結案通知送出 |
+
+- 第 2、3 張卡的決定 request ID 是 `td-` 開頭。這是 Teams relay 用聊天室與按鈕訊息組出的 ID（`native_teams_relay.py`），所以是在 Teams 按的。
+- 同一回合沒有出兩張卡。第 1 張卡的執行回合判斷證據不夠，先出第二張只讀卡，沒有直接提修復。
+- 每張卡都在前一張卡的執行回合裡開出，事件一直停在「待批准」，到修復執行完才等解除。
+- 第 3 張卡在第 2 張卡的執行回合結束前就被允許，也就是「太快按允許」。Responses lane 上第 3 個執行回合排在後面，結束後才開始。回報標題這次沒有核對。
+- 新卡通知比執行回合的回報早 19 秒（第 2 張）與 39 秒（第 3 張）。第 3 張卡是在回報送出前就被允許的，卡上列出了完整腳本。
+
+**其他。**
+- 修復回合想讀告警狀態，ARM 回 `AuthorizationFailed`，因為工具身分 `fa-arm-demo` 沒有 `Microsoft.AlertsManagement/alerts/read`。權限沒改；FA 照樣等 Azure Monitor 的解除才結案。
+- 腳本收尾的「停空轉程序」因為路徑寫錯沒跑到；修復已經停掉程序，VM 也解除配置了，沒有影響。
+- 留在 dev：`alert-fa-demo2-cpu-2b` 停用、門檻改回 0；`-sk2` 停用、門檻 0；VM 解除配置；綁定是原內容。
+- 花費：測試前 MTD USD 835.19（11 點多查），測試後的查詢被限流（429），沒讀到。
+- 測試腳本與讀回在測試機的 `fa-e2e`（不進 repo）。
+
+**重跑（r5139，main `a9d62334`，含 #1532；Hosted 第 288 版，image `93ea3a2f`）。** 情境同上，三張卡都在 Teams 按允許（決定 ID 都是 `td-` 開頭）。
+
+| 時間 | 事件 |
+|---|---|
+| 13:26:39 | 告警送進 FA，13:27:55 第 1 張卡（只讀查證）通知送出 |
+| 13:28:17 | 允許第 1 張卡（告警回合 13:28:06 已結束） |
+| 13:29:51 | 第 1 張卡的執行回合出第 2 張卡（只讀），13:30:09 回報送出，13:30:29 允許 |
+| 13:31:39 | 第 2 張卡的執行回合出第 3 張卡（修復），13:32:11 回報送出，13:32:30 允許 |
+| 13:34:09 | 修復回報說兩個服務已停，5 秒採樣 CPU 10.67%，不宣告解除 |
+| 13:35:04 | 事件進入等待解除 |
+| 13:42:04 | Azure Monitor 送「解除」，事件結案，13:42:08 結案通知送出 |
+
+- 告警到解除 16 分鐘。三張卡都是在回報送出之後才允許，這次沒有太快按允許。
+- 新卡通知比回報早 18 秒（第 2 張）與 32 秒（第 3 張）。
+- 收尾全部完成。空轉程序已停，規則停用、門檻 0，VM 解除配置，綁定換回原內容（`adr0028-2b-binding-004`）。
+
 ## 驗證（核准、實作後，各步各自）
 
 - 第 2 步：原型的四個測試轉成正式測試；補 toolbox 直接 MCP 工具、同一回合同一動作只開一張卡（不同事件各一張）、執行回合裡其他要批准的呼叫被拒、API 關卡後 `/authorize` 被拒、`detached` 卡送到 Teams、接手時不關卡、助理間傳話與委派不走 `detached`、執行失敗與結果不明、卡片與授權過期、允許後當機重送只開一個回合、事件結束時關卡；dev 真模型跑 VM、AKS、Container App 各一次（一張卡、按一次）。
 - 第 3 步：刪除後所有通知與 Teams 結果不再依賴回覆格式；沒有批准卡的告警不開觀察。
 - 第 4 步：既有綁定 hash 不變；skill 被停用時下一則告警結束並通知（不卡住）；送出前失敗的事件會結束並通知；dev 用新指示加 skill 各跑一次，品質與搬家前相當；量綁定指示的大小。
-- 第 5 步：通用綁定忙碌回 503，空出來後同一個 `id` 重送會開回合；寄件者不符、綁定不存在、綁定停用回完全相同的 403，而且都在讀 body 之前；同一 `correlation_id` 先建立、解除、再用新 `id` 重開會開新事件；`details` 含 null 與小數能存；dev 用一個 Logic App 走一次（需 Neal 批准 app role 指派；12-13 已走，見〈[第 5 步的 Logic App 實測](#step5-la-1213)〉）。
+- 第 5 步：通用綁定忙碌回 503，空出來後同一個 `id` 重送會開回合；寄件者不符、綁定不存在、綁定停用回完全相同的 403，而且都在讀 body 之前；同一 `correlation_id` 先建立、解除、再用新 `id` 重開會開新事件；`details` 含 null 與小數能存；dev 用一個 Logic App 走一次（需 Neal 批准 app role 指派；12-13 已走，見〈[第 5 步的 Logic App 實測](#step5-la-1213)〉）。stage 12-13 也走過，含出卡與以 `correlation_id` 解除（〈[第 5 步的 stage 實測](#stage-step5-1213)〉）。
 
 ## 審查紀錄
 

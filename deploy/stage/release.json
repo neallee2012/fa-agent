@@ -1,1 +1,1 @@
-{"version":"2026.12.14-73","milestone":"第 73 版：重開第 72 版（#1521 少了 public-sync 指紋，未部署）。ADR-0028 第 3、4 步上 stage。告警修復改走批准卡（Hosted FA_NATIVE_HITL_DETACHED、API FA_NATIVE_HITL_DETACHED_EXECUTOR），建議卡與讀回覆文字已刪，告警回合只拿平台的幾句規則；開事件觀察 30 分鐘（FA_ALERT_VERIFY_WINDOW_MINUTES）；FA_ALERT_SUGGESTION_CARD 留在設定（Neal 12-13）"}
+{"version":"2026.12.14-74","milestone":"第 74 版：ADR-0028 第 2 步之二上 stage。核准後接著處理：執行回合跑完卡上動作後可再出新卡，事件看到所有卡，執行過不等於修好、等 Azure Monitor 解除；Teams 一對一批准卡列出工具、目標與參數；接續回合在卡用過後照常出卡（#1528、#1530～#1532）。不改 stage.json，通知順序不改（Neal 12-14）"}

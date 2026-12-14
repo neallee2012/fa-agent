@@ -218,6 +218,28 @@ def test_a_spent_card_no_longer_blocks_a_new_one(hitl, spent):
     assert again["pending_id"] == fresh["pending_id"]
 
 
+def test_a_carried_card_still_says_it_is_spent_after_its_allow_window(hitl):
+    """A continuation may re-call the card's action long after the owner's click: it must learn the card is spent,
+    not that it expired, or its runtime never lets it propose the next change."""
+    c = hitl
+    command, card = raise_card(c)
+    decide(c, card)
+    assert carry(c, command, reference(command, card), "first").status_code == 200
+    c.now += CARD
+    error(carry(c, command, reference(command, card), "late"), 409, "NATIVE_HITL_ALREADY_AUTHORIZED")
+
+
+def test_a_carried_card_closed_as_effect_unknown_still_says_it_is_spent(hitl):
+    c = hitl
+    command, card = raise_card(c)
+    decide(c, card)
+    assert carry(c, command, reference(command, card), "first").status_code == 200
+    assert post(c, "/observations", NativeHitlClose(
+        request_id="close-unknown", pending_id=card["pending_id"], pending_digest=card["pending_digest"],
+        status="effect_unknown"), c.agent).status_code == 200
+    error(carry(c, command, reference(command, card), "again"), 409, "NATIVE_HITL_ALREADY_AUTHORIZED")
+
+
 def test_the_allow_window_counts_from_the_owners_click(hitl):
     c = hitl
     start = c.now

@@ -629,8 +629,8 @@ class NativeHitlRuntime:
         # ADR-0028 step 2: only an alert or scheduled turn has no one to wait for; an Agent's or a child's turn still
         # waits inside the work that asked for it. Questions and Connect cards keep self.wait.
         self.detach = context.receipt.routine is not None and os.environ.get(DETACHED_ENV) == "1"
-        # An executor turn carries out the one action its owner allowed on a detached card, and nothing else that
-        # needs approval; used says this run authorized it.
+        # An executor turn carries out the one action its owner allowed on a detached card first; only once it is
+        # authorized (used) may another call that needs approval raise a card (ADR-0028 step 2b).
         self.carry = None if context.receipt.routine is None else context.receipt.routine.executes
         self._card, self.used = None, False
         # A plain comparison, not card_notice_enabled: an optional report never fails a turn, and sync already
@@ -835,8 +835,8 @@ class NativeHitlRuntime:
                 await self._save(call, call.claim.record.hitl.model_copy(update={"phase": "ready"}))
                 return rules, review, view
             if view is None:
-                if self.carry is not None:
-                    raise Problem(409, "NATIVE_HITL_CARRY_ONLY", "an executor turn runs only its card's action")
+                if self.carry is not None and not self.used:
+                    raise Problem(409, "NATIVE_HITL_CARRY_ONLY", "an executor turn runs its card's action first")
                 command = NativeHitlPendingCreate(
                     request_id=material_digest({"kind": "hitl-pending", "action": call.action.sha256,
                                                 "review": review.model_dump(mode="json")}),
@@ -924,6 +924,10 @@ class NativeHitlRuntime:
                 attempts += 1
                 if error.body["error"]["code"] == "NATIVE_HITL_RULES_CHANGED" and attempts < RULES_CHANGED_ATTEMPTS:
                     continue
+                # A continuation of an executor turn whose earlier attempt carried the card: the card is spent, so
+                # the work goes on from here as after this run's own carry (ADR-0028 step 2b).
+                if call.carried is not None and error.body["error"]["code"] == "NATIVE_HITL_ALREADY_AUTHORIZED":
+                    self.used = True
                 raise
             authorization = NativeHitlAuthorization.model_validate_json(json.dumps(result["authorization"]))
             if (authorization.call != call.action.call or authorization.action_digest != call.action.sha256
@@ -931,11 +935,11 @@ class NativeHitlRuntime:
                     or authorization.approval != command.approval or authorization.detached != command.detached
                     or self.clock() >= authorization.expires_at):
                 raise Problem(409, "NATIVE_HITL_ACTION_CHANGED", "authorization does not match the live original claim")
+            self.used = self.used or call.carried is not None
             await self._active()
             await self._save(call, call.claim.record.hitl.model_copy(
                 update={"authorization": authorization, "phase": "dispatched"}))
             call.dispatched = True
-            self.used = self.used or call.carried is not None
             return
 
     async def permission(self, request, invocation):

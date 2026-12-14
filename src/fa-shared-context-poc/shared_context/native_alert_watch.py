@@ -181,18 +181,20 @@ def card_fate(status, now, card_expires, grant_expires, used, done, followed_unt
 
 def card_step(fates, resolved):
     """The state an incident waiting on its cards moves to (``proposed`` stays): a call in flight is never ended under;
-    one whose effect is unknown goes to the owner, even beside one that ran; a card that ran starts the wait for the
-    source; then the source's Resolved, an open card, and last how every card ended without running."""
+    one whose effect is unknown goes to the owner, even beside one that ran; a card still open keeps it waiting until
+    the source's Resolved (ADR-0028 step 2b: a card that ran is not the fix, so a card raised after it still counts);
+    with none open, a card that ran starts the wait for the source; then Resolved, and last how every card ended
+    without running."""
     if "running" in fates:
         return "proposed"
     if "uncertain" in fates:
         return "escalated"
+    if "waiting" in fates and not resolved:
+        return "proposed"
     if "executed" in fates:
         return "verifying"
     if resolved:
         return "resolved"
-    if "waiting" in fates:
-        return "proposed"
     if all(fate == "denied" for fate in fates):
         return "rejected"
     return "not_run" if "unrun" in fates else "expired"

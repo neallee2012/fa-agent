@@ -322,7 +322,7 @@ def test_approval_codes_and_a_decision_result_come_before_earlier_replies(chat):
     assert chat.post("act-2", "寄信？").json()["state"] == "running"
     chat.hitl.card("a" * 64, rid("act-2"))
     asking = chat.post("act-2", "寄信？").json()
-    assert asking == {"state": "needs_approval", "text": f"{BUTTONS}\n\n——\n{HEADING}\n「今天的待辦？」\n三件事。",
+    assert asking == {"state": "needs_approval", "text": f"{BUTTONS}\n\n（代碼 301355）\n工具：shell\n目標：workspace\n參數：{{}}\n\n——\n{HEADING}\n「今天的待辦？」\n三件事。",
                       "confirm": [rid("act-1")],
                       # The approval buttons are on by default (2026-12-08), for this message's own turn only.
                       "approvals": [{"code": "301355", "summary": "（shell）"}]}

@@ -1143,6 +1143,11 @@ class NativeHitlService:
                 or original.call.conversation_id != command.action.call.conversation_id
                 or original.detached_sha256 != command.action.detached_sha256):
             raise Problem(409, "NATIVE_HITL_ACTION_CHANGED", "a detached approval carries only its own tool and arguments")
+        # Spent is answered first: the use row exists only after an allowed carry, and a continuation re-calling a
+        # card it carried long ago, or one closed as effect_unknown since, must learn that it is spent.
+        use = hitl_key("detached-use", principal.tenant_id, principal.team, held)
+        if rows[use] is not None:
+            raise Problem(409, "NATIVE_HITL_ALREADY_AUTHORIZED", "this detached approval already carried one call")
         state = _record(rows, hitl_key("state", principal.tenant_id, principal.team, held), _State)
         if state.status != "allow":
             raise Problem(403, "NATIVE_HITL_PERMISSION_REQUIRED", "the owner did not allow this detached card")
@@ -1152,9 +1157,6 @@ class NativeHitlService:
             raise Problem(409, "NATIVE_HITL_RECORD_INVALID", "the saved grant differs from the detached card")
         if now >= grant.expires_at:
             raise Problem(410, "NATIVE_HITL_EXPIRED", "the detached decision has expired")
-        use = hitl_key("detached-use", principal.tenant_id, principal.team, held)
-        if rows[use] is not None:
-            raise Problem(409, "NATIVE_HITL_ALREADY_AUTHORIZED", "this detached approval already carried one call")
         marker = _State(**_team_scope(principal), pending_id=held, status="allow", decision_id=state.decision_id)
         return grant_id, grant.expires_at, _write(use, marker, "create")
 

@@ -1,7 +1,7 @@
 # CURRENT-STATE — FA 開工摘要
 
 > **非權威快照**；先讀 AGENTS 與本檔，再按需讀來源。[維護規範](../CONVENTIONS.md#8-current-state)：60行／UTF-8 8KiB內。
-> 2026-12-12（+08）；核對origin/main `359757fc`（#1518）；stage是第71版（2026.12.05-71）。**第58版起存超過4個skill（或模板超8192 bytes、catalog超4096 bytes）後不能退回第57版前的image**（Neal 11-23同意）；56版起刪除後API不能退回56版前。API只送v3、閘門武裝，GUARD="1"（不能關、不退版）。
+> 2026-12-14（+08）；核對origin/main `7563b12b`（#1527）；stage是第73版（2026.12.14-73）。**第58版起存超過4個skill（或模板超8192 bytes、catalog超4096 bytes）後不能退回第57版前的image**（Neal 11-23同意）；56版起刪除後API不能退回56版前；73版起stage API不能退回73版前（卡片事件）。API只送v3、閘門武裝，GUARD="1"（不能關、不退版）。
 > 本文不是操作批准；原資料、回條、unknown與費用上限以來源為準。
 
 ## 現在在哪
@@ -45,7 +45,7 @@
 | 第61～64版未驗證 | 原文移到[紀錄](../progress.md#current-state-trim-1209)；仍未結案。 |
 | WebIQ只留toolbox | dev三步都做完（[步驟](../../deploy/README.md#dev-webiq-env-removal)）；stage沒做。 |
 | 排程接原對話 | Neal 12-01（[說明](../../src/fa-shared-context-poc/README.md#native-routine-same-conversation)）；dev 12-01原對話無人值守跑1次、`never`不出卡（[紀錄](../progress.md#sre-gap-1201)）；12-02 A接原對話InputTokens約2.8倍、無429；B撞TPM（見下一步2）。 |
-| SRE對照 | [0018](../adr/0018-alert-ingress-push.md)入口dev、stage已開；0017、知識庫待Neal；[0023](../adr/0023-alert-incident-lifecycle.md)resolved-only dev r5127測過（[紀錄](../progress.md#alert-e2e-1210)）；stage先換relay再上API。[0028](../adr/0028-sre-as-application.md)已核准；第2～5步dev實測過（[2](../adr/0028-sre-as-application.md#teams-dev-1212)、[3](../adr/0028-sre-as-application.md#step3-dev-1212)、[4、5](../adr/0028-sre-as-application.md#step45-dev-1212)）；stage待release |
+| SRE對照 | [0018](../adr/0018-alert-ingress-push.md)入口dev、stage已開；0017、知識庫待Neal；[0028](../adr/0028-sre-as-application.md)已核准；第2～5步dev、stage跑通（[stage](../adr/0028-sre-as-application.md#stage-1213)）；[2之二](../adr/0028-sre-as-application.md#step2b)[dev跑通](../adr/0028-sre-as-application.md#step2b-dev-1214)，待release；demo常開；12-15demo |
 | [ADR-0027](../adr/0027-connectors-per-turn.md) | Neal 12-08 connector每回合取，dev已驗。 |
 | 接手必知（未修） | `native_turns.py`回合尾巴：Hosted存檔後才標completed（manual／diag／委派等回合先停SDK，上限約15秒，auto不停）；#916已合，dev沒碰到競態。 |
 | 開放項目 | 較早9項見[清單](../progress.md#current-state-trim-1116)；發布記send RTT p50／p95。 |

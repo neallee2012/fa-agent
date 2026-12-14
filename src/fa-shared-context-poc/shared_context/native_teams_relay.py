@@ -59,6 +59,7 @@ import logging
 import os
 import re
 import time
+import unicodedata
 from datetime import datetime, timezone
 from functools import partial
 from typing import Annotated, Literal
@@ -192,6 +193,7 @@ TEXT = {
     "background_workbench": "這一步需要你批准，請到工作台處理。",
     "approval_again": "這一輪又有一步需要你批准，內容和代碼會另外送到這裡；也可以到工作台處理。",
     "approval_buttons": "這一步需要你批准，請按下面卡片的「允許」或「拒絕」；卡片沒出現時，請到工作台處理。",
+    "detail_workbench": "完整的工具、目標與參數請到工作台查看。",
     "no_chat": "找不到這段對話的待批准項目，請到工作台處理。",
     "no_card": "這個代碼沒有對應的待批准項目（可能已處理或過期）。",
     "duplicate": "代碼重複，請到工作台處理。",
@@ -351,6 +353,8 @@ class RelayAckResult(WireModel):
 class RelayApproval(WireModel):
     code: Annotated[str, Field(pattern=r"^[0-9]{6}$")]
     summary: str
+    # Never sent: the relay's model has no such field; the text that points at the buttons lists it instead.
+    detail: str = Field("", exclude=True)
 
 
 class RelayReply(WireModel):
@@ -377,7 +381,8 @@ class RelayReply(WireModel):
     workbench_url: str | None = Field(default=None, exclude_if=lambda value: value is None)
     # ``FA_TEAMS_RELAY_APPROVAL_BUTTONS``: only on a reply of this message's own turn (never a carried earlier one), the
     # interactive cards in ``text``'s order. To a relay that acknowledges (a one-to-one chat, which shows the buttons)
-    # ``text`` then only points at the cards; otherwise it keeps the command pairs.
+    # ``text`` then points at the cards and lists what each would run (Neal 2026-12-14); otherwise it keeps the command
+    # pairs.
     approvals: tuple[RelayApproval, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -452,6 +457,29 @@ def _decision_id(pid, command, revision, etag):
     """One decision ID per Teams message and rules version: polls repeat it, a rules change or a message typed again
     makes a new one."""
     return _id("td-", pid, command.chat_id, command.activity_id, command.choice, str(revision), etag or "")
+
+
+def visible(value):
+    """The relay's escaping: control, format and line/paragraph separator characters written as ``\\uXXXX`` (each
+    grows to six characters)."""
+    return "".join(f"\\u{ord(char):04x}" if unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"} else char
+                   for char in value)
+
+
+def shown_arguments(card):
+    """The arguments as canonical JSON (``canonical_bytes``): the exact material the card's digest binds."""
+    return json.dumps(card.arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+# The cards' details of one reply together stay within this many UTF-16 bytes, so with the rest of its text the reply
+# stays within ``REPLY_UTF16_BYTES``; a card past what is left points at the workbench.
+DETAILS_UTF16_BYTES = 16_000
+
+
+def _detail(action):
+    """What the owner approves, as the card notice shows it (ADR-0020 §3 「看得見」), escaped the same way."""
+    return (f"工具：{visible(action.tool)}\n目標：{visible(action.target)}\n"
+            f"參數：{visible(shown_arguments(action))}")
 
 
 def _summary(pending):
@@ -1068,9 +1096,10 @@ class TeamsRelay:
         if not catch_up or reply.state == "refused":
             return reply
         if reply.state == "needs_approval" and reply.approvals and len(reply.approvals) <= RELAY_BUTTON_CARDS:
-            # A one-to-one chat (``catch_up``) gets a button card per listed approval right after this text, each
-            # naming the step and its code, so the text no longer repeats them (Neal 2026-12-08).
-            reply = reply.model_copy(update={"text": TEXT["approval_buttons"]})
+            # A one-to-one chat (``catch_up``) gets a button card per listed approval right after this text, so the
+            # text drops the typed commands (Neal 2026-12-08) but still shows what each code would run (Neal 2026-12-14).
+            reply = reply.model_copy(update={"text": "\n\n".join([TEXT["approval_buttons"], *(
+                f"（代碼 {item.code}）\n{item.detail}" for item in reply.approvals if item.detail)])})
         now = int(self.clock())
         recorded = True
         if main_rid is not None and not main_done:
@@ -1276,8 +1305,9 @@ class TeamsRelay:
         if waiting != "needs_approval":
             return RelayReply(state="running", text=TEXT["running"]) if waiting is None else RelayReply(
                 state="needs_approval", text=TEXT[waiting])
-        cards = self._approvals(owner, original)
-        approvals = tuple(RelayApproval(code=code, summary=summary) for code, summary in cards or ())
+        cards = self._approvals(owner, original, DETAILS_UTF16_BYTES if personal else None)
+        approvals = tuple(RelayApproval(code=code, summary=summary, detail=detail)
+                          for code, summary, detail in cards or ())
         return RelayReply(state="needs_approval", text=_approval_text(cards),
                           approvals=approvals if self.approval_buttons and approvals else None)
 
@@ -1351,10 +1381,11 @@ class TeamsRelay:
             return False
         return True
 
-    def _approvals(self, owner, original):
-        """``(code, summary)`` of each open interactive approval card on this turn; routine cards stay workbench-only.
-        None when one is a background or detached card: its code is shown only in its notice, with the card's full
-        content (ADR-0020 §3)."""
+    def _approvals(self, owner, original, details=None):
+        """``(code, summary, detail)`` of each open interactive approval card on this turn; routine cards stay
+        workbench-only. None when one is a background or detached card: its code is shown only in its notice, with the
+        card's full content (ADR-0020 §3). ``details``: the UTF-16 bytes the cards' details may take together (Neal
+        2026-12-14, a one-to-one chat only); a card past what is left points at the workbench; None: no details."""
         query = NativeHitlPendingQuery(turn=NativeHitlTurn(
             agent_id=original.agent_id, conversation_id=original.conversation_id, request_id=original.request_id))
         cards = []
@@ -1365,7 +1396,13 @@ class TeamsRelay:
                 continue
             if self.card_notice and pending.command.wait in NOTICE_WAITS:
                 return None
-            cards.append((approval_code(pid), _summary(pending)))
+            detail = ""
+            if details is not None:
+                detail = _detail(pending.command.action)
+                if _size(detail) > details:
+                    detail = TEXT["detail_workbench"]
+                details -= _size(detail)
+            cards.append((approval_code(pid), _summary(pending), detail))
         return cards
 
 
@@ -1385,8 +1422,9 @@ def _approval_text(cards):
     """One command pair per card of ``TeamsRelay._approvals``."""
     if cards is None:
         return TEXT["approval_again"]
-    return "\n".join(f"這一步需要你批准{summary}。允許請回覆「允許 {code}」，拒絕請回覆「拒絕 {code}」；也可以到工作台處理。"
-                     for code, summary in cards) or TEXT["approval_workbench"]
+    return "\n".join(f"這一步需要你批准{summary}。" + (f"\n{detail}\n" if detail else "")
+                     + f"允許請回覆「允許 {code}」，拒絕請回覆「拒絕 {code}」；也可以到工作台處理。"
+                     for code, summary, detail in cards) or TEXT["approval_workbench"]
 
 
 def _available(entry, key, now):

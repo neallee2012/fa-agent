@@ -22,14 +22,15 @@ from typing import Literal
 from pydantic import Field, ValidationError
 
 from .behavior_native_turn_wire import (
-    FailureCode, NativeAgentCommand, NativeConversationRead, NativeRead, NativeRoutineSubmit,
+    FailureCode, NativeAgentCommand, NativeConversationRead, NativeRead, NativeRoutineSubmit, continuation_request_id,
 )
 from .behavior_operations import control_key
 from .behavior_store import ControlChanges, ControlRequest, ControlWrite
 from .behavior_wire import WireModel
 from .errors import Problem
 from .native_hitl import OPEN_CARD_PREFIX, _OpenCard, _State
-from .native_hitl_wire import NativeHitlOnceGrant, NativeHitlPending, hitl_key
+from .native_continuation_wire import MAX_AUTOMATIC_CONTINUATIONS
+from .native_hitl_wire import NativeHitlOnceGrant, NativeHitlPending, NativeHitlTurn, hitl_key
 from .native_routine_wire import NativeDetachedCard, NativeRoutineCurrent, native_executor_request_id
 
 EXECUTOR_ENV = "FA_NATIVE_HITL_DETACHED_EXECUTOR"
@@ -54,8 +55,8 @@ def executor_content(action):
     """The executor turn's message: the card's exact tool, target and arguments; None when it cannot be sent."""
     shown = json.dumps({"tool": action.tool, "target": action.target, "arguments": action.arguments},
                        ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    content = ("主人已在批准卡上允許下面這一個動作。照這個工具、目標與參數呼叫一次，回報結果；"
-               "不要改參數，也不要做其他要批准的事。\n" + shown)
+    content = ("主人已在批准卡上允許下面這一個動作。先照這個工具、目標與參數呼叫一次（不要改參數），"
+               "再依結果接著處理這段對話；之後要批准的動作照常用工具提出。\n" + shown)
     try:
         return NativeAgentCommand(request_id="size-check", content=content).content
     except ValidationError:
@@ -132,6 +133,19 @@ class DetachedExecutor:
         followed = pending.expires_at + LOOKBACK_WINDOWS * timedelta(seconds=self.hitl.wait_seconds["detached"])
         return card_fate(state.status, self.hitl._now(), pending.expires_at, None if grant is None else grant.expires_at,
                          used, None if done is None else done.status, followed)
+
+    def raised(self, pid):
+        """ADR-0028 step 2b: the detached cards card ``pid``'s executor turn and its continuations raised, in order;
+        read from their turn index rows only, so () before that turn raised any. A continuation's card is found too, so
+        once its incident ended (a handed-off executor turn is ``uncertain``) ``card_ended`` still refuses it."""
+        pending = self.hitl._load(self.store.read_record(pid), pid, NativeHitlPending)
+        call = pending.command.action.call
+        root = native_executor_request_id(pending.tenant_id, pending.team_id, call.agent_id, pid)
+        rids = (root, *(continuation_request_id(call.agent_id, call.conversation_id, root, attempt)
+                        for attempt in range(1, MAX_AUTOMATIC_CONTINUATIONS + 1)))
+        return tuple(card for rid in rids for card in self.hitl.detached_cards(
+            pending.tenant_id, pending.team_id,
+            NativeHitlTurn(agent_id=call.agent_id, conversation_id=call.conversation_id, request_id=rid)))
 
     # --- sending ---
 
@@ -244,7 +258,8 @@ class DetachedExecutor:
         if content is None:  # a card saved before the executor's /pending bound
             raise Problem(413, "NATIVE_HITL_CARD_TOO_LARGE", "the card's action does not fit one turn's message")
         first, _ = NativeTurnGateway._invoke(client, NativeRead(request_id=action.call.request_id))
-        if first.routine is None or first.routine.executes is not None:
+        # An executor turn's own card (ADR-0028 step 2b) opens the next one: its routine with this card in executes.
+        if first.routine is None:
             raise Problem(409, "NATIVE_ROUTINE_INVALID", "a detached card comes only from an unattended original turn")
         routine = first.routine.model_copy(update={
             "executes": NativeDetachedCard(pending_id=view.approval.pending_id,

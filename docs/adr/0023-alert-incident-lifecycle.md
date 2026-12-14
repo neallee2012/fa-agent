@@ -54,7 +54,7 @@ proposed ─┬─ 主人按建議卡 ─► 追問回合：只呼叫那一個�
 | 再修一次 | 一律是新的提案和新的卡片；觀察本身絕不寫入 | 本合約 |
 | 重送、重啟、兩個副本 | 每個轉換是 watch 列的一個 CAS，request ID 由轉換本身決定（追問回合 RID；到期用 `fix_rid`＋`deadline`；通知用 `fix_rid`＋狀態＋追問回合 RID），重放不會再改；結案通知各自一列 `ResultNotice`，只送成功一次 | `_watch_change`、`ResultEvents._send_text` |
 
-**ADR-0028 第 2 步（2026-12-11，dev r5132 起上線，stage 未上線）：** 告警回合出了 `detached` 批准卡時，事件改由卡片紀錄推進，不讀「處置結果」：待批准仍是 `proposed`（記 `cards`，沒有提案期限，卡片自己的期限算數）；一張卡執行完成就進 `verifying`，之後照本文只等外部解除；全部被拒 `rejected`、卡片逾時 `expired`、已批准但沒有執行是新的結案狀態 `not_run`、結果不明 `escalated`；`proposed` 時收到 Resolved 直接 `resolved`（沒有改任何東西）。事件離開 `proposed` 時 API 關掉它其他的卡。細節見 [ADR-0028「告警事件跟著卡片紀錄」](0028-sre-as-application.md)。沒有出卡的告警回合：舊說明（旗標關、stage）照本文的文字流程；卡片說明（旗標開、dev）下只回報的回覆沒有「處置結果」與「修復提案」行，不開觀察、沒有「只回報」結案通知，而且卡片說明沒有本文「人手動停止本身不算刻意」那句（見 ADR-0028）。
+**ADR-0028 第 2 步（2026-12-11，dev r5132 起上線，stage 第 73 版起上線）：** 告警回合出了 `detached` 批准卡時，事件改由卡片紀錄推進，不讀「處置結果」：待批准仍是 `proposed`（記 `cards`，沒有提案期限，卡片自己的期限算數）；一張卡執行完成就進 `verifying`，之後照本文只等外部解除；全部被拒 `rejected`、卡片逾時 `expired`、已批准但沒有執行是新的結案狀態 `not_run`、結果不明 `escalated`；`proposed` 時收到 Resolved 直接 `resolved`（沒有改任何東西）。事件離開 `proposed` 時 API 關掉它其他的卡。細節見 [ADR-0028「告警事件跟著卡片紀錄」](0028-sre-as-application.md)。沒有出卡的告警回合（dev 與 stage 第 73 版起都開旗標；旗標關時的舊說明 12-13 已刪，見 ADR-0028「旗標關時的舊說明刪除」）：只回報的回覆沒有「處置結果」與「修復提案」行，不開觀察、沒有「只回報」結案通知，而且卡片說明沒有本文「人手動停止本身不算刻意」那句（見 ADR-0028）。
 
 ## 已有 vs 這次做的
 
@@ -478,7 +478,7 @@ webhook 只記下時間：Resolved 記 `resolved_at`，同一條規則的新 Fir
 
 ### 換版時正在觀察的事件
 
-只有 dev 開了觀察期（`deploy/dev/dev.json`）。已結案的舊觀察靠上面「丟掉退役欄位」讀得進來；還在 `verifying` 的舊觀察沒有 `deadline`，`closing` 改用它原本的觀察期結束時間（`started_at`＋間隔×次數）當期限，部署當下剛好在觀察的事件也不會永遠開著。換版是單向的：新版寫的觀察沒有那兩個欄位，舊版讀不進來。
+dev 開了觀察期（`deploy/dev/dev.json`），stage 第 73 版起也開（`deploy/stage/stage.json` 的 `FA_ALERT_VERIFY_WINDOW_MINUTES`）。已結案的舊觀察靠上面「丟掉退役欄位」讀得進來；還在 `verifying` 的舊觀察沒有 `deadline`，`closing` 改用它原本的觀察期結束時間（`started_at`＋間隔×次數）當期限，部署當下剛好在觀察的事件也不會永遠開著。換版是單向的：新版寫的觀察沒有那兩個欄位，舊版讀不進來。
 
 ### 風險
 

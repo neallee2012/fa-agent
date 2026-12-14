@@ -19,7 +19,6 @@ import json
 import logging
 import os
 import ssl
-import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -42,7 +41,7 @@ from .native_hitl_wire import (
     CARD_NOTICE_ENV, CARD_NOTICE_PATH, NATIVE_HITL_ERRORS, NATIVE_HITL_PREFIX, card_notice_enabled,
 )
 from .native_teams_reach import NOTIFY_RELAYS_ENV, TeamsReach, notify_relays, reach_key
-from .native_teams_relay import CHAT_PARTITION, NOTICE_WAITS, teams_relay_agents
+from .native_teams_relay import CHAT_PARTITION, NOTICE_WAITS, shown_arguments, teams_relay_agents, visible
 
 # Neal 2026-12-03 21:00: a background card waits this long before Teams hears of it.
 WAITED = timedelta(seconds=60)
@@ -144,18 +143,6 @@ NOTICE_CARD = ("{index}. 工具：{tool}\n目標：{target}\n參數：{arguments
 NOTICE_MORE = "另外 {more} 步放不進這則訊息，請到工作台處理。"
 NOTICE_WORKBENCH = "也可以到工作台處理：{url}"
 NOTICE_WORKBENCH_NO_URL = "也可以到工作台處理。"
-
-
-def visible(value):
-    """The relay's escaping: control, format and line/paragraph separator characters written as ``\\uXXXX`` (each
-    grows to six characters)."""
-    return "".join(f"\\u{ord(char):04x}" if unicodedata.category(char) in {"Cc", "Cf", "Zl", "Zp"} else char
-                   for char in value)
-
-
-def shown_arguments(card):
-    """The arguments as canonical JSON (``canonical_bytes``): the exact material the card's digest binds."""
-    return json.dumps(card.arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 def notice_text(cards, more, workbench_url):

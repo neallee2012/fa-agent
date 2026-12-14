@@ -927,6 +927,24 @@ class NativeAlertService:
         return (watch.state == "proposed" and executor is not None
                 and any(executor.fate(pid) in ACTED | {"running"} for pid in watch.cards))
 
+    def _incident(self, watch):
+        """ADR-0028 step 2b: every card of ``watch``'s incident, each with the card whose executor turn raised it (None:
+        the alert turn's own), and each card's fate as read once here: a card is looked under only after its fate says
+        it carried its call (Hosted raises nothing before), so a card raised later is found at the next read and never
+        ends the incident under it. ``_acting`` and ``_close_replaced`` keep reading ``watch.cards``: a card raised
+        under one means that one acted."""
+        executor, parents, fates = self._executor(), dict.fromkeys(watch.cards), {}
+        todo = list(watch.cards) if executor is not None else []
+        while todo:
+            pid = todo.pop(0)
+            fates[pid] = executor.fate(pid)
+            if fates[pid] in ACTED | {"running"}:
+                for card in executor.raised(pid):
+                    if card not in parents:
+                        parents[card] = pid
+                        todo.append(card)
+        return parents, fates
+
     def _close_replaced(self, current, rid):
         """Alert ``rid``'s turn is about to replace ``current``, an older incident still waiting on its cards: those
         close first. True: a call landed before its card
@@ -965,17 +983,24 @@ class NativeAlertService:
         if executor is None:
             return watch
         resolved = watch.resolved_at is not None
-        step = card_step([executor.fate(pid) for pid in watch.cards], resolved)
+        parents, fates = self._incident(watch)
+        # Cards one turn raised are alternatives: once one ran or runs, the others close (step 2b).
+        for pid, parent in parents.items():
+            if fates[pid] not in ACTED | {"running"} and any(
+                    fates[other] in ACTED | {"running"} for other, of in parents.items() if of == parent):
+                hitl.end_detached(pid)
+                fates[pid] = executor.fate(pid)
+        step = card_step(list(fates.values()), resolved)
         if step == "proposed":
             return watch
-        for pid in watch.cards:
+        for pid in parents:
             hitl.end_detached(pid)
-        fates = [executor.fate(pid) for pid in watch.cards]
+        fates = [executor.fate(pid) for pid in parents]
         if card_step(fates, resolved) != step:
             return watch
         now, due = self._now(), watch
         action = card_action([hitl._load(self.store.read_record(pid), pid, NativeHitlPending).command.action
-                              for pid, fate in sorted(zip(watch.cards, fates), key=lambda card: card[1] != "uncertain")
+                              for pid, fate in sorted(zip(parents, fates), key=lambda card: card[1] != "uncertain")
                               if fate in ACTED])
         update = {"state": step, "action": action, "reason": CARD_REASONS.get(step, ""), "deadline": None}
         if step == "verifying":
@@ -1001,7 +1026,7 @@ class NativeAlertService:
         index = _read(self.store.read_record(self.key("index", "bindings")), AlertIndex) or AlertIndex()
         for binding_id in index.binding_ids:
             watch = _read(self.store.read_record(self.key("watch", binding_id)), AlertWatch)
-            if watch is not None and pid in watch.cards:
+            if watch is not None and watch.cards and pid in self._incident(watch)[0]:
                 return watch.state != "proposed" or watch.resolved_at is not None
         return False
 

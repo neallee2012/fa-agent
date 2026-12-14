@@ -492,7 +492,7 @@ def test_the_api_measures_the_exact_wording_and_escaping_the_relay_sends():
     import ast
     from pathlib import Path
 
-    from shared_context import native_card_notice
+    from shared_context import native_card_notice, native_teams_relay
 
     relay = ast.parse((Path(__file__).resolve().parents[2] / "src" / "fa-teams-relay" / "main.py").read_text("utf-8"))
     names = ("NOTICE_HEAD", "NOTICE_CARD", "NOTICE_MORE", "NOTICE_WORKBENCH", "NOTICE_WORKBENCH_NO_URL")
@@ -500,7 +500,7 @@ def test_the_api_measures_the_exact_wording_and_escaping_the_relay_sends():
                  for target in node.targets if isinstance(target, ast.Name) and target.id in names}
     assert constants == {name: getattr(native_card_notice, name) for name in names}
     [relay_visible] = [node for node in relay.body if isinstance(node, ast.FunctionDef) and node.name == "visible"]
-    api = ast.parse(Path(native_card_notice.__file__).read_text("utf-8"))
+    api = ast.parse(Path(native_teams_relay.__file__).read_text("utf-8"))
     [api_visible] = [node for node in api.body if isinstance(node, ast.FunctionDef) and node.name == "visible"]
     assert ast.unparse(relay_visible.body[-1]) == ast.unparse(api_visible.body[-1])
     [relay_shown] = [node for node in relay.body if isinstance(node, ast.FunctionDef) and node.name == "shown_arguments"]

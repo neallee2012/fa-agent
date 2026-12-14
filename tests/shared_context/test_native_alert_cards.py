@@ -290,6 +290,86 @@ def test_a_call_that_lands_while_the_incident_closes_its_cards_is_never_ended_un
     assert saved(case, binding_id).action == START_VM and saved(case, binding_id).state != "proposed"
 
 
+def next_card(case, turn, card, arguments, call_id):
+    """``card``'s executor turn, after carrying it, raises its own detached card (ADR-0028 step 2b)."""
+    allow(case, card)
+    assert carry(case, turn, card, "exec-" + card["call_id"]).status_code == 200
+    return raise_card(case, case.remote.records[executor_rid(case, turn, card)], arguments, call_id)
+
+
+def test_a_card_the_executor_turn_raised_keeps_the_incident_waiting_until_it_ends(carded):
+    case = carded
+    binding_id, turn, (check,) = raised(case, {**ARGUMENTS, "action": "runCommand"})
+    fix = next_card(case, turn, check, STOP_VM, "call-fix")
+    at(case, 5)
+    ended(case, executor_rid(case, turn, check))
+    assert (saved(case, binding_id).state, state(case, fix)) == ("proposed", "pending")
+    assert decide(case, fix, "deny").status_code == 200
+    case.clock.tick()
+    watch = saved(case, binding_id)
+    assert (watch.state, watch.cards) == ("verifying", (check["pending_id"],))
+    assert "runCommand" in watch.action and "deallocate" not in watch.action
+
+
+def test_azure_monitor_resolving_the_incident_closes_the_card_its_executor_turn_raised(carded):
+    case = carded
+    binding_id, turn, (check,) = raised(case, {**ARGUMENTS, "action": "runCommand"})
+    fix = next_card(case, turn, check, STOP_VM, "call-fix")
+    ended(case, executor_rid(case, turn, check))
+    assert post(case, binding_id, alert(condition="Resolved")).status_code == 202
+    case.clock.tick()
+    assert (saved(case, binding_id).state, state(case, fix)) == ("resolved", "interrupted")
+    refused(decide(case, fix), 409, "NATIVE_HITL_STATE_CONFLICT")
+
+
+def test_a_card_that_ran_then_a_next_card_left_to_time_out_starts_the_wait_for_azure_monitor(carded):
+    case = carded
+    binding_id, turn, (check,) = raised(case, {**ARGUMENTS, "action": "runCommand"})
+    fix = next_card(case, turn, check, STOP_VM, "call-fix")
+    ended(case, executor_rid(case, turn, check))
+    at(case, 31)
+    case.clock.tick()
+    assert (saved(case, binding_id).state, state(case, fix)) == ("verifying", "pending")
+    refused(decide(case, fix), 410, "NATIVE_HITL_EXPIRED")
+
+
+def test_a_newer_alert_never_replaces_an_incident_waiting_on_a_card_its_executor_turn_raised(carded):
+    case = carded
+    binding_id, turn, (check,) = raised(case, {**ARGUMENTS, "action": "runCommand"})
+    fix = next_card(case, turn, check, STOP_VM, "call-fix")
+    ended(case, executor_rid(case, turn, check))
+    newer = post(case, binding_id, alert(alert_id="alert-2")).json()["request_id"]
+    case.remote.completed(newer)
+    case.clock.tick()
+    raise_card(case, case.remote.records[newer], {**ARGUMENTS, "action": "restart"}, "call-newer")
+    case.clock.tick()
+    assert (saved(case, binding_id).fix_rid, state(case, fix)) == (turn.request_id, "pending")
+
+
+def test_the_executor_turns_own_alternatives_close_once_one_runs_and_its_next_card_keeps_the_incident(carded):
+    """Two levels under the alert turn: the check's executor offers two fixes; one runs and raises a third card."""
+    case = carded
+    binding_id, turn, (check,) = raised(case, {**ARGUMENTS, "action": "runCommand"})
+    fix = next_card(case, turn, check, STOP_VM, "call-fix")
+    first = case.remote.records[executor_rid(case, turn, check)]
+    other = raise_card(case, first, {**ARGUMENTS, "action": "restart"}, "call-other")
+    ended(case, first.request_id)
+    verify = next_card(case, first, fix, {**ARGUMENTS, "action": "start"}, "call-verify")
+    case.clock.tick()
+    assert (state(case, fix), state(case, other), state(case, verify)) == ("allow", "interrupted", "pending")
+    ended(case, executor_rid(case, first, fix))
+    assert (saved(case, binding_id).state, state(case, verify)) == ("proposed", "pending")
+
+
+def test_the_alternatives_one_turn_raised_close_once_one_of_them_runs(carded):
+    case = carded
+    binding_id, turn, (start, stop) = raised(case, None, STOP_VM)
+    allow(case, start)
+    assert carry(case, turn, start, "exec-call-0").status_code == 200
+    case.clock.tick()
+    assert (saved(case, binding_id).state, state(case, start), state(case, stop)) == ("proposed", "allow", "interrupted")
+
+
 def test_a_turn_with_no_card_opens_no_watch_for_its_text_proposal(carded):
     """ADR-0009: an old image's alert turn proposes in text (待批准) and raises no card; nothing can carry it out."""
     case = carded
@@ -318,7 +398,8 @@ def test_time_alone_ends_an_undecided_card_an_unused_allow_or_a_call_no_one_foll
 
 @pytest.mark.parametrize("fates,resolved,step", [
     (["executed", "uncertain"], False, "escalated"), (["executed", "running"], False, "proposed"),
-    (["uncertain", "running"], False, "proposed"), (["executed", "waiting"], False, "verifying"),
+    (["uncertain", "running"], False, "proposed"), (["executed", "waiting"], False, "proposed"),
+    (["executed", "waiting"], True, "verifying"),
     (["uncertain", "waiting"], False, "escalated"),
     (["running", "waiting"], True, "proposed"), (["waiting"], True, "resolved"), (["waiting", "denied"], False, "proposed"),
     (["denied", "denied"], False, "rejected"), (["denied", "unrun"], False, "not_run"),

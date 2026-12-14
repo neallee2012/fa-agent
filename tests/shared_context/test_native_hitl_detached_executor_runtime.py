@@ -1,6 +1,6 @@
 """ADR-0028 step 2, Hosted part two: a turn whose routine origin carries an allowed detached card runs that card's one
-action once, refuses every other call that needs approval without a card, and closes an unused card as interrupted
-(approved, not executed). Real Hosted approval runtime against the real HITL routes; fake Table only."""
+action once and first: every other call that needs approval is refused without a card until then, and raises a
+detached card after it (step 2b); an unused card closes as interrupted (approved, not executed). Real Hosted approval runtime against the real HITL routes; fake Table only."""
 
 import asyncio
 import hashlib
@@ -129,6 +129,54 @@ def test_any_other_approval_call_is_refused_at_once_without_a_card(hitl, tmp_pat
 
     asyncio.run(check())
     assert log == ["exec-one"] and paths(case, "/pending") == []
+
+
+def test_after_the_cards_action_is_authorized_another_approval_call_raises_a_detached_card(hitl, tmp_path, detached):
+    """ADR-0028 step 2b: the work goes on from the approved action's result; the next step waits for the owner."""
+    first, view = allowed_card(hitl, tmp_path)
+    case = executor_gate(hitl, tmp_path, first, view)
+    log = []
+
+    async def check():
+        async with asyncio.timeout(5):
+            assert await permit(case, shell(case, "exec-one")) == (True, None)
+            assert await invoke(case, shell(case, "exec-one"), log) is None
+            assert await permit(case, shell(case, "exec-next", "echo next")) == REQUESTED
+        raised = await cards(case)
+        assert [card.pending.command.wait for card in raised] == ["detached"]
+        await case.gate.close()
+        assert (await case.client.read(raised[0].approval.pending_id)).status == "pending"
+
+    asyncio.run(check())
+    assert log == ["exec-one"]
+
+
+def test_a_continuation_after_the_card_was_carried_raises_the_next_card_once_the_api_says_it_is_spent(
+        hitl, tmp_path, detached):
+    """A continuation keeps the routine (and the card) but starts with a fresh runtime that has not carried it: calling
+    the card's action again only learns that it is spent, and the work then goes on."""
+    first, view = allowed_card(hitl, tmp_path)
+    earlier, log = executor_gate(hitl, tmp_path, first, view), []
+
+    async def carry_it():
+        async with asyncio.timeout(5):
+            assert await permit(earlier, shell(earlier, "exec-one")) == (True, None)
+            assert await invoke(earlier, shell(earlier, "exec-one"), log) is None
+
+    asyncio.run(carry_it())  # the earlier attempt hands off without closing (its continuation takes over)
+    case = executor_gate(hitl, tmp_path, first, view)
+
+    async def check():
+        async with asyncio.timeout(5):
+            assert await permit(case, shell(case, "exec-next", "echo next")) == CARRY_ONLY
+            assert await permit(case, shell(case, "exec-again")) == (True, None)
+            assert await invoke(case, shell(case, "exec-again"), log) == "NATIVE_HITL_ALREADY_AUTHORIZED"
+            assert await permit(case, shell(case, "exec-fix", "echo fix")) == REQUESTED
+        assert [card.pending.command.wait for card in await cards(case)] == ["detached"]
+        await case.gate.close()
+
+    asyncio.run(check())
+    assert log == ["exec-one"]
 
 
 def test_an_executor_turn_that_never_makes_the_call_closes_the_card_as_approved_not_executed(

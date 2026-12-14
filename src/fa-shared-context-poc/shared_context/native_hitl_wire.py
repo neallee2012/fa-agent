@@ -44,10 +44,10 @@ NATIVE_HITL_ERRORS = frozenset({
 NATIVE_HITL_FAILURE_GUIDANCE = {
     "NATIVE_HITL_HUMAN_DENIED": "真人已拒絕這個原操作。",
     "NATIVE_HITL_APPROVAL_REQUESTED": "這個動作要主人批准，已經送出批准卡（顯示完整參數）。本回合不要再試這個動作，直接寫完回覆後結束；主人按允許後，平台會開新回合執行這一個呼叫。",
-    # ADR-0028 step 2: an executor turn runs only the one action its card allowed.
+    # ADR-0028 step 2b: an executor turn runs the one action its card allowed before anything else that needs approval.
     "NATIVE_HITL_CARRY_ONLY": (
-        "這一輪只執行主人在批准卡上允許的那一個動作（同一個工具、目標與參數）；這個呼叫不是那個動作，沒有出卡，也沒有執行。"
-        "不要改用其他參數或其他工具再試；如果那個動作沒有照卡上的參數執行，在回覆裡寫「已批准、未執行」並說明原因。"),
+        "這一輪要先執行主人在批准卡上允許的那一個動作（同一個工具、目標與參數）；這個呼叫不是那個動作，沒有出卡，也沒有執行。"
+        "先照卡上的參數呼叫那個動作，之後才能提出其他要批准的動作。再照卡呼叫一次是安全的：卡只能用一次，已經用過（包括效果未確認）時只會回 `NATIVE_HITL_ALREADY_AUTHORIZED`、不會重做，這不算重送未知效果，之後就能提出；如果那個動作沒有照卡上的參數執行，在回覆裡寫「已批准、未執行」並說明原因。"),
     # ADR-0028 step 2: refused before the card exists, so the owner never sees it.
     "NATIVE_HITL_CARD_TOO_LARGE": "這個動作的參數太大，批准卡放不進主人的 Teams 通知，沒有出卡，也沒有執行；不是人類否決。不要用同樣的參數再試；改用參數較小的做法，或在回覆裡說明讓主人處理。",
     "NATIVE_HITL_INTERRUPTED": "系統中斷了原批准等待；不是人類否決。",
