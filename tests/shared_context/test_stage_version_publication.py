@@ -1,6 +1,7 @@
 """Stage emits the same explicit publication and non-secret overlay as dev."""
 
 import ast
+import contextlib
 import copy
 import hashlib
 import importlib.util
@@ -274,9 +275,7 @@ def test_seed_matches_the_complete_definition_not_an_older_same_build_flag_set()
         {"version": "4", "status": "active", "metadata": {"fa_build": "same-code"}, "definition": older},
         {"version": "5", "status": "active", "metadata": {"fa_build": "same-code"}, "definition": desired},
     ]
-    project = SimpleNamespace(agents=SimpleNamespace(list_versions=lambda *_a, **_k: [
-        SimpleNamespace(as_dict=lambda value=value: value) for value in values]))
-    matched = module._of_definition(project, agent["name"], "same-code", module.definition_sha256(desired))
+    matched = module._of_definition(values, "same-code", module.definition_sha256(desired))
     assert [item["version"] for item in matched] == ["5"]
     assert desired["environment_variables"]["FA_NATIVE_HITL_ENABLED"] == "1"
 
@@ -497,7 +496,198 @@ def test_corrected_core_cannot_replace_an_existing_seed_intent(seed_readback):
     path, original = seed_intent(state, core=state.image.split("@sha256:")[1])
     with pytest.raises(SystemExit, match="original seed intent differs"):
         state.module.seed(state.project, state.out, state.agent, state.image, state.core)
-    assert path.read_bytes() == original and state.reads == []
+    assert path.read_bytes() == original and list(state.out.iterdir()) == [path]
+
+
+class SeedPlatform:
+    """Agent versions as Foundry lists them: each create makes the next version; `outcomes` gives its status."""
+
+    def __init__(self, *outcomes, lose_response=False):
+        self.outcomes, self.versions, self.bodies = list(outcomes), [], []
+        self.lose_response = lose_response
+
+    def create_version(self, name, body):
+        from azure.core.exceptions import AzureError
+        self.bodies.append(body)
+        status = self.outcomes.pop(0)
+        if status is not None:
+            number = int(self.versions[-1]["version"]) + 1 if self.versions else 1
+            self.versions.append({**copy.deepcopy(body), "name": name, "version": str(number), "status": status,
+                                  **({"error": {"code": "ProvisioningError", "message": "Please retry."}}
+                                     if status == "failed" else {})})
+        if self.lose_response or status is None:
+            raise AzureError("OFFLINE response lost")
+        return self._read(self.versions[-1])
+
+    def list_versions(self, *_args, **_kwargs):
+        return [self._read(item) for item in reversed(self.versions)]
+
+    def get_version(self, _name, version):
+        return self._read(next(item for item in self.versions if item["version"] == version))
+
+    @staticmethod
+    def _read(item):
+        return SimpleNamespace(as_dict=lambda: copy.deepcopy(item))
+
+
+@pytest.fixture
+def seed_run(tmp_path, monkeypatch):
+    module = stage_module("seed_agents.py")
+    monkeypatch.setattr(module.time, "sleep", lambda seconds: None)
+    agent = module.STAGE["agents"][0]
+    return lambda platform, core="a" * 64: module.seed(
+        SimpleNamespace(agents=platform), tmp_path, agent, "offline:image", core)
+
+
+def test_a_rerun_after_a_confirmed_failed_seed_creates_the_next_version(seed_run):
+    platform = SeedPlatform("failed", "active")
+    first = seed_run(platform)
+    assert (first["version"], first["status"]) == ("1", "failed") and len(platform.bodies) == 1
+    second = seed_run(platform)
+    assert (second["version"], second["status"]) == ("2", "active")
+    assert platform.bodies[1]["definition"] == platform.bodies[0]["definition"]
+    assert seed_run(platform)["version"] == "2" and len(platform.bodies) == 2
+
+
+def test_a_seed_that_fails_again_is_reported_and_only_another_rerun_creates(seed_run, capsys):
+    platform = SeedPlatform("failed", "failed", "active")
+    assert [seed_run(platform)["version"] for _ in range(2)] == ["1", "2"] and len(platform.bodies) == 2
+    printed = capsys.readouterr().out
+    assert "version 1 failed to provision" in printed and "firewall" in printed
+    assert (seed_run(platform)["version"], len(platform.bodies)) == ("3", 3)
+
+
+def test_a_seed_retry_with_an_unknown_result_is_never_repeated(seed_run):
+    platform = SeedPlatform("failed", None, "active")
+    seed_run(platform)
+    for _ in range(2):  # the retry's response was lost and no version showed up, then a rerun
+        with pytest.raises(SystemExit, match="not settled"):
+            seed_run(platform)
+    assert len(platform.bodies) == 2
+    # It shows up late: read back, not created again.
+    platform.versions.append({**copy.deepcopy(platform.bodies[1]), "version": "2", "status": "active"})
+    assert seed_run(platform)["version"] == "2" and len(platform.bodies) == 2
+
+
+def test_a_seed_retry_whose_response_was_lost_reads_back_the_version_it_made(seed_run):
+    platform = SeedPlatform("failed", "active")
+    seed_run(platform)
+    platform.lose_response = True
+    assert seed_run(platform)["version"] == "2" and len(platform.bodies) == 2
+
+
+def test_moving_aside_only_the_unsent_retry_intent_lets_a_rerun_create(seed_run, tmp_path):
+    platform = SeedPlatform("failed", None, "active")
+    seed_run(platform)
+    with pytest.raises(SystemExit, match="not settled"):
+        seed_run(platform)
+    next(tmp_path.glob("seed-*-after-1-intent.json")).rename(tmp_path / "aside.json")
+    assert seed_run(platform)["version"] == "2"
+
+
+def test_a_first_seed_with_an_unknown_result_is_never_repeated(seed_run):
+    platform = SeedPlatform(None, "active")
+    for _ in range(2):
+        with pytest.raises(SystemExit, match="not settled"):
+            seed_run(platform)
+    assert len(platform.bodies) == 1
+
+
+@pytest.mark.parametrize("status", ["creating", "active"])
+def test_a_failed_seed_is_not_retried_beside_a_version_that_is_not_failed(seed_run, status):
+    """Same definition still creating: wait. Another definition (a later deploy): a new version could take its route."""
+    platform = SeedPlatform("failed")
+    seed_run(platform)
+    other = {**copy.deepcopy(platform.versions[0]), "version": "2", "status": status}
+    if status == "active":
+        other["metadata"]["fa_build"] = "b" * 64
+    platform.versions.append(other)
+    with pytest.raises(SystemExit, match="not settled" if status == "creating" else "no next version was created"):
+        seed_run(platform)
+    assert len(platform.bodies) == 1
+
+
+def test_a_changed_build_continues_after_every_version_failed(seed_run):
+    platform = SeedPlatform("failed", "failed", "active")
+    seed_run(platform)
+    for version in ("2", "3"):
+        assert seed_run(platform, "b" * 64)["version"] == version
+    assert [body["metadata"]["fa_build"] for body in platform.bodies] == ["a" * 64, "b" * 64, "b" * 64]
+    assert seed_run(platform, "b" * 64)["version"] == "3" and len(platform.bodies) == 3
+
+
+@pytest.mark.parametrize("outcomes", [(None,), ("creating",), ("active",), ("failed", "active"), ("failed", None)])
+def test_a_changed_build_is_refused_beside_an_unknown_or_unfailed_version(seed_run, outcomes):
+    platform = SeedPlatform(*outcomes)
+    for _ in outcomes:
+        try:
+            seed_run(platform)
+        except SystemExit as stopped:
+            assert "not settled" in str(stopped)
+    with pytest.raises(SystemExit, match="original seed intent differs"):
+        seed_run(platform, "b" * 64)
+    assert len(platform.bodies) == len(outcomes)
+
+
+def test_an_unknown_first_create_is_not_repeated_beside_an_older_failed_version(seed_run):
+    platform = SeedPlatform(None, "active")
+    platform.versions.append({"version": "1", "status": "failed", "metadata": {}, "definition": {}})
+    for _ in range(2):
+        with pytest.raises(SystemExit, match="not settled"):
+            seed_run(platform)
+    assert len(platform.bodies) == 1
+
+
+def test_an_unknown_create_of_the_older_code_is_not_repeated_beside_a_failed_version(seed_run, tmp_path):
+    platform = SeedPlatform(None, "active")
+    platform.versions.append({"version": "1", "status": "failed", "metadata": {"fa_build": "c" * 64}, "definition": {}})
+    with pytest.raises(SystemExit, match="not settled"):
+        seed_run(platform)
+    [intent] = tmp_path.rglob("seed-*-intent.json")
+    saved = json.loads(intent.read_text(encoding="utf-8"))
+    del saved["after_version"]
+    intent.write_text(json.dumps(saved), encoding="utf-8")
+    with pytest.raises(SystemExit, match="not settled|intent differs"):
+        seed_run(platform)
+    assert len(platform.bodies) == 1
+
+
+def test_a_listed_failure_that_get_does_not_confirm_creates_nothing(seed_run, monkeypatch):
+    platform = SeedPlatform("failed")
+    seed_run(platform)
+    monkeypatch.setattr(platform, "get_version", lambda _name, _version: platform._read(
+        {**platform.versions[0], "status": "creating"}))
+    with pytest.raises(SystemExit, match="original seed intent differs"):
+        seed_run(platform, "b" * 64)
+    assert len(platform.bodies) == 1
+
+
+def test_only_an_agent_with_an_active_version_gets_its_endpoint_patched(tmp_path, monkeypatch):
+    module = stage_module("seed_agents.py")
+    config = ROOT / "deploy" / "stage" / "stage.json"
+    names = [agent["name"] for agent in json.loads(config.read_text(encoding="utf-8"))["agents"]]
+    status, patched = {name: "active" for name in names} | {names[1]: "failed"}, []
+
+    def platform(request):
+        if request.method == "PATCH":
+            patched.append(request.url.path.rpartition("/")[2])
+        return module.httpx.Response(200, json={})
+
+    client = module.httpx.Client(transport=module.httpx.MockTransport(platform))
+    monkeypatch.setattr(module.httpx, "Client", lambda **_kwargs: contextlib.nullcontext(client))
+    monkeypatch.setattr(module, "AzureCliCredential", lambda **_kwargs: contextlib.nullcontext(
+        SimpleNamespace(get_token=lambda _scope: SimpleNamespace(token="offline"))))
+    monkeypatch.setattr(module, "AIProjectClient", lambda **_kwargs: contextlib.nullcontext())
+    monkeypatch.setattr(module, "seed", lambda _project, _out, agent, *_args: {
+        "version": "1", "status": status[agent["name"]]})
+    monkeypatch.setattr(module.sys, "argv", [
+        "seed_agents.py", "--config", str(config), "--out", str(tmp_path), "--core", "a" * 64, "--image",
+        json.loads(config.read_text(encoding="utf-8"))["registry"] + "/fa-behavior-assistant-desktop@sha256:" + "b" * 64])
+    module.main()
+    assert patched == [name for name in names if name != names[1]]
+    status[names[1]] = "active"  # the rerun that recovered it
+    module.main()
+    assert patched[-1] == names[1] and len(patched) == len(names)
 
 
 def test_stage_sync_pins_the_code_identity_not_the_hosted_manifest_digest():

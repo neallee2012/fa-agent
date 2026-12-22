@@ -1,6 +1,6 @@
 # sre-diagnosis 草稿
 
-[ADR-0028](../../adr/0028-sre-as-application.md) 第 4 步「查因方法放 skill」的 Team skill 草稿。狀態：草稿，2026-12-10（台北時間）寫成，**沒有發布、沒有在 dev 跑過**。程式在 2026-12-12 改了旗標 `FA_NATIVE_HITL_DETACHED=1` 那一路（見 ADR-0028 第 4 步實作紀錄）：卡片開著時，下表「搬進 skill」「搬進綁定」「刪掉」的句子已不在告警說明裡；旗標關時（stage）逐字不變。
+[ADR-0028](../../adr/0028-sre-as-application.md) 第 4 步「查因方法放 skill」的 Team skill 草稿。狀態：草稿，2026-12-10（台北時間）寫成，**沒有發布、沒有在 dev 跑過**。2026-12-22 補上三條 ARM 讀取路徑和一句彙總告警的說明（見「2026-12-22 補的內容」）。程式在 2026-12-12 改了旗標 `FA_NATIVE_HITL_DETACHED=1` 那一路（見 ADR-0028 第 4 步實作紀錄）：卡片開著時，下表「搬進 skill」「搬進綁定」「刪掉」的句子已不在告警說明裡；旗標關時（stage）逐字不變。
 
 | 檔案 | 用途 | 上傳？ |
 |---|---|---|
@@ -10,11 +10,11 @@
 
 寫法參考 x-daily-digest 草稿：開頭一句寫明助理負責什麼，Ground rules 放不分資源都成立的原則，步驟是命令句、句尾寫停止條件，最後 `**Report:**` 寫要交代哪些事，但不規定格式。每一句都先問「換一種沒測過的資源，這句還需要嗎？」（[通用做法檢討](../../sre-generic-review.md)），只對某種資源有用的查法交給官方 Azure skill（[ADR-0024](../../adr/0024-official-azure-skills.md)），這裡只指過去，不抄。
 
-## 大小（2026-12-10 量）
+## 大小（2026-12-22 量）
 
 | 項目 | 大小 | 上限 |
 |---|---|---|
-| `SKILL.md` 內文 | 6,772 bytes | 8,192 |
+| `SKILL.md` 內文 | 7,718 bytes | 8,192 |
 | 用途（frontmatter `description`） | 328 bytes | 512 |
 | `binding-example.txt` | 825 bytes UTF-8；轉成 JSON 字串 841 bytes | 8,192（`transport_text` 量 JSON 字串） |
 
@@ -81,6 +81,14 @@ src/fa-shared-context-poc/.venv/Scripts/python.exe -I docs/skill-drafts/sre-diag
 
 skill 開頭也寫明「它不批准任何事」，但這只是提醒；信任界線以程式那幾句為準。
 
+## 2026-12-22 補的內容
+
+- **第 3 步：只有 ARM 連接器時的三條讀取路徑。** 依據是 2026-12-15 的一次 dev 實測：`gpt-6.1-sol`，3 個回合，回合裡沒有 Azure MCP。原始紀錄沒有進 repo。
+  - Resource Health 和指標在第 1 回合模型自己就讀到了。那次指標回傳成功但全是空值，因為 VM 停機；第 3 回合改查 VM 還在跑的時段，6 個點和 az 讀回的一致。
+  - Activity Log 在第 1 回合**沒有呼叫工具就說拿不到**，不是 API 回錯誤。第 2 回合的提示寫明路徑、版本和 `$filter` 後讀到了，回覆列出的前幾筆和 az 一致。回應標了 `truncated: true`，完整分頁沒有驗證。
+  - skill 寫的是實測用過的 api-version。Learn 目前預設顯示的版本，Resource Health 是 `2026-07-01`，指標是 `2023-10-01`，兩個都沒有透過連接器試過。
+- **Ground rules「Stay on the alerted resource」：彙總告警兩邊都要讀。** 原句說讀事件點名的資源和它直接依賴的東西；健康模型告警點名的是模型本身，助理可能停在模型（推論）。模型裡觸發的規則也要讀，因為有時是門檻設錯。2026-12-22 stage 的告警回合沒有直接查觸發告警的儲存體，用的是模型帶回的指標值和 Resource Health；那次結論正確，因為是門檻問題（[progress](../../progress.md)）。
+
 ## 在 dev 發布（還沒做，要照 ADR-0028 的遷移順序）
 
 1. **建 skill。** 工作台 Team Skills 新增：名稱 `sre-diagnosis`；用途填 `SKILL.md` frontmatter `description:` 後面那一行；內文貼 `SKILL.md` 全文；沒有附檔。主人照一般流程批准。
@@ -91,7 +99,7 @@ skill 開頭也寫明「它不批准任何事」，但這只是提醒；信任�
 
 建 skill、批准、改綁定都是 dev 寫入，要照 dev 的批准範圍做。
 
-## Azure 事實與出處（2026-12-10 讀 Microsoft Learn）
+## Azure 事實與出處（2026-12-10 讀 Microsoft Learn；三條 REST 路徑是 2026-12-22 讀的）
 
 | skill 裡的說法 | 出處 |
 |---|---|
@@ -101,9 +109,13 @@ skill 開頭也寫明「它不批准任何事」，但這只是提醒；信任�
 | `resourcechanges` 記 Resource Manager 屬性的建立、更新、刪除，五分鐘內可查；有 `changedBy`、`clientType`、`changeType`；判斷變更類型用 `changeType`，不用 `operation` | [Get resource changes](https://learn.microsoft.com/en-us/azure/governance/resource-graph/changes/get-resource-changes) |
 | Resource Health 分平台事件與使用者動作造成的事件（例如停止 VM）；超過 10 分鐘沒資訊就是 Unknown，VM 解除配置時常見 | [Resource Health overview](https://learn.microsoft.com/en-us/azure/service-health/resource-health-overview) |
 | 有狀態的 metric 告警要連續三次檢查都不符合條件才解除 | [Azure Monitor alerts overview](https://learn.microsoft.com/en-us/azure/azure-monitor/alerts/alerts-overview) |
+| Activity Log 的路徑在訂閱底下，`api-version=2015-04-01`；`$filter` 必填，至少要有起始時間，只接受固定幾種寫法，其中一種是時間範圍加 `resourceUri` | [Activity Logs - List](https://learn.microsoft.com/en-us/rest/api/monitor/activity-logs/list?view=rest-monitor-2015-04-01) |
+| Resource Health 目前狀態的路徑，`api-version=2025-05-01` | [Availability Statuses - Get By Resource](https://learn.microsoft.com/en-us/rest/api/resourcehealth/availability-statuses/get-by-resource?view=rest-resourcehealth-2025-05-01) |
+| 指標的路徑與 `metricnames`、`timespan`、`interval`、`aggregation` 參數，`api-version=2018-01-01` | [Metrics - List](https://learn.microsoft.com/en-us/rest/api/monitor/metrics/list?view=rest-monitor-2018-01-01) |
 
 ## 還沒驗證
 
 - **沒有在 dev 跑過。** ADR-0028 第 4 步的驗證是「dev 用新指示加 skill 各跑一次，品質與搬家前相當」，要等程式拿掉合約後一起做。
+- **2026-12-22 補的文字沒有用模型跑過。** 不知道模型讀了之後會不會自己去讀 Activity Log，也不知道遇到健康模型告警會不會讀到背後的資源。
 - **模型會不會自己讀這份 skill。** （12-12：已在程式留這一句通用提示，見上方「留在程式」；有沒有效仍要 dev 跑過才知道。）拿掉 `ALERT_OFFICIAL_SKILLS` 後，沒有句子要求先讀 skill；ADR-0024 在 dev 12-07 看過選了官方 skill 卻沒讀的情況。只靠 `description` 讓模型挑。建議第 4 步實作時就決定要不要在程式留一句不點名 skill 的通用提示（例如「Before other tools, read the approved skills whose description matches this event.」），不要等 dev 失敗再補；它會讓 ADR 的「約五句」變六句，所以列給實作那一步決定，不在這份草稿裡定。
 - 範例綁定裡 MCAPS 的時間與租用戶照搬自 `KNOWN_AUTOMATION`，沒有在 Activity Log 重新核對。

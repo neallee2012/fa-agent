@@ -91,8 +91,9 @@ python -X utf8 deploy/stage/ci_deploy.py --config $cfg follow $api $hosted
 - `build` 用本機 Docker（`linux/amd64`）build 後 push，不是部署線的 `az acr build`。
 - `--verify-follow` 不用自己加：profile 的 `FA_NATIVE_SESSION_GUARD_ENFORCE` 是 `"1"`，`sync` 自動帶
   `--defer-follow`，`follow` 自動帶 `--verify-follow`（只回報各 Agent 版本與環境，不 follow）。
-- Teams relay（`src/fa-teams-relay`）**不在** `ci_deploy` 裡（`build` 只有 api／hosted／console／feed），照
-  [relay README](../src/fa-teams-relay/README.md) 另外做。
+- Teams relay（`src/fa-teams-relay`）在 dev 和 stage **不由** `ci_deploy` 部署，照
+  [relay README](../src/fa-teams-relay/README.md) 另外做。`ci_deploy.py build relay` 只給 azd 的
+  [`FA_ENABLE_TEAMS`](azd/README.md#teams) 建 image 用。
 - dev 沒有遠端工作台（`console_app` 是 `null`），不跑 `console`；`feed` 視需要在 `follow` 之後跑。
 - <a id="dev-fresh-v1"></a>**2026-10-30 起 dev 是全新安裝的 v1 設定**（Neal 2026-10-30 同意）：`dev.json` 的 `runtime`
   改用新表 `workstatefresh`，Team `team-one` 和 authority domain `behavior-c1-0916` 沿用，
@@ -937,6 +938,11 @@ The original `definition_sha256` and seed body hashes are unchanged; this is a
 comparison rule, not a migration of saved fingerprints. Both list and version
 GET are checked. An existing current or legacy seed intent still prevents its
 version create from being resent; the intent itself is never rewritten.
+The one exception: when GET confirms that every version of the Agent is `failed`, a
+rerun creates the next version, from the same or a changed build, under its own
+`seed-<agent>-after-<version>-intent.json`. If any version is not failed, or an
+earlier create has an unknown outcome, nothing is created (offline tests only, not
+yet run on Azure).
 
 If an already-active v1 has an image digest in `fa_build`, **do not edit that
 version's metadata, replace the seed intent, or seed again with another output
@@ -996,6 +1002,15 @@ the API template keeps `minReplicas=1` in generated profiles.
 The staging GitHub workflow does not change its behavior; it uses the default
 stage profile. A different workflow or operator run can pass `--config` to
 the same commands without copying or editing Python scripts.
+
+<a id="stage-health-model"></a>
+## stage 健康模型（選用，批准）
+
+`python deploy/stage/health_model.py --config deploy/stage/stage.json plan|verify|apply|status` 管 Azure Monitor 健康模型
+`fa-stage-health`；節點、訊號、關係都寫在腳本的表裡，只接受 stage profile。先跑 `verify`：它雙向逐欄比對線上與表，
+`differs` 那幾行是 `apply` 會蓋掉的線上改動，`extra` 那幾行是 `apply --prune` 會刪的東西。`apply` 只建立與覆寫，不刪；加 `--prune` 才刪表外的節點與關係，刪除要另外批准。
+腳本不建角色指派：模型的 system identity 要有監控資源的 Reader 與 `log-fa-stage` 的 Monitoring Reader，訊號才會評估
+（[2026-12-16 紀錄](../docs/progress.md#stage-health-model-1216)）。沒有 5xx 時 `http-5xx` 顯示 Unknown 是預期。
 
 <a id="compat-gate"></a>
 ## 部署前相容閘門（ADR-0009 phase 3b）

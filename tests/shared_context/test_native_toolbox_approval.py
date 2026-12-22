@@ -256,9 +256,15 @@ def dropped(body):
     raise httpx.RemoteProtocolError("peer closed the connection")
 
 
+def source_failed(body):
+    return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "error": {
+        "code": -32006, "message": "the source did not answer"}})
+
+
 @pytest.mark.parametrize("reply", [
     timed_out, dropped, lambda body: httpx.Response(502), lambda body: httpx.Response(200, content=b"{not json"),
-], ids=["timeout", "dropped", "server_error", "malformed"])
+    source_failed,
+], ids=["timeout", "dropped", "server_error", "malformed", "source_failed"])
 def test_a_write_whose_outcome_is_unknown_is_sent_once_and_reported_uncertain_not_resent(hitl, tmp_path, reply):
     case = setup(hitl, tmp_path, "always")
 
@@ -301,5 +307,34 @@ def test_a_write_in_a_turn_nobody_watches_waits_the_background_ttl_and_never_run
         with pytest.raises(ToolFailure):
             await web.handler(packet("call-late", TEAMS_SEND))
         assert case.toolbox.calls == []
+        await case.gate.close()
+    asyncio.run(check())
+
+
+def test_a_denied_call_may_be_asked_for_again_in_the_owners_next_message(hitl, tmp_path):
+    from shared_context.native_hitl_wire import native_hitl_failure_feedback
+
+    toolbox = Toolbox(approval="always")
+
+    async def check():
+        case = setup(hitl, tmp_path, "always", toolbox=toolbox)
+        await case.bind()
+        waiting = asyncio.create_task(permit(case, "call-one"))
+        assert decide(case, await wait_pending(case, 1), "deny", "owner-deny").status_code == 200
+        allowed, code = await waiting
+        assert not allowed and toolbox.calls == []
+        # What the model keeps in the conversation: this call did not run, and only this turn must not ask again.
+        told = native_hitl_failure_feedback(code)
+        assert "真人已拒絕" in told and "沒有執行" in told and "這個回合不要再" in told and "新訊息" in told
+        assert "不要重送" not in told
+        await case.gate.close()
+
+        case = setup(hitl, tmp_path, "always", toolbox=toolbox, rid="rid-two")
+        web = (await case.bind())["WebIQ-web"]
+        waiting = asyncio.create_task(permit(case, "call-again"))
+        assert decide(case, await wait_pending(case, 1), "allow_once", "owner-once").status_code == 200
+        assert await waiting == (True, None)
+        await web.handler(packet("call-again"))
+        assert toolbox.calls == [{"name": "WebIQ___web", "arguments": ARGUMENTS}]
         await case.gate.close()
     asyncio.run(check())

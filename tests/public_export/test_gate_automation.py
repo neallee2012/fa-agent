@@ -35,6 +35,7 @@ MAPPING = {
                "replace": PLACEHOLDER_NAME, "ignore_case": True, "bounded": False}],
     "gitleaks_known_false_positives": [],
     "residual_allow": [],
+    "repo_owners": ["acme-private"],
 }
 GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t", "GIT_COMMITTER_NAME": "t",
            "GIT_COMMITTER_EMAIL": "t"}

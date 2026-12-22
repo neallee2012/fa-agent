@@ -154,8 +154,8 @@ FA 已經有一套「用主人帳號連外部服務」的機制，第一個用�
   - 用的是 OAuth 同意者自己的權限，connection 又是每個 Team 一個。
   - 所以沒有 ADR-0017 那種「別 Team 選得到我的 connection 和身分」的問題 [推論，由上述程式推得]。
 - **private 模式**：
-  - ARM MCP 是公網端點，toolbox 在 private 模式下連不連得到，[未確認]。
-  - 第一版比照 Work IQ 設 `private_network=False`（`connector_registry.py:100-101`）。
+  - ARM MCP 是公網端點，toolbox 在 private 模式下連得到，流量走 agent subnet，客戶的 NSG 擋得住（拋棄式環境 2026-12-16 實測 [文件紀錄]，[紀錄](../progress.md#arm-private-1216)）。
+  - 第一版比照 Work IQ 設 `private_network=False`；實測後拿掉，`private` 可以加入 `arm`。
 
 **委派的本質**：助理在批准後能做的，等於 OAuth 同意那個帳號在 Azure 能做的 [文件，governance]。讀取也一樣：
 

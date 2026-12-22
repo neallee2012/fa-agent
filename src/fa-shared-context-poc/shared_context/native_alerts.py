@@ -51,6 +51,7 @@ AZNS_APP_ID = "461e8683-5575-4561-ac7f-899cc907d62a"
 WEBHOOK_PREFIX = "/alerts/v1/bindings/"
 # A log alert's payload is at most 256 KB (Azure Monitor docs, ADR-0018 §5).
 MAX_ALERT_BYTES = 320 * 1024
+MAX_LIST_BYTES = 512 * 1024
 TRIGGER_DATA_BYTES = 8192
 UNOPENED_KEPT = 20
 BUSY_RETRY_SECONDS = 60
@@ -253,6 +254,22 @@ class AlertBindingHead(WireModel):
     def keep(self, item):
         return self.model_copy(update={"unopened_count": self.unopened_count + 1,
                                        "unopened": (*self.unopened, item)[-UNOPENED_KEPT:]})
+
+
+class AlertBindingView(WireModel):
+    """What the owner reads of a binding. ``in_flight`` and ``watch_state`` say its incident is still open: an alert
+    turn that has not ended, or its fix waiting on approval (``proposed``) or being watched (``verifying``)."""
+    binding: AlertBinding
+    binding_sha256: Digest
+    webhook_path: str
+    in_flight: Identifier | None
+    watch_state: Literal["proposed", "verifying"] | None
+    unopened_count: int
+    unopened: tuple[AlertUnopened, ...]
+
+
+class AlertBindingList(WireModel):
+    bindings: tuple[AlertBindingView, ...]
 
 
 class AlertIntent(WireModel):
@@ -489,9 +506,11 @@ class NativeAlertService:
     # --- Owner side ---
 
     def view(self, head, binding):
-        return {"binding": binding.model_dump(mode="json"), "binding_sha256": binding.sha256,
-                "webhook_path": WEBHOOK_PREFIX + binding.binding_id, "in_flight": head.in_flight,
-                "unopened_count": head.unopened_count, "unopened": [item.model_dump(mode="json") for item in head.unopened]}
+        watch = self._open_watch(binding.binding_id)
+        return AlertBindingView(
+            binding=binding, binding_sha256=binding.sha256, webhook_path=WEBHOOK_PREFIX + binding.binding_id,
+            in_flight=head.in_flight, watch_state=None if watch is None else watch.state,
+            unopened_count=head.unopened_count, unopened=head.unopened).model_dump(mode="json")
 
     def read(self, principal, agent_id, binding_id):
         self.routines._context(principal, agent_id)
@@ -499,6 +518,15 @@ class NativeAlertService:
         if head is None or binding.agent_id != agent_id:
             raise Problem(404, "ALERT_BINDING_MISSING", "the alert binding is unavailable")
         return self.view(head, binding)
+
+    def list(self, principal, agent_id):
+        # shortcut: reads every binding of the Team and answers in one page of at most MAX_LIST_BYTES, page it when an
+        # Agent keeps about 50. The saved alerts of each binding stay in `read`; here only their count.
+        self.routines._context(principal, agent_id)
+        index = _read(self.store.read_record(self.key("index", "bindings")), AlertIndex) or AlertIndex()
+        heads = [self._head(binding_id) for binding_id in index.binding_ids]
+        return {"bindings": [{**self.view(head, self._version(head.version_id)), "unopened": []} for head in heads
+                             if head.agent_id == agent_id]}
 
     def publish(self, principal, agent_id, command):
         from .behavior_native_turn_api import NativeTurnGateway
@@ -515,9 +543,11 @@ class NativeAlertService:
                     != command.model_dump(mode="json", include=fields)):
                 raise Problem(409, "ALERT_BINDING_CONFLICT", "the original binding request names different content")
             return self.view(self._head(prior.binding_id), prior)
-        # The approval conversation must exist: it gives every alert turn its model and Hosted session.
-        NativeTurnGateway(composition, enabled=self.routines.enabled).read(
-            principal, NativeConversationRead(conversation_id=command.conversation_id))
+        # The approval conversation must exist: it gives every alert turn its model and Hosted session. A disabled
+        # binding opens no turn, so the owner can stop one whose conversation is gone or while Hosted is down.
+        if command.enabled:
+            NativeTurnGateway(composition, enabled=self.routines.enabled).read(
+                principal, NativeConversationRead(conversation_id=command.conversation_id))
         template = control.policy.template
         if (template.tenant_id, template.team_id) != (self.tenant_id, self.team_id):
             raise Problem(403, "ALERT_BINDING_SCOPE", "the Agent belongs to another Team")
@@ -617,14 +647,18 @@ class NativeAlertService:
         if correlation_id is None:
             return None
         rids = [self._head(binding_id).in_flight]
-        watch = None if self.verify is None else _read(self.store.read_record(self.key("watch", binding_id)), AlertWatch)
-        if watch is not None and watch.state in {"proposed", "verifying"}:
+        watch = self._open_watch(binding_id)
+        if watch is not None:
             rids.append(watch.fix_rid)
         for rid in filter(None, rids):
             intent = self._intent(rid)
             if intent is not None and intent.trigger_data.get("event", {}).get("correlation_id") == correlation_id:
                 return intent
         return None
+
+    def _open_watch(self, binding_id):
+        watch = None if self.verify is None else _read(self.store.read_record(self.key("watch", binding_id)), AlertWatch)
+        return watch if watch is not None and watch.state in {"proposed", "verifying"} else None
 
     def _accept(self, binding, rid, delivery):
         """Saves this notification's intent once and says what it became, and whether this call saved it."""
@@ -1177,6 +1211,13 @@ def install_alert_routes(app, composition, routines, settings, clock):
         command = await _body(request, AlertBindingChange, max_body_bytes=24 * 1024)
         try:
             return _response(await run_in_threadpool(service.publish, principal, agent_id, command))
+        except Problem as error:
+            return refused(error)
+
+    @app.get(prefix)
+    async def listing(agent_id: str, principal=Depends(identity)):
+        try:
+            return _response(await run_in_threadpool(service.list, principal, agent_id), max_bytes=MAX_LIST_BYTES)
         except Problem as error:
             return refused(error)
 

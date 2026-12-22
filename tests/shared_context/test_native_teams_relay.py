@@ -97,13 +97,19 @@ def relay(responses_api, signing_key, monkeypatch):
     return relay_case(responses_api, signing_key, monkeypatch)
 
 
-def relay_case(env, signing_key, monkeypatch, environ=None):
-    """The relay routes on ``env``'s app; ``environ`` replaces the default (``RELAY`` speaks for the Agent)."""
+def relay_case(env, signing_key, monkeypatch, environ=None, real=False):
+    """The relay routes on ``env``'s app; ``environ`` replaces the default (``RELAY`` speaks for the Agent). ``real``:
+    the HITL routes already installed on that app answer instead of ``FakeHitl``."""
     records, waits, seen = InMemoryRepository(), [], []
-    hitl = FakeHitl(env.case.remote.target.agent_id, waits, seen)
-    env.case.client.app.state.native_hitl = hitl
-    monkeypatch.setattr("shared_context.native_teams_relay.find_approval_ids", lambda service, principal, code: [
-        pid for pid in service.cards if service.collide or approval_code(pid) == code])
+    if real:
+        hitl = env.case.client.app.state.native_hitl
+    else:
+        hitl = FakeHitl(env.case.remote.target.agent_id, waits, seen)
+        env.case.client.app.state.native_hitl = hitl
+        # No real routine proposals ever pair with the fake service.
+        env.case.client.app.state.routine_proposals = None
+        monkeypatch.setattr("shared_context.native_teams_relay.find_approval_ids", lambda service, principal, code: [
+            pid for pid in service.cards if service.collide or approval_code(pid) == code])
     if environ is None:
         environ = {ENABLED_ENV: "1", AGENTS_ENV: json.dumps({RELAY: env.case.remote.target.agent_id})}
     now = [1_800_000_000]
@@ -848,12 +854,134 @@ def test_an_approval_card_gives_one_command_pair_per_open_card(relay):
     assert ("approval", relay.owner, "human", rid("act-1")) in relay.seen
 
 
-def test_a_routine_card_stays_workbench_only(relay):
+ROUTINE = {"local_time": "18:43", "time_zone": "Asia/Taipei", "content": "查看 Foundry 新文章，整理給我。"}
+ROUTINE_SUMMARY = "（排程：每天 18:43（Asia/Taipei）執行：查看 Foundry 新文章，整理給我。）"
+
+
+def test_a_routine_card_shows_its_schedule_and_without_the_routine_writer_an_allow_stays_workbench_only(relay):
     assert relay.post().json()["state"] == "running"
-    relay.hitl.card("a" * 64, rid("act-1"), category="routine")
-    assert relay.post().json() == {"state": "needs_approval", "text": WORKBENCH}
+    relay.hitl.card("a" * 64, rid("act-1"), category="routine", arguments=ROUTINE)
+    assert relay.post().json() == {"state": "needs_approval", "text": (
+        f"這一步需要你批准{ROUTINE_SUMMARY}。允許請回覆「允許 301355」，拒絕請回覆「拒絕 301355」；也可以到工作台處理。"),
+        "approvals": [{"code": "301355", "summary": ROUTINE_SUMMARY}]}
+    # No RoutineProposalDecisions (the HITL routes are off): an allow could not write the routine, so none is recorded.
     assert relay.decide("301355").json() == {"state": "failed", "text": WORKBENCH}
     assert relay.hitl.submitted == []
+
+
+def test_a_routine_cards_detail_and_an_interval_schedule_are_plain_words():
+    from shared_context.native_teams_relay import _detail, _summary
+
+    action = SimpleNamespace(category="routine", arguments={**ROUTINE, "every_minutes": 60, "content": "看\n" + "錯" * 130})
+    assert _detail(action) == "排程：全天每 60 分鐘，從 18:43 起算（Asia/Taipei）執行\n內容：看\\u000a" + "錯" * 130
+    summary = _summary(SimpleNamespace(command=SimpleNamespace(action=action)))
+    assert summary == "（排程：全天每 60 分鐘，從 18:43 起算（Asia/Taipei）執行：看 " + "錯" * 118 + "…）"
+
+
+ROUTINE_FLAGS = {"FA_NATIVE_ROUTINES_ENABLED": "1", "FA_NATIVE_ROUTINE_CLOCK": "api",
+                 "FA_NATIVE_ROUTINE_PROPOSALS": "1", "FA_NATIVE_HITL_ENABLED": "1"}
+
+
+@pytest.fixture
+def routine_relay(responses_api, signing_key, monkeypatch):
+    """The real HITL service, routine proposals and routine store behind the relay; one Teams turn waits on one
+    routine card (code shown by ``code``)."""
+    from shared_context.native_hitl_api import install_native_hitl_routes
+    from shared_context.native_hitl_wire import NativeHitlAction, NativeHitlCall, NativeHitlPendingCreate, NativeHitlReview
+
+    for name, value in ROUTINE_FLAGS.items():
+        monkeypatch.setenv(name, value)
+    case = responses_api.case
+    install_native_hitl_routes(case.client.app, case.composition)
+    relay = relay_case(responses_api, signing_key, monkeypatch, real=True)
+    assert relay.post().json()["state"] == "running"
+    target, original = case.remote.target, case.remote.records[rid("act-1")]
+    call = NativeHitlCall(agent_id=target.agent_id, conversation_id=original.conversation_id, request_id=rid("act-1"),
+                          sdk_session_id="sdk-original", tool_call_id="propose-one")
+    action = NativeHitlAction(call=call, category="routine", tool="propose_routine",
+                              target="conversation:" + original.conversation_id, arguments=ROUTINE)
+    owner = case.c.h.headers(signing_key, "Behavior.Read Behavior.Approve")
+    rules = case.client.get("/native-hitl/v1/rules", headers=owner).json()
+    agent = {"Authorization": "Bearer " + token(signing_key, {
+        "oid": target.agent_oid, "idtyp": "app", "roles": ["Behavior.Agent"]}, remove=("scp",))}
+    created = case.client.post("/native-hitl/v1/pending", headers=agent, json=NativeHitlPendingCreate(
+        request_id="pending-propose-one", action=action, action_digest=action.sha256,
+        review=NativeHitlReview(rules_revision=rules["revision"], source="default", outcome="ask")
+    ).model_dump(mode="json"))
+    assert created.status_code == 200, created.text
+    relay.pid = created.json()["result"]["pending_id"]
+    relay.code = approval_code(relay.pid)
+    relay.headers = owner
+    return relay
+
+
+def routine_decision(relay):
+    card = relay.env.case.client.get("/native-hitl/v1/pending/" + relay.pid, headers=relay.headers)
+    assert card.status_code == 200, card.text
+    return card.json()["decision"]
+
+
+def routine_definitions(relay):
+    case = relay.env.case
+    agent_id = case.remote.target.agent_id
+    listed = case.client.get(f"/native-routines/v1/agents/{agent_id}/definitions", headers=relay.headers)
+    assert listed.status_code == 200, listed.text
+    return listed.json()["definitions"]
+
+
+def test_a_teams_allow_on_a_routine_card_writes_its_one_definition_then_records_the_allow(routine_relay):
+    relay = routine_relay
+    assert routine_definitions(relay) == []
+    allowed = relay.decide(relay.code)
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["card"] == "allowed"
+    [saved] = routine_definitions(relay)
+    definition = saved["definition"]
+    assert (definition["content"], definition["enabled"], definition["owner_oid"]) == (
+        ROUTINE["content"], True, relay.owner)
+    assert definition["schedule"] == {"kind": "daily", "time_zone": "Asia/Taipei", "local_time": "18:43"}
+    assert routine_decision(relay)["choice"] == "allow_once"
+    # The relay's 3-second poll repeats the same message: the same one definition, no second write.
+    assert relay.decide(relay.code).json()["card"] == "allowed"
+    assert routine_definitions(relay) == [saved]
+
+
+def test_a_teams_allow_resent_after_a_lost_decision_reads_the_same_definition_back(routine_relay, monkeypatch):
+    relay = routine_relay
+    original, attempts = relay.hitl.submit, []
+
+    def lost_once(principal, command):
+        attempts.append(command.request_id)
+        if len(attempts) == 1:
+            raise Problem(503, "BEHAVIOR_COMMIT_UNKNOWN", "OFFLINE lost decision write")
+        return original(principal, command)
+
+    monkeypatch.setattr(relay.hitl, "submit", lost_once)
+    assert relay.decide(relay.code).status_code == 503
+    saved = routine_definitions(relay)
+    assert len(saved) == 1, "the definition is saved before the decision"
+    again = relay.decide(relay.code)
+    assert again.status_code == 200 and again.json()["card"] == "allowed", again.text
+    assert routine_definitions(relay) == saved and attempts[0] == attempts[1]
+
+
+def test_a_teams_deny_on_a_routine_card_writes_no_definition(routine_relay):
+    relay = routine_relay
+    denied = relay.decide(relay.code, "deny")
+    assert denied.status_code == 200 and denied.json()["card"] == "denied", denied.text
+    assert routine_definitions(relay) == []
+
+
+def test_a_teams_allow_with_routine_proposals_off_records_nothing(routine_relay, monkeypatch, caplog):
+    relay = routine_relay
+    monkeypatch.setenv("FA_NATIVE_ROUTINE_PROPOSALS", "0")
+    refused = relay.decide(relay.code)
+    assert refused.status_code == 200 and refused.json() == {
+        "state": "failed", "text": "這個環境還沒開放從對話建立排程；沒有建立排程，也沒有記錄決定。"}
+    assert "FA_TEAMS_RELAY_ROUTINE_REFUSED code=NATIVE_ROUTINE_PROPOSALS_DISABLED" in caplog.text
+    monkeypatch.setenv("FA_NATIVE_ROUTINE_PROPOSALS", "1")
+    assert routine_definitions(relay) == []
+    assert routine_decision(relay) is None
 
 
 @pytest.fixture

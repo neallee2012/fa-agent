@@ -961,10 +961,12 @@ class NativeHitlRuntime:
             async with call.lock:
                 if call.permission_issued or call.refused:
                     return False, "NATIVE_HITL_ALREADY_AUTHORIZED"
-                await self._allowed(call)
                 if direct:
+                    # _authorize runs _allowed itself.
                     call.external_sdk = True
                     await self._authorize(call)
+                else:
+                    await self._allowed(call)
                 call.permission_issued = True
                 return True, None
         except Problem as error:

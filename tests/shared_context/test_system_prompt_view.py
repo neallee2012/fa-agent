@@ -22,6 +22,7 @@ from shared_context.m3_skills import PurposeSkillCatalog
 from shared_context.native_assembly import AssemblyPart, NativeAssembly
 from shared_context.native_agent_tools import NOT_SELECTED_REASON
 from shared_context.native_capability_tools import approved_skills_provider
+from shared_context.native_routine_client import NativeRoutineClient
 from shared_context.native_sdk_profiles import ORIGIN_ADDENDUM
 from test_native_assembly import install_executor, offline_sdk, run_turn, skill_request
 from test_native_responses import response_submit, responses
@@ -89,7 +90,7 @@ def test_rebuilt_turn_is_exactly_the_system_message_the_native_executor_bound(
         "teammates", "groups", "reminders", "providers", "continuation"))
 
 
-def test_captured_capability_text_is_rebuilt_or_named_as_a_turn_section(responses, monkeypatch, tmp_path):
+def test_captured_capability_text_is_rebuilt(responses, monkeypatch, tmp_path):
     request, entries, _ = skill_request(response_submit())
     bound = []
 
@@ -101,22 +102,19 @@ def test_captured_capability_text_is_rebuilt_or_named_as_a_turn_section(response
         bound.append(options["system_message"])
         return await offline_sdk(**options)
 
+    none_open = {"purpose": "attention-only-not-turn-dispatch", "reminders": [], "next_after": None}
+    routine_client = NativeRoutineClient("https://api.offline.invalid", lambda: "OFFLINE-agent", transport=httpx.MockTransport(
+        lambda incoming: httpx.Response(200, json=none_open)))
     install_executor(responses, monkeypatch, tmp_path, sdk, api_token_provider=lambda: "OFFLINE-api-token",
+                     routine_client=routine_client,
                      capability_providers=(approved_skills_provider(transport=httpx.MockTransport(service)),))
     completed = run_turn(responses, request)
     view = check_turn_view(turn_view(completed))
     capabilities = next(segment for segment in view.segments if segment.kind == "capabilities")
     assert capabilities.state == "verified" and "fa-skills-v1" in capabilities.text
     assert view.capability_entries == ("fa-skills-v1",)
-    providers = [item for item in view.runtime_sections if item.name == "providers"]
-    if view.state == "rebuilt":
-        assert view.text == bound[0] and not providers
-    else:
-        # The provider text is produced in the turn and saved only as bytes and SHA-256; it is never guessed.
-        assert view.reasons == ("turn_sections_not_saved",) and view.text is None
-        assert providers and providers[0].state == "included" and providers[0].sha256 is not None
-        assert all(segment.state == "verified" for segment in view.segments)
-        assert all(segment.text in bound[0] for segment in view.segments)
+    assert view.state == "rebuilt" and view.text == bound[0]
+    assert not [item for item in view.runtime_sections if item.name == "providers"]
 
 
 def _part(name, text, **values):

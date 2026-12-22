@@ -22,7 +22,7 @@ MAX_PAGES = 50
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
 MESSAGES = {
     "ROUTINE_SETTINGS_UNAVAILABLE": "這個環境沒有開啟排程。",
-    "ROUTINE_SETTINGS_NO_AGENT": "還不知道這位助理是哪一個；請先在對話裡送一則訊息，再回來查看排程。",
+    "ROUTINE_SETTINGS_NO_AGENT": "還不知道這位助理是哪一個；請先在對話裡送一則訊息，再回來查看。",
     "ROUTINE_SETTINGS_OWNER_ONLY": "只有這個 Team 的真人主人，且目前登入具備 Behavior.Approve，才能停用或刪除排程。",
     "ROUTINE_SETTINGS_CHANGED": "這個排程剛有變動，這次沒有停用或刪除；請重新讀取後再確認。",
     "ROUTINE_SETTINGS_INVALID_REQUEST": "請從清單選一個排程；不接受其他內容。",

@@ -24,6 +24,9 @@ from web_test_console_frozen_interface_helpers import open_ui
 
 STORES = Path(__file__).parent / "fixtures" / "legacy_stores"
 ARTIFACT_TIME = "2026-11-17T00:00:00+00:00"
+# fixtures/legacy_stores/context-compaction-*.json were captured on Windows, so their registered profile names win32-x64.
+# The profile a case installs must match that on every host, not follow sys.platform (it failed on Linux CI).
+STORED_PLATFORM = "win32-x64"
 
 
 @pytest.fixture
@@ -72,7 +75,7 @@ def stored_turn(control, request_id):
 
 def stored_checkpoint(assistant, name):
     """`checkpoint_case` after its compaction turn (and `facts["followups"]` later turns) settled, as stored."""
-    h, control, human = configured(assistant)
+    h, control, human = configured(assistant, STORED_PLATFORM)
     facts = load_case(h, name)
     observed = stored_turn(control, facts["observed_request_id"])
     return SimpleNamespace(

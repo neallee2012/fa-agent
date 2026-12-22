@@ -276,7 +276,7 @@ Neal 2026-12-03 決定背景卡要能在 Teams 直接批准，和工作台同步
   - 背景卡：**只認這個 relay 已經對這位主人送出完整內容的卡**，也就是第 5 節的通知列 `state = sent` 且 `shown = true`，而且通知列記的 relay 等於這次呼叫的 relay。不在這個範圍的背景卡回「這一步需要你批准，請到工作台處理」。這同時解決兩件事：告警回合的卡找得到；排程接在 Teams 對話上、但沒經通知顯示完整內容的背景卡，不能在 Teams 盲批。
   - 背景卡只在一對一聊天找得到（relay 只在一對一聊天的請求帶 `X-FA-Relay-Ack: 1`）；群組聊天與 Copilot 視窗一律回「請到工作台處理」（2026-12-04 實作第五片時補上）。
   - 「沒有對話也沒有記著的回合」的提早拒絕，要讓「已通知且完整顯示的卡」也能通過。
-  - 排程提案卡照舊擋下（背景回合本來就不會出，「現況」第 7 點）。
+  - 排程提案卡不會是背景卡（背景回合本來就不會出，「現況」第 7 點）。互動回合的排程提案卡 2026-12-15 起可在 Teams 批准，見下面「不在本次決定範圍的卡」。
 - **今天批准之後就會寫 `TeamsPending`，第一版必須關掉這條路。** `/decisions` 寫入決定後，`decision()` 一律呼叫 `_settle`；回合還沒結束且這則請求帶 `X-FA-Relay-Ack: 1`（Activity 版個人聊天都會帶）時，就會把這個 RID 記進 `TeamsPending` [原始碼，`native_teams_relay.py:497, 547-553, 1047`；`src/fa-teams-relay/README.md:30`]。所以不是「可以選要不要記」，而是現況已經會記。後果是：背景回合的結果會等到主人下一則 Teams 訊息才附上 [紀錄，`docs/teams-chat-design.md:160-162`]。Neal 21:00 決定結果要回到 Teams，但本文的主路徑是主動送出（下面「在 Teams 批准之後回什麼」），不是等主人下一則訊息；兩條都開會送兩次。另外，`recorded` 還會讓同一回合後來出的其他卡用代碼對得上 [原始碼，`native_teams_relay.py:635`]；`_earlier` 會把後面在等的卡印成只有 60 字工具名的代碼 [原始碼，同檔 `:618`]，和「只給完整顯示過的卡代碼」相反。第一版對背景卡不寫 `TeamsPending`，`_decide` 的範圍規則依 `wait` 一律套用。結果改走下面的 `ResultNotice`。待驗見 N12。
 
 #### 和工作台同步：同一張卡、同一個寫入，先寫入的勝出
@@ -369,7 +369,7 @@ Neal 決定背景卡在 Teams 批准後，回合結果也要回到 Teams，不�
 
 #### 不在本次決定範圍的卡
 
-- **排程提案卡**：背景回合不會出（「現況」第 7 點）。互動回合的提案卡仍只能在工作台，因為允許時要先寫排程定義 [原始碼，`native_teams_relay.py:642-644`；紀錄，`docs/teams-chat-design.md:176`]。
+- **排程提案卡**：背景回合不會出（「現況」第 7 點）。互動回合的提案卡原本只能在工作台，因為允許時要先寫排程定義；Neal 2026-12-15 決定開放：Teams 的允許先跑工作台 `/decisions` 用的同一個 `RoutineProposalDecisions.before` 寫定義，再記錄決定，回覆用白話列出排程與內容（本 ADR 第 3 節「看得見」）[紀錄，`docs/teams-chat-design.md` 批准一段]。
 - **Connect 卡**：背景回合沒有真人原話時不會出 [原始碼，`native_toolbox.py:736-738`]。
 - **提問卡（`ask_user`）**：告警與排程回合從 #1440 起不再乾等提問卡過期。`FA_NATIVE_HITL_CARD_NOTICE=1` 而且 Hosted 的 `FA_NATIVE_HITL_UNATTENDED_ASK_SECONDS` 大於 0（程式預設 0，dev 設 300）時，問題送到主人的 Teams 個人聊天，最多等這麼多秒（見[補充：告警與排程回合的提問送到 Teams](#unattended-question)）；旗標關、或秒數是 0（沒設也是 0）時，`NativeHitlRuntime.user_input` 直接拒絕。兩種情況沒有回答時，模型都讀到「使用者無法回應」後用手上資料收尾，告警回合的回覆照[告警結果通知](#alert-result-notice)送到 Teams（`FA_ALERT_RESULT_NOTICE=1` 時）。#1440 之前會建成 600 秒的 background 提問卡：只列在工作台的 Team 待辦、不送到 Teams，告警時沒人在看工作台，回合就乾等到過期。互動回合與其他 Agent 送來的回合不變，提問仍只在工作台回答（2026-12-11 起互動提問也顯示在 Teams 回覆、可打字回答，見[補充](#unattended-question)）；`/decisions` 本來也不收提問回答 [紀錄，`docs/teams-chat-design.md:172`]。
 

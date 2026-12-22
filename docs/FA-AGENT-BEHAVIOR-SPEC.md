@@ -95,10 +95,12 @@ stage 第 18 版 Neal 實際使用：模型平行送 4 個 Team MCP `read_item`�
   （回覆遺失）時，模型收到 `NATIVE_HITL_NOT_STARTED`：工具沒有執行、不是人類否決也不是權限拒絕，可以用新的呼叫再做
   （會重新經過批准），使用者要求重試時照做；不附「不要重送」。這適用所有經 HITL 的工具（含桌面、shell、peer），
   因為工具只在批准完成後才執行，新呼叫有新的 call ID 與新的批准。有批准卡時原等待收尾為 `interrupted`。
-  其他執行前失敗（回合停止、過期、否決等）與執行後失敗照舊。
+  其他執行前失敗（回合停止、過期等）與執行後失敗照舊。
+  （2026-12-17 修訂）真人否決改為只限制本回合：文字說明這一次呼叫沒有執行、本回合不要再提出同一個操作，
+  使用者之後用新訊息再要求時可以重新呼叫，會重新經過批准；不再附「不要重送」。
 - **toolbox 工具失敗**：toolbox `tools/list` 標 MCP `annotations.readOnlyHint=true` 的工具，任何失敗回
   `NATIVE_TOOLBOX_READ_FAILED`（只讀、可再呼叫）；沒標只讀時，執行前就被拒回 `NATIVE_TOOLBOX_NOT_RUN`（沒有執行），
-  結果不明（逾時、5xx、連線中斷、回應讀不懂）回 `NATIVE_TOOLBOX_OUTCOME_UNKNOWN`（2026-10-10 C5：不重送，請使用者先到服務上核對）。HITL 對本回合綁定的 toolbox 工具原樣傳遞這些代碼。
+  結果不明（逾時、5xx、連線中斷、回應讀不懂，或 toolbox 回 `-32602`、不是連線需求的 `-32006` 等不能證明沒執行的錯誤）回 `NATIVE_TOOLBOX_OUTCOME_UNKNOWN`（2026-10-10 C5：不重送，請使用者先到服務上核對）。HITL 對本回合綁定的 toolbox 工具原樣傳遞這些代碼。
   標註只改失敗文字，不改授權、`require_approval` 或批准。同一個 SDK call ID 重播照舊不重送。
 - 系統提示（有 hash 的 profile）不改；其中「unknown outcome 不要重送」指結果不明的效果，與上述「沒有執行／只讀」不衝突。
 

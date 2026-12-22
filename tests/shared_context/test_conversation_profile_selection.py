@@ -20,7 +20,7 @@ from shared_context.behavior_attachments import TextAttachment
 from shared_context.behavior_operations import control_key
 from test_m3_auth import signing_key, token
 from work_policy_lifecycle_helpers import enabled
-from test_stage_select_all_capabilities import script
+from test_stage_select_all_capabilities import DEFAULTS, script
 from conversation_profile_selection_helpers import template, configured, select, PATH
 from test_m3_auth import jwk_client
 
@@ -208,14 +208,14 @@ def test_the_scripts_templates_pass_the_real_selection(script, assistant_api):
     from shared_context.sdk_pin import KNOWN_RELEASES
 
     h, _, _ = configured(assistant_api)
-    first = AgentTemplate.model_validate_json(json.dumps(script.template({"capabilities": [], "skills": []})))
+    first = AgentTemplate.model_validate_json(json.dumps(script.template({"capabilities": [], "skills": []}, DEFAULTS)))
     assert first.settings.state_profile == "foundry-responses-v1"
     selected, _ = select(h, request_id="script-template", value=first)
     assert selected.status_code == 200, selected.text
     current = h.client.get(PATH + "/selection", headers=h.headers("read-only")).json()
     other = next(pair for pair in KNOWN_RELEASES if pair != SENT_RELEASE)
     current["template"]["settings"].update(sdk_version=other[0], runtime_version=other[1])
-    kept = AgentTemplate.model_validate_json(json.dumps(script.keep_current(current)))
+    kept = AgentTemplate.model_validate_json(json.dumps(script.keep_current(current, None, DEFAULTS)))
     assert (kept.settings.sdk_version, kept.settings.runtime_version) == SENT_RELEASE
     again, _ = select(h, request_id="script-keep", previous=current["selection_id"], value=kept)
     assert again.status_code == 200, again.text

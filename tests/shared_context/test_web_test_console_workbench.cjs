@@ -10044,7 +10044,7 @@ async function openTeamSettings(ui,tab=null){
   return ui;
 }
 const AGENT_TABS=["installed","skills","mcp","plugins"],TEAM_TABS=["team-mcp","team-connectors","team-skills","team-models","rules"];
-const shownTabs=ui=>[...AGENT_TABS,"routines",...TEAM_TABS].filter(tab=>!ui.nodes.get("settings-tab-"+tab).hidden);
+const shownTabs=ui=>[...AGENT_TABS,"routines","alerts",...TEAM_TABS].filter(tab=>!ui.nodes.get("settings-tab-"+tab).hidden);
 const settingsRows=ui=>ui.nodes.get("settings-list").children.filter(row=>row.children.length===2);
 const settingsRow=(ui,title)=>settingsRows(ui).find(row=>row.children[0].children[0].textContent.includes(title));
 function settingsSwitch(ui,title,on){
@@ -11206,15 +11206,15 @@ test("toolbox skills fill the draft form only, never save or approve, and refuse
   const ui=await openReviews();
   ui.holder.templateResponses["/api/team-mcp/skills"]=reply({schema_version:"fa-team-toolbox-skills-v1",team_id:"team",
     toolbox:"fa-team-team",default_version:"6",omitted:1,skills:[toolboxSkill("收據指南"),
-      {...toolboxSkill("多檔"),body:null,sha256:null,refusal:"multiple_files"}]});
+      {...toolboxSkill("含圖片"),body:null,sha256:null,refusal:"unsupported_file"}]});
   ui.click("skill-import-read");await settleReviews(ui);
   assert.equal(ui.calls.filter(call=>call.url==="/api/team-mcp/skills").length,1);
   assert.equal(ui.text("skill-import-note"),
-    "toolbox 預設版本（第 6 版）有 3 個 skill，1 個可以帶入（只列出前 2 個）。選一個會填進下方表單，確認後按「建立草稿」。");
+    "toolbox 預設版本（第 6 版）有 3 個 skill，1 個可以帶入（只列出前 2 個）。單檔的選了會填進下方表單，確認後按「建立草稿」；多檔的選了會確認後直接匯入成草稿。");
   const pick=ui.nodes.get("skill-import-pick");
   assert.equal(pick.hidden,false);
   assert.deepEqual(pick.children.map(node=>[node.textContent,node.disabled]),
-    [["選擇要帶入的 skill",false],["收據指南",false],["多檔（不能帶入：含 SKILL.md 以外的檔案，目前不支援）",true]]);
+    [["選擇要帶入的 skill",false],["收據指南",false],["含圖片（不能帶入：含 .md／.txt／.json 以外的檔案）",true]]);
   assert.deepEqual(pick.children.map(node=>node.value),["","0","1"]);
   pick.value="1";pick.events.change();
   assert.equal(ui.nodes.get("skill-new-title").value,"","a refused skill fills nothing");
@@ -12938,7 +12938,7 @@ test("routine settings: the 排程 tab appears only where routines are on",async
   assert.equal(on.nodes.get("settings-tab-routines").hidden,false);
   assert.equal(on.nodes.get("settings-routines").hidden,false);
   assert.equal(on.nodes.get("settings-catalog").hidden,true);
-  assert.deepEqual(shownTabs(on),[...AGENT_TABS,"routines"],"排程 is one Agent's own tab, never on the Team page");
+  assert.deepEqual(shownTabs(on),[...AGENT_TABS,"routines","alerts"],"排程 is one Agent's own tab, never on the Team page");
   assert.equal(on.text("routines-note"),"這位助理目前沒有排程。");
   assert.match(html,/排程只能在對話裡建立：助理提出每天的時間或固定間隔和要做的事，你在批准卡上按「允許這次」才會生效。/);
 });
@@ -13006,6 +13006,146 @@ test("routine settings: a cancelled confirmation or a read-only login sends noth
   const reader=await openRoutineSettings(routinesRead([routineView("r1")],false));
   assert.equal(routineRows(reader)[0].children.length,3,"no disable or delete button without Behavior.Approve");
   assert.equal(routinePosts(reader).length,0);
+});
+// 告警 tab (ADR-0018 §2): alert bindings; one save per confirmation, read back by its own request ID.
+const ALERT_SCOPE="/subscriptions/00000000-0000-4000-8000-000000000001/resourcegroups/rg-app";
+const alertView=(id,version,extra={},open={})=>({binding:{request_id:version,binding_id:id,expected_version_id:null,
+  conversation_id:"conversation-1",content:"只查詢，列出可能原因。",scopes:[ALERT_SCOPE],enabled:true,tenant_id:"tenant",
+  team_id:"team",agent_id:"configured-agent",owner_oid:"owner",approved_at:"2026-01-01T00:00:00Z",...extra},
+  binding_sha256:"e".repeat(64),webhook_path:"/alerts/v1/bindings/"+id,in_flight:null,watch_state:null,unopened_count:0,
+  unopened:[],webhook_url:"https://api.example.test/alerts/v1/bindings/"+id,...open});
+async function openAlerts(bindings,{manage=true,conversation="conversation-1"}={}){
+  const data={...templateData(),routines_available:true};
+  data.composer={...data.composer,conversation_id:conversation};
+  const ui=await open(data,{templateResponses:{
+    "/api/agent-template":{ok:true,json:async()=>copy(settingsBase())},
+    "/api/agent-template/options":{ok:true,json:async()=>copy(settingsOptions())},
+    "/api/agent-template/selection":selectionRead(settingsCurrent,[]),
+  }});
+  let current=copy(bindings),answer=()=>{throw new Error("no reply set")};
+  Object.defineProperty(ui.holder.templateResponses,"/api/alert-bindings",{configurable:true,enumerable:true,get:()=>{
+    const call=ui.calls.at(-1);
+    return call.method==="POST"?answer(JSON.parse(call.body)):reply({schema_version:"fa-console-alert-bindings-v1",
+      agent_id:"configured-agent",can_manage:manage,bindings:current});
+  }});
+  ui.setAlerts=value=>{current=copy(value)};ui.onAlertSave=value=>{answer=value};
+  agentGear(ui,"configured-agent").events.click();await ui.tick();await ui.tick();
+  ui.click("settings-tab-alerts");await settleReviews(ui);
+  return ui;
+}
+const alertRows=ui=>ui.nodes.get("alerts-list").children;
+const alertText=row=>allNodes(row).map(node=>typeof node==="string"?node:node.textContent).join(" ");
+const alertButton=(row,label)=>allNodes(row).find(node=>node.tagName==="BUTTON"&&node.textContent===label);
+const alertPosts=ui=>ui.calls.filter(call=>call.method==="POST"&&call.url==="/api/alert-bindings");
+const alertError=(code,upstream_status)=>({ok:false,json:async()=>({error:{code,upstream_status}})});
+function typeAlert(ui,source,content){
+  for(const [id,value] of [["alert-source",source],["alert-content",content]]){
+    ui.nodes.get(id).value=value;ui.nodes.get(id).events.input();
+  }
+}
+const savedAlert=(body,id="b-new")=>alertView(body.binding_id||id,body.request_id,{...body,binding_id:body.binding_id||id});
+
+test("alert bindings: each row shows its scope, instructions, state and webhook address, which can be copied",async()=>{
+  const ui=await openAlerts([alertView("b-off","v1",{enabled:false}),alertView("b-busy","v2",{},{in_flight:"rid"}),
+    alertView("b-fix","v3",{},{watch_state:"proposed"}),
+    alertView("b-event","v4",{scopes:undefined,senders:["sender-oid"]})]);
+  const titles=alertRows(ui).map(row=>row.children[0].textContent);
+  assert.deepEqual(titles,["啟用中 · 告警處理中","啟用中 · 告警還沒結束：修復動作等你批准","啟用中 · 沒有進行中的告警",
+    "已停用 · 沒有進行中的告警"],"in use first");
+  assert.match(alertText(alertRows(ui)[0]),new RegExp("資源範圍："+ALERT_SCOPE+" 只查詢，列出可能原因。"));
+  assert.match(alertText(alertRows(ui)[2]),/寄件者：sender-oid/);
+  const copied=[];ui.context.navigator={clipboard:{writeText:async text=>{copied.push(text)}}};
+  alertButton(alertRows(ui)[0],"複製").events.click();await ui.tick();
+  assert.deepEqual(copied,["https://api.example.test/alerts/v1/bindings/b-busy"]);
+});
+
+test("alert bindings: creating sends one enabled binding of the open conversation and says what to do next",async()=>{
+  const ui=await openAlerts([]);
+  assert.equal(ui.text("alerts-note"),"這位助理還沒有告警綁定。");
+  ui.click("alerts-new");
+  assert.equal(ui.nodes.get("alert-save").disabled,true,"nothing typed yet");
+  typeAlert(ui,` ${ALERT_SCOPE} \n\n`,"只查詢。");
+  assert.match(ui.text("alert-form-note"),/會沿用「.+」這段對話的模型/);
+  ui.onAlertSave(body=>{const saved=savedAlert(body);ui.setAlerts([saved]);return reply(saved)});
+  ui.click("alert-save");
+  assert.match(await ui.answer(true),new RegExp("^建立這個告警綁定？只收這些範圍的告警：\n"+ALERT_SCOPE+
+    "\n每個告警會開一段新對話，並使用模型額度。$"));
+  await settleReviews(ui,12);
+  const [post]=alertPosts(ui),{request_id,...body}=JSON.parse(post.body);
+  assert.match(request_id,/^[a-f0-9]{32}$/);
+  assert.deepEqual(body,{content:"只查詢。",scopes:[ALERT_SCOPE],conversation_id:"conversation-1",enabled:true});
+  assert.equal(ui.text("alerts-note"),
+    "已保存並啟用。下一步：複製下面的 webhook 網址，交給建立 Azure action group 的人，動作類型選 Secure Webhook。");
+  assert.equal(ui.nodes.get("alert-form").hidden,true);assert.equal(alertRows(ui).length,1);
+  const empty=await openAlerts([],{conversation:null});
+  empty.click("alerts-new");typeAlert(empty,ALERT_SCOPE,"只查詢。");
+  assert.equal(empty.nodes.get("alert-save").disabled,true);
+  assert.match(empty.text("alert-form-note"),/請先打開一段已經送過訊息的對話/);
+});
+
+test("alert bindings: disabling keeps everything else of the version shown, senders included; 取消 sends nothing",async()=>{
+  const senders=["sender-oid"];
+  const ui=await openAlerts([alertView("b1","v1",{scopes:undefined,senders},{in_flight:"rid"})]);
+  alertButton(alertRows(ui)[0],"停用").events.click();
+  assert.match(await ui.answer(false),/還沒開始的調查會取消。\n停用期間 Azure 送來的告警會被拒絕，也不會補送。$/);
+  await settleReviews(ui);assert.equal(alertPosts(ui).length,0);
+  ui.onAlertSave(body=>{const saved=savedAlert(body);ui.setAlerts([saved]);return reply(saved)});
+  alertButton(alertRows(ui)[0],"停用").events.click();await ui.answer(true);await settleReviews(ui,12);
+  const {request_id,...body}=JSON.parse(alertPosts(ui)[0].body);
+  assert.deepEqual(body,{binding_id:"b1",expected_version_id:"v1",conversation_id:"conversation-1",
+    content:"只查詢，列出可能原因。",senders,enabled:false});
+  assert.match(ui.text("alerts-note"),/^已保存，目前停用/);
+  assert.ok(alertButton(alertRows(ui)[0],"啟用"));
+});
+
+test("alert bindings: an unknown reply is read back; only a version missing from the list is resent, unchanged",async()=>{
+  const ui=await openAlerts([alertView("b1","v1")]);
+  ui.onAlertSave(body=>{ui.setAlerts([savedAlert(body)]);return alertError("BACKEND_OFFLINE")});
+  alertButton(alertRows(ui)[0],"停用").events.click();await ui.answer(true);await settleReviews(ui,12);
+  assert.match(ui.text("alerts-note"),/^已保存，目前停用/,"found in the list by its request ID");
+  assert.equal(alertPosts(ui).length,1);assert.equal(ui.nodes.get("alerts-retry").hidden,true);
+  ui.onAlertSave(()=>alertError("RESULT_UNKNOWN",409));
+  alertButton(alertRows(ui)[0],"啟用").events.click();await ui.answer(true);await settleReviews(ui,12);
+  assert.match(ui.text("alerts-note"),/^還不確定有沒有存到/);
+  assert.equal(alertButton(alertRows(ui)[0],"啟用").disabled,true,"no other change while one is unconfirmed");
+  assert.equal(ui.nodes.get("alerts-new").disabled,true);
+  ui.onAlertSave(body=>{const saved=savedAlert(body);ui.setAlerts([saved]);return reply(saved)});
+  ui.click("alerts-retry");await settleReviews(ui,12);
+  const posts=alertPosts(ui);
+  assert.equal(posts.length,3);assert.equal(posts[2].body,posts[1].body,"same request ID, same body");
+  assert.equal(ui.text("alerts-note"),"已保存並啟用；webhook 網址沒變，Azure 那邊不用改。");
+  assert.equal(ui.nodes.get("alerts-retry").hidden,true);
+});
+
+test("alert bindings: a version conflict re-reads, says so, keeps the typed change and then changes the new version",async()=>{
+  const ui=await openAlerts([alertView("b1","v1")]);
+  alertButton(alertRows(ui)[0],"修改").events.click();
+  assert.equal(ui.nodes.get("alert-source").value,ALERT_SCOPE);
+  assert.equal(alertButton(alertRows(ui)[0],"停用").disabled,true,"a row change would drop what is typed");
+  typeAlert(ui,ALERT_SCOPE,"我的新指示");
+  ui.onAlertSave(()=>{ui.setAlerts([alertView("b1","v2",{content:"別人改的指示"})]);return alertError("ALERT_BINDING_CHANGED",409)});
+  ui.click("alert-save");await ui.answer(true);await settleReviews(ui,12);
+  assert.equal(ui.text("alerts-note"),"這個綁定剛被改過，這次沒有保存。已重新讀取，下面是目前的內容；請核對後再改一次。");
+  assert.match(alertText(alertRows(ui)[0]),/別人改的指示/);
+  assert.equal(ui.nodes.get("alert-content").value,"我的新指示");assert.equal(ui.nodes.get("alerts-retry").hidden,true);
+  ui.onAlertSave(body=>{const saved=savedAlert(body);ui.setAlerts([saved]);return reply(saved)});
+  ui.click("alert-save");await ui.answer(true);await settleReviews(ui,12);
+  const [refused,saved]=alertPosts(ui).map(call=>JSON.parse(call.body));
+  assert.deepEqual([refused.expected_version_id,saved.expected_version_id],["v1","v2"]);
+  assert.notEqual(saved.request_id,refused.request_id);assert.equal(saved.content,"我的新指示");
+});
+
+test("alert bindings: a refusal keeps the form and offers no resend; a read-only login sees no controls",async()=>{
+  const ui=await openAlerts([]);
+  ui.click("alerts-new");typeAlert(ui,"rg-app","只查詢。");
+  ui.onAlertSave(()=>alertError("ALERT_BINDING_INPUT_INVALID"));
+  ui.click("alert-save");await ui.answer(true);await settleReviews(ui,12);
+  assert.match(ui.text("alerts-note"),/^範圍或指示不符格式；沒有送出。/);
+  assert.equal(ui.nodes.get("alerts-retry").hidden,true);assert.equal(ui.nodes.get("alert-form").hidden,false);
+  const reader=await openAlerts([alertView("b1","v1")],{manage:false});
+  assert.equal(reader.nodes.get("alerts-new").hidden,true);
+  assert.equal(alertButton(alertRows(reader)[0],"停用"),undefined);
+  assert.ok(alertButton(alertRows(reader)[0],"複製"));
 });
 // dev 10-07 (#732 P4): a scheduled turn that ran while the owner looked at another Agent only showed after 更新回覆.
 // It is none of this page's own turns, so opening the conversation again, or this Agent's push hint, reads it in.
@@ -13358,6 +13498,21 @@ test("a Connect card shows its link from its own read only, and 「我連好了�
     ["助理要連接 Microsoft Teams","你按了「我連好了，繼續」"]);
   assert.equal(hitlNodes(ui,"data-consent-card",c.cid).length,0);
 });
+test("a Connect card says until when its link works, and an expired one drops the link and says how to get a new card",async()=>{
+  const c=consentCase("consent"),until=Date.parse(when)+600000;
+  c.entry.item.expires_at=new Date(until).toISOString();
+  const ui=await open(c.data,{now:until-1000,hitl:c.hitl});
+  await ui.tick();await ui.tick();await ui.tick();
+  let card=hitlNodes(ui,"data-consent-card",c.cid)[0];
+  const time=new Date(until).toLocaleTimeString("zh-TW",{timeZone:"Asia/Taipei",hour12:false,hour:"2-digit",minute:"2-digit"});
+  assert.ok(card.children.at(-1).textContent.includes(time),card.children.at(-1).textContent);
+  assert.equal(hitlNodes(ui,"data-consent-link",c.cid).length,1);
+  ui.holder.now=until;vm.runInContext("render()",ui.context);
+  card=hitlNodes(ui,"data-consent-card",c.cid)[0];
+  assert.match(card.children.at(-1).textContent,/已到期.*再傳一次你的要求/);
+  assert.equal(hitlNodes(ui,"data-consent-link",c.cid).length,0);
+  assert.equal(hitlNodes(ui,"data-consent-resume",c.cid)[0].disabled,true);
+});
 test("a revoked connection's card has no consent link, points to the service's page and can be declined",async()=>{
   const c=consentCase("reconnect");
   const ui=await open(c.data,{now:Date.parse(when),hitl:c.hitl});
@@ -13386,7 +13541,7 @@ const connectorView=(card=connectorCard(),manage=true)=>({schema_version:"fa-con
 const connectorApplied=(request_id,version,card)=>({schema_version:"fa-console-team-connector-change-v1",request_id,
   state:"applied",toolbox_version:version,connector:card,original_request_resent:false});
 function agentConnectorsView(revision=0,on=true,manage=true){
-  return {schema_version:"fa-console-agent-connectors-v1",revision,applies_to:"new-conversations-only",can_manage:manage,
+  return {schema_version:"fa-console-agent-connectors-v1",revision,applies_to:"next-turns",can_manage:manage,
     connectors:[{connector_id:"teams",display_name:"Microsoft Teams",on}]};
 }
 async function openConnectors(view=connectorView()){
@@ -13591,16 +13746,16 @@ async function openAgentConnectors(){
   return ui;
 }
 
-test("an Agent's switch turns a connector off for its new conversations only, sent once",async()=>{
+test("an Agent's switch turns a connector off from the next turn, sent once",async()=>{
   const ui=await openAgentConnectors();
   delete ui.holder.templateResponses["/api/agent-connectors"];
   assert.equal(ui.nodes.get("settings-connectors").hidden,false);
   const row=ui.nodes.get("settings-connectors-list").children[0];
-  assert.deepEqual(row.children[0].children.map(node=>node.textContent),["Microsoft Teams","這位助理的新對話：使用（Team 加入並啟用時）"]);
+  assert.deepEqual(row.children[0].children.map(node=>node.textContent),["Microsoft Teams","這位助理：使用（Team 加入並啟用時）"]);
   const toggle=agentConnectorSwitch(ui);
   assert.deepEqual([toggle.checked,toggle.disabled,toggle.getAttribute("role")],[true,false,"switch"]);
   toggle.checked=false;toggle.events.change();
-  assert.equal(await ui.answer(true),"關閉「FA 助理」的 Microsoft Teams？\n只影響這位助理之後的新對話；進行中的對話不變。只送一次。");
+  assert.equal(await ui.answer(true),"關閉「FA 助理」的 Microsoft Teams？\n從這位助理每段對話的下一則訊息起生效。只送一次。");
   await settleReviews(ui);
   assert.equal(agentConnectorPosts(ui).length,1);
   const sent=JSON.parse(agentConnectorPosts(ui)[0].body);
@@ -13608,13 +13763,39 @@ test("an Agent's switch turns a connector off for its new conversations only, se
   assert.deepEqual({...sent,request_id:null},{schema_version:"fa-agent-connectors-command-v1",request_id:null,
     expected_revision:0,disabled_connector_ids:["teams"]});
   ui.holder.pending(agentConnectorsView(1,false));await settleReviews(ui);
-  assert.equal(ui.text("settings-connectors-note"),"已關閉 Microsoft Teams；只影響「FA 助理」之後的新對話。");
+  assert.equal(ui.text("settings-connectors-note"),"已關閉 Microsoft Teams；從「FA 助理」每段對話的下一則訊息起生效。");
   assert.deepEqual([agentConnectorSwitch(ui).checked,ui.nodes.get("settings-connectors-list").children[0].children[0].children[1].textContent],
-    [false,"這位助理的新對話：不使用"]);
+    [false,"這位助理：不使用"]);
   agentConnectorSwitch(ui).checked=true;agentConnectorSwitch(ui).events.change();await ui.answer(true);await settleReviews(ui);
   assert.deepEqual({...JSON.parse(agentConnectorPosts(ui)[1].body),request_id:null},{schema_version:"fa-agent-connectors-command-v1",
     request_id:null,expected_revision:1,disabled_connector_ids:[]});
   assert.equal(ui.calls.some(call=>call.url.startsWith("/api/team-")),false,"an Agent's page writes nothing of the Team");
+});
+
+test("連線 in an Agent's settings opens a new conversation with the message ready, and sends nothing itself",async()=>{
+  const data=agentChat("agent-one");data.template_tools_available=true;data.template_selections=[];
+  data.composer.can_new_conversation=false;
+  const ui=await open(data,{templateResponses:{
+    "/api/agent-template":{ok:true,json:async()=>settingsBase()},
+    "/api/agent-template/options":{ok:true,json:async()=>settingsOptions()},
+    "/api/agent-template/selection":selectionRead(settingsCurrent,[]),
+    "/api/agent-connectors":reply(agentConnectorsView())}});
+  const connect=ui.nodes.get("settings-connectors-connect"),posts=()=>ui.calls.filter(call=>call.method==="POST").map(call=>call.url);
+  agentGear(ui,"agent-one").events.click();await settleReviews(ui);
+  ui.click("settings-tab-mcp");await settleReviews(ui);
+  assert.equal(connect.disabled,true,"no new conversation can be opened");
+  data.composer.can_new_conversation=true;ui.render(data);await settleReviews(ui);
+  assert.equal(connect.disabled,false);
+  ui.click("settings-connectors-connect");await ui.tick();
+  assert.equal(ui.nodes.get("settings-page").hidden,true);
+  const next=agentChat("agent-one");next.tasks=[];
+  Object.assign(next.composer,{thread_id:"connect-thread",request_id:"connect-thread",content:"",
+    state_profile:"foundry-responses-v1",can_new_conversation:true});
+  newConversationPost(ui).resolve(next);await ui.tick();await ui.tick();
+  assert.equal(ui.nodes.get("instruction").value,"請列出我現在可以用的 connector。");
+  assert.equal(ui.nodes.get("instruction").focused,true);
+  assert.equal(ui.nodes.get("send-instruction").disabled,false);
+  assert.deepEqual(posts(),["/api/instructions/conversations/new"],"the owner sends the message");
 });
 
 test("an Agent's switch with an unknown outcome is resent only as the same body",async()=>{

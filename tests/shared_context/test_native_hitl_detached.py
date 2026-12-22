@@ -13,11 +13,11 @@ from shared_context.native_hitl_wire import (
     NativeHitlEnd,
     NativeHitlPendingQuery, NativeHitlQuestion, NativeHitlQuestionCreate, NativeHitlTurn, hitl_settings,
 )
-from test_m3_auth import jwk_client, signing_key  # noqa: F401  fixtures
-from test_native_card_notice import notices, report, stored  # noqa: F401  fixture
-from test_native_hitl import decision, error, fail_apply, hitl, post, proposal, read  # noqa: F401  fixture
+from test_m3_auth import jwk_client, signing_key  # fixtures
+from test_native_card_notice import notices, report, stored  # fixture
+from test_native_hitl import decision, error, fail_apply, hitl, post, proposal, read  # fixture
 from test_native_hitl_allowed import collect as allowed
-from test_native_hitl_attention import attention, collect  # noqa: F401  fixture
+from test_native_hitl_attention import attention, collect  # fixture
 
 CARD = timedelta(minutes=30)
 

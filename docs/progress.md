@@ -1,8 +1,96 @@
 # FA 進度與交接狀態
 
-更新日期：2026-12-09。
+更新日期：2026-12-22。
 
 **閱讀分工：** 新工作階段先讀 [CURRENT-STATE](status/CURRENT-STATE.md)。本檔保留詳細事件、結果與歷史；以下「目前／下一步」屬各段日期的觀察，不自動代表最新工作狀態或操作批准。維護方式見 [CONVENTIONS](CONVENTIONS.md#8-current-state)。
+
+<a id="onboarding-dev-1222"></a>
+## 2026-12-22：客戶上線六項合併，dev 部署 `f3a8447a` 並試用「告警」分頁
+
+- **範圍與授權**：Neal 12-22 要求做完客戶上線的六項並推進 release 75。六項是：SRE skill 的三條查詢路徑（#1567）、助理版本第一次建失敗後的復原（#1568）、azd 的 Teams 開關（#1569）與 SRE 開關（#1570）、工作台的「告警」分頁（#1572）、安裝檢查腳本（#1571）與[客戶上線手冊](customer-onboarding.md)。
+- **dev 部署**：`ci_deploy` 的 gate、sync、api、follow 都成功；14:44 讀回 `ca-fa-behavior-poc--f3a8447-r5222-1`、流量 100%。部署的是 `f3a8447a`；之後合併的 #1570、#1571 只改 azd 腳本、測試、文件與一個 CI workflow。stage 沒動。
+- **「告警」分頁：PASS（dev，真 API）**：讀得出既有綁定；沒有對話時「保存」不能按；從畫面建立一個限 `rg-fa-demo-dev` 的綁定，再停用，讀回都正確。
+- **webhook 網址從 Azure 連得到：PASS**：另建一個測試用 action group（Secure Webhook、AAD），用 Azure Monitor 的測試通知送到畫面上的網址。FA 回 403，API log 沒有 `FA_ALERT_SOURCE_DENIED`，所以推論是假資源不在範圍而被拒，不是身分或網址錯。這個 action group 已停用。沒有跑真的告警回合。
+- **「到新對話連線」的新預填文字：PASS（gpt-6.1-sol，一次）**：助理直接列出 6 個 connector，沒有反問。連線卡 9 分鐘到期仍沒在 dev 看到。
+- **安裝檢查（唯讀）**：stage 14 通過、0 沒過、1 讀不到；dev 12 通過、2 沒過、1 讀不到。dev 沒過的兩項是真的：一個 action group 的綁定屬於沒有 Teams relay 的助理 B，另一處的告警規則全部停用。讀不到的都是「主人在 Teams 說過話」，資料表不讓這台電腦讀。
+- **沒有在真 Azure 跑過**：兩個 azd 開關、`alert-app-admin.ps1`、版本失敗後的自動復原，以及手冊從頭到尾一次。要另開拋棄式環境並由 Neal 批准。
+
+<a id="deny-again-dev-1217"></a>
+## 2026-12-17：dev 部署 `f12769dd`，拒絕後再要求的真模型驗證
+
+- **範圍與授權**：Neal 12-17 批准把 main `f12769dd`（含 #1553～#1557）部署到 dev，並跑兩個付費回合。`ci_deploy` 的 gate、sync、api、follow 都成功；18:14 讀回 `ca-fa-behavior-poc--f12769d-r5143-1` Healthy、流量 100%。stage 沒動。
+- **拒絕後再要求：PASS（dev，gpt-6.1-sol，一次）**：同一段對話兩個回合都要求執行 `echo fa-routine-askfirst-1353`，命中 Team 的「先問我」規則。第一張卡由 Neal 拒絕，第二回合助理重新提出，出現新的批准卡；第二張卡由 Neal 授權工作階段代按拒絕。兩次都沒有執行命令。沒有在舊版上跑對照。
+- **「到新對話連線」按鈕**：能開新對話並填好訊息，但沒有出現連線卡（三個 connector 都啟用，推論助理 A 都已連線），助理反問要連哪一個，所以預填文字改成「請列出我現在可以用的 connector。」。新文字還沒有用真模型跑過，連線卡 9 分鐘到期也還沒在 dev 看到。
+- **順帶看到：WebIQ 在 dev、stage 都讀不到工具清單**（toolbox `fa-org-tools`，`rpc_code=-32006`，Foundry AppRequests 12-17 18:19 前的讀數）。dev 最後成功 12-12 09:43，13:38 起失敗 42 次；stage 最後成功 12-12 08:30，12-13 08:07 起失敗 56 次。和這次部署無關。金鑰上次在 [11-12 輪替](#r16-close-1112)，約 30 天。Neal 12-17 傍晚換了兩邊的金鑰，18:50 直接呼叫 `tools/list`，dev、stage 都列出 `WebIQ___web`、`WebIQ___browse`，所以原因是金鑰；沒有讀到金鑰的到期日，也還沒用真回合確認。
+
+<a id="arm-private-1216"></a>
+## 2026-12-16～17：`private` 網路下使用 ARM connector（拋棄式環境 `armpriv1217`）
+
+- **範圍與授權**：Neal 12-16 批准建立、測試、拆除一個 westus3 的 `private` azd 環境（上限 USD20）。程式是 main `7869e20c` 加兩處測試用修改：拿掉 `arm` 的 `private_network=False`，並開 Connectors。dev、stage 的部署沒動。
+- **結論**：通過。`private` 可以加入 `arm`、讀取、經批准寫入，排程回合也讀得到。
+
+| 步驟（台北時間） | 結果 | 說明 |
+|---|---|---|
+| 加入 `arm` | PASS | Foundry `publicNetworkAccess: Disabled`；API 建出 connection 與 toolbox，HTTP 200 |
+| 同意後讀取 | PASS | 22:05 同意；列出的 4 個資源與 `az` 讀回一致 |
+| 寫入批准 | PASS | 拒絕時沒有寫入；允許後 22:22 建出一個空的 NSG，Activity Log 有紀錄 |
+| 在 agent subnet 擋 `AzureFrontDoor.Frontend` | PASS | 讀取工具兩次約 63 秒後失敗（AppTraces `NATIVE_TOOLBOX_FAILED … rpc_code=-32602`），對照網站正常；刪規則後恢復。流量走 agent subnet，客戶的 NSG 擋得住 |
+| 閒置後讀取 | PASS | 閒置 2 小時 19 分後一般對話讀取成功；再隔約 9 小時，12-17 10:00 的每日排程回合讀取成功，沒有要求重新同意 |
+
+- **沒測的**：同意的帳號是訂閱 Owner，沒測到只限一個資源群組的帳號。只證明實際用到的工具能用，沒有逐一跑過 13 個讀、5 個寫工具。沒有量完整的出站放行清單，也沒有測經 hub 防火牆出站。`teams`、`github` 沒測，`private` 仍拒絕。
+- **順帶驗到**：新環境的 project capability host `caphostproj` 有建立，拆除時刪除並讀回。
+- **收尾**：環境 12-17 11:21 拆完並讀回：資源群組不在、沒有 soft-delete 的 Foundry 帳號、沒有殘留的 Entra app、自訂角色與角色指派，測試用的 NSG 已刪除。dev 的 ARM Entra app 只剩原本的密鑰與 redirect URI（沒有另外跑 dev 回合確認）。拆除中途因執行的工作階段重啟而中斷，重跑一次完成。費用在 11:30 左右讀到 USD4.79（環境的資源群組 4.51，Container Apps 附屬群組 0.29），帳單會延遲，不是最終金額。
+
+<a id="stage-health-model-1216"></a>
+## 2026-12-16：stage 健康模型 `fa-stage-health`
+
+- **範圍與授權**：Neal 12-16 要求依 stage 現況定義 Azure Monitor 健康模型，允許新建而不沿用他手動建的 `fa-shm01`（沒動）。模型放在 stage RG、區域 australiaeast（官方 FAQ 建議和被監控的 westus3 分開）。定義收在 [`deploy/stage/health_model.py`](../deploy/stage/health_model.py)；當時用同一張表的本機版套用，收進 repo 的版本（基準 main `7869e20c`）對 stage 跑 `verify` 逐欄比對一致。
+- **角色指派（Neal 12-16 批准，手動建立並讀回）**：模型的 system identity 拿到 Reader（stage RG、`rg-fa-aksmcp-stage`、Foundry 帳號 `cog-fasample-memory-demo`、relay bot `fa-teams-relay-stage-example`）與 Monitoring Reader（`log-fa-stage`）。bot 後來不在模型裡，那一筆指派還在。
+- **結果**：19 個節點、18 條關係、13 個計費訊號加 Resource Health。讀回 19 個節點全部 Healthy；訊號除了 `http-5xx` 都有數值。`http-5xx` 顯示 Unknown：7 天內 API 與工作台都沒有 5xx，Azure Monitor 沒有那個維度值的資料。暫加一個 4xx 探針訊號評估出數值後移除，所以推論第一筆 5xx 出現時會開始評估。
+- **拿掉的**：Container Registry、Container Apps 環境、Bot Service 只掛 Resource Health 卻一直 Unknown（同權限的其他節點都有評估），推論這三種不提供 Resource Health 訊號。Teams relay 的 AppExceptions 不做訊號：3 天 97 筆全部是啟動時的 `Failed to set up A365 OpenAI Agents instrumentation`。
+- **門檻依據**：3 天內 `invoke_agent` 只有 1 小時有失敗（67 筆失敗 1 筆），API 沒有 Traceback；窗內不到 5 筆時失敗率讀 0。
+- **沒做的**：訊號月費單價沒查。
+- **12-18 追加（Neal 同意）**：根節點轉 Unhealthy 時告警送 `ag-fa-alert-ingress-stage`（Sev1）。只接根節點的 Unhealthy。demo、connector、platform 分支是 Limited，到不了根節點的 Unhealthy，所以 demo 照舊靠自己的兩條規則，這三個分支單獨出事不會從健康模型發告警（Log Analytics 掛掉時日誌類訊號變 Unknown、被 `ignoreUnknown` 略過，也不會發）。入口沒有冷卻：綁定空閒時每次 Fired 都開一個付費回合，訊號在門檻附近來回跳就會一跳一個回合。套用後 `verify` 回 `OK: 19 entities and 18 relationships match the table`。當天沒有實際觸發，12-22 才驗（見下一條）。模型身分在 relay bot `fa-teams-relay-stage-example` 的 Reader 已刪除並讀回。
+- **12-22 實際觸發一次（Neal 同意）：PASS**。做法是暫時把模型裡 `context-storage` 的 availability 門檻改成 `LessThan 101`，服務和儲存體沒動，結束後還原。
+  - **時間（台北）**：12:33:30 改門檻，12:33:39 前根節點 Unhealthy，12:33:51 告警事實訊息送出（relay 回 200），12:35:08 結果通知送出，12:35:23 還原。`verify` 回 `OK: 19 entities and 18 relationships match the table`。Resolved 也送到綁定，沒有另開回合，也沒有留下待批准的卡。
+  - **測試前後根節點都是 Degraded**：`vm-fa-demo-stage` 從 12-18 16:48 起是 deallocated（12-22 12:30 讀到），由外部身分關機，和這次測試無關。
+  - **payload**：`signalType` 是 `Health`，`alertRule` 是 `Entity FA Agent stage in health model fa-stage-health is Unhealthy`，沒有 `alertRuleId`，目標是健康模型本身。綁定 `1813860a` 照原樣收下。
+  - **助理的回合**：一次，4 個模型請求、155,723 input tokens、718 output tokens。它讀了模型，指出儲存體可用率是 100%、判定不健康是因為門檻設成 101%。
+  - **缺口**：綁定內容寫「範圍只限 alertTargetIDs 的那一個資源」，而健康模型告警的目標是模型本身，所以助理讀到出問題的分支就停，不會往下查那個資源。推論真的故障時也會停在這裡，要改綁定內容才會往下查。
+- **12-22 改綁定內容後再觸發一次（Neal 同意）：有往下查 demo VM，沒有直接查觸發告警的儲存體**。12:44 發布綁定內容 `sre-drilldown-binding-1813860a-003`，觸發做法和上一次相同。門檻結束後還原，綁定內容保留，`verify` 回 `OK: 19 entities and 18 relationships match the table`。
+  - **時間（台北）**：12:51:10 改門檻，12:51:20 事實訊息送出，12:52:16 批准卡送出，12:52:35 主人允許，12:53:25 還原，12:53:39 前根節點 Healthy。這則告警的 Resolved 也送到綁定，沒有另開回合。
+  - **VM**：助理從 Instance View 查出 `vm-fa-demo-stage` 是 deallocated，提出一張只對它執行 `start` 的卡，允許後用 az 讀回 `PowerState/running`。Activity Log 和變更紀錄近兩小時沒有資料，誰關的沒有確認。VM 不是這次告警的原因（`demo` 分支是 Limited，改門檻前根節點只到 Degraded），而且綁定內容本來就寫了它停著要 `start`，所以這不能證明助理會往下查任何一個造成告警的資源。
+  - **儲存體**：Foundry 紀錄裡這兩個回合沒有任何工具呼叫帶儲存體名稱。助理用健康模型帶回的指標值（100%）和 Resource Health（Available）判定是門檻問題，結論正確。只有儲存體壞掉時會不會直接查它，還沒有驗過。
+  - **用量**：告警回合 8 個模型請求、338,060 input tokens、1,574 output tokens；允許後的執行回合 5 個請求、263,471 input tokens、3,023 output tokens。
+
+<a id="teams-routine-dev-1215"></a>
+## 2026-12-15：Teams 批准排程提案卡（dev r5142，#1548）
+
+- **範圍與授權**：Neal 12-15 決定開放、同意部署 dev。只動 dev `faexample`，stage 與 `faonb1215` 沒動。部署前讀整個訂用帳戶本月累計 USD956.28（停損 USD1,100：Neal 12-15 說調高、金額由另一個工作階段訂，[停損紀錄](fa-cloud-budget-status.md)最新一筆仍是 12-13 的 USD900）。
+- **部署**：main `a3551b5c`（dev 原本跑 `1c374f4`，中間只有 #1548）。gate armed、pass、0 拒絕；sync `job-fa-agent-sync-dev-f2a3t6h`、follow `job-fa-agent-sync-dev-8isjwlp` 成功；API `ca-fa-behavior-poc--a3551b5-r5142-1` Healthy、100% 流量、`/healthz` 200。
+- **結論**：通過。Neal 在 Teams 個人聊天（FA Agent A Activity）操作，結果由主人身分讀 `/native-routines/v1/agents/<A>/definitions` 核對。
+
+| 步驟 | 結果 | 說明 |
+|---|---|---|
+| 每天 09:10 的排程卡按「允許」 | PASS | 卡片白話列出排程與內容；寫入 1 份定義（`c270641d…`，daily 09:10 Asia/Taipei，21:46 寫入），回合回「已建立排程」 |
+| 每天 20:00 的排程卡按「拒絕」 | PASS | 回「已拒絕，這一步沒有執行。」；沒有新定義 |
+| 每小時的間隔排程卡按「拒絕」 | PASS | 卡片與文字都寫「全天每 60 分鐘，從 22:00 起算（Asia/Taipei）執行」；沒有新定義（讀回仍 8 份） |
+
+- **收尾**：測試排程 `c270641d…` 已發新版本停用（`enabled=false`），沒有刪除。
+- **觀察（不擋這次，未修）**：
+  - Teams 把明細的單一換行吞掉，「排程：…執行」和「內容：…」接成「執行內容：」。一般工具卡的「工具／目標／參數」可能也一樣（推論，沒比對）。
+  - 按鈕卡的摘要在長網址中間被截斷，沒顯示「…」；完整內容在同一則文字回覆裡。
+  - 「已拒絕」按鈕卡更新後下方留一大塊空白（relay 顯示問題，和 API 無關）。
+- **沒有驗證到的**：同一個決定 ID 重送（含決定遺失後重送讀回同一份定義）與排程提案關閉時的回覆，只有離線測試（`test_native_teams_relay.py`）；私有環境、搶先決定留下已啟用排程的時間差（見 #1548 說明）都沒測。
+
+<a id="perf-permission-1215"></a>
+## 2026-12-15：工具授權少跑一半儲存往返（dev r5140，gpt-6.1-sol）
+
+- **改動**：`perf/hitl-permission-roundtrips`（103d01a3、33403e9e）。工具副作用紀錄寫入成功就用回傳的 ETag，只在回應不確定時讀回；直接 MCP 授權不再多跑一次 `_allowed`。本機計數：team-azmcp 這類 toolbox 自訂工具，授權的循序 State store 往返 14→7 次，invoke 9→5 次。
+- **部署**：dev 從 a9d6233（Hosted 288）換到 33403e9e：API `ca-fa-behavior-poc--33403e9-r5140-1`，sync `job-fa-agent-sync-dev-fn5hrvq` 讓 fa-context-a 變成 289。這是還沒合併的分支 build；a9d6233..22d07ce3 的 60 個 main commit 在 `src/` 只改 README。
+- **量測（fa-context-a，同一組 4 個 team-azmcp 工具）**：SDK `permission` 中位數 848 ms（8 筆，789～914）→ 595 ms（12 筆，513～664），兩組沒有重疊。扣掉 MCP 伺服器時間後，整次工具呼叫 2115 ms → 1531 ms，每次約省 0.58 秒。改動後 3 個回合分別是 27、35、102 秒，差距主要來自模型，回合層級看不出這個改動的差別。改動前的 MCP 呼叫都回 500（提示沒帶訂用帳戶，約 100 ms 失敗），所以 FA 這段的比較都先扣掉 `tools/call` 的時間。
+- **沒有錯誤**：改動後 `FA_NATIVE_HTTP` 全部是 289；之後沒有 `NATIVE_EFFECT_CONFLICT`、`NATIVE_EFFECT_UNKNOWN` 或 AppExceptions。換版當下有 6 筆讀取回 409 `NATIVE_SESSION_CHANGED`，都在第一個回合送出前。
+- **還沒解釋的**：原本預測 permission 會降到約 470 ms，實測 595 ms。依兩組數字推算，每次 State store 往返約 36 ms，剩下約 340 ms 是 1 次 API 呼叫加 SDK；這是推論，沒有 profiler 佐證。
 
 <a id="current-state-trim-1209"></a>
 ## 2026-12-09：CURRENT-STATE 移出的原文（第61～64版未驗證）

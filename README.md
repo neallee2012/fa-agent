@@ -87,7 +87,7 @@ Container App      Container App              每位助理一台 VM
 - **訂閱 Owner**：你在訂閱上要有 Owner，或 Contributor 加 User Access Administrator。訂閱要註冊 9 個 resource provider 和 1 個 feature（名稱與 `az` 指令見 [deploy/azd/README.md](deploy/azd/README.md#register-providers)）；preprovision hook 只檢查、不會替你註冊。
 - **Entra 權限**：允許你註冊 app。Team 主人一人的 3 筆委派授權，你能建（Cloud Application Administrator、Application Administrator 或 Global Administrator）時由 hook 直接建好；不能建時 hook 把請求寫成給管理員的檔案（`.azure/<env>/fa/admin-consent/`），管理員做完後你再接續。
 
-不需要 Microsoft Teams、Work IQ 或 GitHub。`azd up` 完成時 connector 是關的，之後要加工具見 [擴充](#extending)。
+不需要 Microsoft Teams、Work IQ 或 GitHub。`azd up` 完成時 connector 是關的，之後要加工具見 [擴充](#extending)。要接 Teams 與 SRE 告警，照[客戶上線手冊](docs/customer-onboarding.md)。
 
 ```powershell
 git clone https://github.com/neallee2012/fa-agent.git; cd fa-agent   # 要用 git clone，不要下載 ZIP：部署會讀 git commit（git rev-parse HEAD）
@@ -148,7 +148,7 @@ azd up
 - ACR（Basic）、Web PubSub，以及送到 Log Analytics／Application Insights 的資料擷取仍在公網（背景見 [ADR-0010](docs/adr/0010-azd-private-network-option.md)）。
 - 部署時的暫時窗口只允許你這台電腦的公網 IP；你的電腦若在公司、校園或 VPN 共用的出口 IP 後面，窗口開著的這段時間，同一出口的所有人都連得到這個帳號的資料面（仍要 Entra 身分與 Foundry 角色）。開了 WebIQ（`FA_ENABLE_WEBIQ=true`）時，之後每次升級都會再開一次窗口。見[部署期間的暫時窗口](deploy/azd/README.md#private-deploy-window)。
 - 不能用 Foundry Memory Store，長期記憶改用 FA 自建的 Cosmos DB 記憶。
-- 不支援 Work IQ，也不支援入口網站的 Teams 一鍵發布。
+- 不支援 Work IQ 與 GitHub connector，也不支援入口網站的 Teams 一鍵發布。Azure Resource Manager connector 在 `private` 測過可以用；自己加 NSG 或防火牆時要替它放行，見 [`private` 的限制](deploy/azd/README.md#network-mode)。
 - 只能在建立環境時選，之後不能切換；要換就另建一個環境。主人也不能再從公網用 Foundry 入口網站看 Agent 與資料。
 - 全私有（`isolated`）是之後的工作：工作台與 API 也進內網，並改用私有 ACR 與 AMPLS（Azure Monitor Private Link Scope）。
 
@@ -223,7 +223,7 @@ cd .\src\fa-shared-context-poc
 - **MCP server。** 用金鑰（header）驗證的遠端 MCP，由 Team 主人在「Agent Team 設定」→ Team MCP 加入，不用改程式；再到助理 ⚙ →「MCP」打開。要在助理 VM 裡跑本機（stdio）MCP，就在 [`tool_catalog/`](src/fa-shared-context-poc/tool_catalog) 加一個 JSON，把執行檔裝進 Hosted 映像，再 `azd deploy`。
 - **Skills。** 在「Agent Team 設定」→ Team Skills 寫草稿，Team 主人批准指定版本才生效；改內容就寫新版，舊版保留。再到助理 ⚙ →「Skills」選用。工作台沒有寫 SOP 的入口，流程寫成 skill 即可。角色在按「＋」新增助理時填寫；azd 新環境預設就會備好「＋」需要的權限；若用 `azd env set FA_ENABLE_AGENT_ONBOARDING false` 關掉，新助理會缺少執行需要的設定和權限。
 - **Plugin。** FA 沒有 plugin 機制。助理 ⚙ 裡的「Plugins」分頁是 FA 內建能力（桌面、shell、交辦等）的開關，不能安裝新的。
-- **Connector 是選用的。** `azd up` 不需要 Teams、Work IQ 或 GitHub，完成時 connector 是關的，Team MCP 是開的。目前只有 Microsoft Teams（經 Work IQ）一種，要自備 Entra app 並在 API 設 `FA_TEAM_CONNECTORS_ENABLED=1`；azd 環境還沒有對應的設定，沒驗證過。
+- **Connector 是選用的。** `azd up` 不需要 Teams、Work IQ 或 GitHub，完成時 connector 是關的，Team MCP 是開的。可選的有 Microsoft Teams（經 Work IQ）、Azure Resource Manager 和 GitHub，各要自備 app（前兩種是 Entra app，GitHub 是 GitHub App）並用 `azd env set` 設它的 client ID（見[選用設定](deploy/azd/README.md)）；這個 azd 設定還沒在新環境實跑過。
 - **加自己的 connector。** 金鑰驗證的服務直接用 Team MCP。Entra OAuth 的服務要在 [`connector_registry.py`](src/fa-shared-context-poc/shared_context/connector_registry.py) 加一筆 `ConnectorRef`，只改設定不行。這條路還沒有人實際做過。
 
 <a id="in-development"></a>

@@ -35,6 +35,9 @@ from .team_models import MESSAGES as TEAM_MODEL_MESSAGES, install_team_models_ro
 from .team_mcp import MESSAGES as TEAM_MCP_MESSAGES, install_team_mcp_routes, is_team_mcp_write
 from .team_connectors import MESSAGES as TEAM_CONNECTOR_MESSAGES, install_team_connector_routes, is_connector_write
 from .routine_settings import MESSAGES as ROUTINE_SETTINGS_MESSAGES, install_routine_settings_routes, routines_available
+from .alert_bindings import (
+    MESSAGES as ALERT_BINDING_MESSAGES, PATH as ALERT_BINDINGS_PATH, install_alert_binding_routes,
+)
 from .console_routes import (
     install_agent_routes, install_conversation_routes, install_file_routes, install_page_routes,
     install_reply_read_routes, install_task_routes, install_template_routes, install_session_routes, install_turn_routes,
@@ -61,6 +64,7 @@ MESSAGES = {
     **TEAM_MCP_MESSAGES,
     **TEAM_CONNECTOR_MESSAGES,
     **ROUTINE_SETTINGS_MESSAGES,
+    **ALERT_BINDING_MESSAGES,
     **realtime.MESSAGES,
     **typing_prewarm.MESSAGES,
     "SUBMISSION_RECONCILE_REQUIRED": "先核對原接單；只有目前確認尚未接單或未排入佇列時，才能明確以完整原請求重試。",
@@ -1191,10 +1195,10 @@ def is_instruction_input(path):
 
 
 def is_standing_input(path):
-    # Team skill, model, MCP and connector writes are bounded in their own modules; the API still decides.
+    # Team skill, model, MCP, connector and alert binding writes are bounded in their own modules; the API still decides.
     return (path in {"/api/agent-template/inspect", "/api/agent-template/select", "/api/agent-template/selection-reconcile"}
             or is_team_skill_write(path) or is_team_model_write(path) or is_team_mcp_write(path)
-            or is_connector_write(path))
+            or is_connector_write(path) or path == ALERT_BINDINGS_PATH)
 
 
 def takes_input(path, console, onboarding):
@@ -1264,6 +1268,7 @@ def install_feature_routes(app, boundary, agents, requested_console):
     install_team_mcp_routes(app, requested_console)
     install_team_connector_routes(app, requested_console)
     install_routine_settings_routes(app, requested_console)
+    install_alert_binding_routes(app, requested_console)
 
 
 def check_agent_start(agent_connections, config, instruction_connection, journal_path):

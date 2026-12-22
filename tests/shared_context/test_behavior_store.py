@@ -255,11 +255,10 @@ def test_public_snapshot_is_bounded_guarded_read_only_and_returns_copies(store):
     assert snapshot["grant"].payload["data"] == {"allowed": True}
     assert snapshot["budget"].etag.startswith('W/"fake-')
     assert snapshot["missing"] is None
-    assert client.reads == [
-        (SCOPE.partition_key, GUARD_KEY), (SCOPE.partition_key, "behavior:v1:row:grant"),
-        (SCOPE.partition_key, "behavior:v1:row:budget"), (SCOPE.partition_key, "behavior:v1:row:missing"),
-        (SCOPE.partition_key, GUARD_KEY),
-    ]
+    first, *rows, last = client.reads
+    assert first == last == (SCOPE.partition_key, GUARD_KEY)
+    # The rows are read in parallel between the two guard reads.
+    assert sorted(rows) == [(SCOPE.partition_key, f"behavior:v1:row:{key}") for key in ("budget", "grant", "missing")]
     assert len(client.submissions) == writes_before
     snapshot["budget"].payload["data"]["remaining"] = 999
     assert adapter.read_snapshot(("budget",))["budget"].payload["data"]["remaining"] == 1
@@ -385,19 +384,28 @@ def test_guard_predicates_receipt_and_all_mutations_share_one_atomic_batch(store
     assert result.etag != before.metadata["etag"]
 
 
+def once_after_read(client, row, action):
+    """Run ``action`` once, right after ``row`` was read (also as absent): the rows are read in parallel."""
+    read = client.get_entity
+
+    def get_entity(**options):
+        try:
+            return read(**options)
+        finally:
+            if options["row_key"] == f"behavior:v1:row:{row}":
+                client.get_entity = read
+                action()
+
+    client.get_entity = get_entity
+
+
 def test_concurrent_authority_change_between_reads_rejects_inconsistent_snapshot(store):
     adapter, client = store
     seed(adapter)
     other = BehaviorStore(FakeTable(client.backing), SCOPE)
 
-    def concurrent(key):
-        if key != "behavior:v1:row:budget":
-            client.after_get = concurrent
-            return
-        other.transact(request("concurrent", ("budget",)), lambda _: changes(
-            write("budget", {"remaining": 0}, "replace")))
-
-    client.after_get = concurrent
+    once_after_read(client, "budget", lambda: other.transact(request("concurrent", ("budget",)), lambda _: changes(
+        write("budget", {"remaining": 0}, "replace"))))
     decide = Mock()
     count = len(client.submissions)
     with pytest.raises(Problem) as stale:
@@ -442,10 +450,8 @@ def test_rebased_write_is_refused_when_an_absent_predicate_is_inserted(store, mo
     other = BehaviorStore(FakeTable(client.backing), SCOPE)
     revoke = lambda: other.transact(request("revoke"), lambda _: changes(write("revocation", {"revoked": True})))
 
-    def after(key):
-        if key != "behavior:v1:row:grant":
-            client.after_get = after
-        elif moment == "during-reads":
+    def concurrent():
+        if moment == "during-reads":
             revoke()
         else:
             other.transact(request("unrelated"), lambda _: changes(write("unrelated", {})))
@@ -455,7 +461,7 @@ def test_rebased_write_is_refused_when_an_absent_predicate_is_inserted(store, mo
         assert rows["revocation"] is None
         return changes(write("granted-work", {"state": "accepted"}))
 
-    client.after_get = after
+    once_after_read(client, "revocation", concurrent)
     with pytest.raises(Problem) as phantom:
         adapter.transact(request("needs-no-revocation", ("revocation", "grant")), decide)
     assert code(phantom) == "BEHAVIOR_CONFLICT"
@@ -467,14 +473,7 @@ def test_same_request_committed_during_reads_is_not_committed_twice(store):
     seed(adapter)
     other = BehaviorStore(FakeTable(client.backing), SCOPE)
     original = request("same-request", ("grant",))
-
-    def after(key):
-        if key != "behavior:v1:row:grant":
-            client.after_get = after
-            return
-        other.transact(original, lambda _: changes(write("first-commit", {})))
-
-    client.after_get = after
+    once_after_read(client, "grant", lambda: other.transact(original, lambda _: changes(write("first-commit", {}))))
     decide = Mock()
     with pytest.raises(Problem) as duplicate:
         adapter.transact(original, decide)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -67,6 +67,15 @@ class NativeEffectClaim:
     record: NativeEffectRecord
     etag: str
     fresh: bool
+    # A copy of the record the store confirmed with this ETag, set only by NativeEffects. A write is conditional on the
+    # ETag alone, so a claim built, replaced or edited in place since then must be refused before it writes.
+    confirmed: dict | None = field(default=None, init=False, compare=False, repr=False)
+
+
+def _confirmed(record: NativeEffectRecord, etag: str, fresh: bool) -> NativeEffectClaim:
+    claim = NativeEffectClaim(record, etag, fresh)
+    object.__setattr__(claim, "confirmed", _json(record))
+    return claim
 
 
 class _OperationIndex(WireModel):
@@ -213,7 +222,9 @@ class NativeEffects:
         try:
             async with self.runtime._store(EFFECTS_STORE) as store:
                 try:
-                    await store.create_item(self._key(expected), _json(expected))
+                    ref = await store.create_item(self._key(expected), _json(expected))
+                    if ref.etag:
+                        return _confirmed(expected, ref.etag, True)
                 except _UNCERTAIN:
                     # Our unique token can reconcile only this pending write, before any effect has run.
                     pass
@@ -221,7 +232,7 @@ class NativeEffects:
         except _UNCERTAIN:
             raise Problem(503, "NATIVE_EFFECT_UNKNOWN", "effect reservation is unconfirmed; do not execute") from None
         found = self._checked(item, expected)
-        return NativeEffectClaim(found, item.etag, found.token == expected.token and found.status == "pending")
+        return _confirmed(found, item.etag, found.token == expected.token and found.status == "pending")
 
     def _index(self):
         receipt = self.receipt
@@ -314,30 +325,35 @@ class NativeEffects:
             raise Problem(409, "NATIVE_EFFECT_CONFLICT", "the effect reservation belongs to another turn")
         if self.receipt.agent_id != self.runtime.identity.agent_id or not claim.etag:
             raise Problem(409, "NATIVE_EFFECT_CONFLICT", "the original effect owner or ETag differs")
+        if claim.confirmed is None or _json(claim.record) != claim.confirmed:
+            raise Problem(409, "NATIVE_EFFECT_CONFLICT", "the claim's record is not the one the store confirmed")
 
     async def _write_claim(self, claim: NativeEffectClaim, replacement: NativeEffectRecord) -> NativeEffectClaim:
         self._original_claim(claim)
+        if replacement == claim.record:
+            # Only this claim's holder writes its key, so the store still holds this record; a stale claim is refused
+            # at its next real write.
+            return claim
+        stale = False
         try:
             async with self.runtime._store(EFFECTS_STORE) as store:
-                item = await store.get_item(self._key(claim.record))
-                original = self._checked(item, claim.record)
-                if original.token != claim.record.token:
-                    raise Problem(409, "NATIVE_EFFECT_CONFLICT", "the original reservation token differs")
-                if original == replacement:
-                    return NativeEffectClaim(original, item.etag, True)
-                if original != claim.record or item.etag != claim.etag:
-                    raise Problem(409, "NATIVE_EFFECT_CONFLICT", "read the original effect; this claim is stale")
                 try:
-                    await store.set_item(self._key(replacement), _json(replacement), if_match=claim.etag)
-                except _UNCERTAIN:
-                    pass
+                    ref = await store.set_item(self._key(replacement), _json(replacement), if_match=claim.etag)
+                    if ref.etag:
+                        return _confirmed(replacement, ref.etag, True)
+                except _UNCERTAIN as error:
+                    stale = isinstance(error, FoundryStoragePreconditionError)
                 item = await store.get_item(self._key(replacement))
         except _UNCERTAIN:
             raise Problem(503, "NATIVE_EFFECT_UNKNOWN", "the original effect observation is unconfirmed") from None
-        found = self._checked(item, replacement)
-        if found != replacement:
-            raise Problem(503, "NATIVE_EFFECT_UNKNOWN", "the original effect observation does not match")
-        return NativeEffectClaim(found, item.etag, True)
+        found = self._checked(item, claim.record)
+        if found.token != claim.record.token:
+            raise Problem(409, "NATIVE_EFFECT_CONFLICT", "the original reservation token differs")
+        if found == replacement:
+            return _confirmed(found, item.etag, True)
+        if stale:
+            raise Problem(409, "NATIVE_EFFECT_CONFLICT", "read the original effect; this claim is stale")
+        raise Problem(503, "NATIVE_EFFECT_UNKNOWN", "the original effect observation does not match")
 
     async def observe(self, claim: NativeEffectClaim, progress: JsonValue) -> NativeEffectClaim:
         observed = NativeEffectRecord.model_validate_json(

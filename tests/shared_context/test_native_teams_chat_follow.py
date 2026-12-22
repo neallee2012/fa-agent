@@ -18,7 +18,7 @@ from shared_context.native_teams_relay import (
 )
 from test_native_alert_ingress import alert, bind, post
 from test_native_alert_result_notice import fired, notified, texts
-from test_native_alert_watch import at, fix, watched  # noqa: F401  fixture
+from test_native_alert_watch import at, fix, watched  # fixture
 from test_native_card_notice_send import RELAY as NOTICE_RELAY
 from test_native_question_notice import ANSWERED, sent
 from test_native_teams_relay import RELAY, complete, relay_case, rid, submits

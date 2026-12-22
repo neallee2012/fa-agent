@@ -18,11 +18,11 @@
 
 | 項目 | 預設 | 依據 |
 |---|---|---|
-| Team MCP | 開，沒有 server | `deploy/azd/profile.defaults.json:56-57`；`azd env set FA_ENABLE_TEAM_MCP_CONNECTIONS false` 會拿掉（`deploy/azd/profile.py:106-109`），Bicep 也就不給 API 寫 connection 的權限 |
-| Team connector（Teams 等） | 關 | profile 從不寫 `FA_TEAM_CONNECTORS_ENABLED`、`FA_CONNECTOR_*`（`deploy/azd/profile.defaults.json`、`deploy/azd/profile.py:105-128`；測試 `tests/shared_context/test_azd_profile.py::test_a_new_environment_has_no_team_connector_and_needs_no_teams_or_github_app`） |
-| WebIQ 網頁搜尋 | 關 | 要 `azd env set FA_ENABLE_WEBIQ true` 才建 toolbox `fa-org-tools`（`deploy/azd/fa_azd.py:835-840`、`deploy/azd/profile.py:121-122`） |
+| Team MCP | 開，沒有 server | `deploy/azd/profile.defaults.json` 的 `FA_TEAM_MCP_ENABLED`；`azd env set FA_ENABLE_TEAM_MCP_CONNECTIONS false` 會拿掉（`deploy/azd/profile.py` 的 `build()`），Bicep 也就不給 API 寫 connection 的權限 |
+| Team connector（Teams 等） | 關 | 設了 `FA_CONNECTOR_*_CLIENT_ID` 才開（`deploy/azd/profile.py` 的 `build()`；測試 `tests/shared_context/test_azd_profile.py::test_a_new_environment_has_no_team_connector_and_needs_no_teams_or_github_app`） |
+| WebIQ 網頁搜尋 | 關 | 要 `azd env set FA_ENABLE_WEBIQ true` 才建 toolbox `fa-org-tools`（`deploy/azd/fa_azd.py` 的 `webiq()`、`deploy/azd/profile.py` 的 `build()`） |
 | Feed reader MCP | 不部署 | `deploy/azd/profile.defaults.json:2`；沒有簽章金鑰時，`x-feed-url` 的 Team MCP 會回 `TEAM_MCP_FEED_UNAVAILABLE` |
-| Playwright、桌面、shell、skills、交辦等內建能力 | 第一次安裝時替兩位助理選好 | `deploy/azd/fa_azd.py:870-881`（只在第一次；之後的部署不會改你在設定頁的選擇） |
+| Playwright、桌面、shell、skills、交辦等內建能力 | 第一次安裝時替兩位助理選好 | `deploy/azd/fa_azd.py` 的 `select_defaults()`（只在第一次；之後的部署不會改你在設定頁的選擇） |
 | Skills | 沒有 | repo 裡沒有預設的 skill 或 SOP |
 
 connector 關著時，API 不安裝 connector 路由（`shared_context/team_connector_api.py:24-25`），回合也不帶任何 connector（`shared_context/team_connector_narrowing.py:114`），所以不會出現「需要連線」卡。工作台的 Connectors 分頁顯示「這個環境還沒開放 Connectors」（`src/fa-shared-context-poc/web_test_console/team_connectors.py:105-106`）。Hosted 不讀這個旗標。azd 建的 Entra app 只有 API 和 Portal 兩個（`deploy/azd/entra.py`），沒有 Teams、Work IQ 或 GitHub 的 app。
@@ -44,7 +44,7 @@ connector 關著時，API 不安裝 connector 路由（`shared_context/team_conn
 組織層級的工具定義在 [`src/fa-shared-context-poc/tool_catalog/`](../src/fa-shared-context-poc/tool_catalog)，一個 JSON 檔放一個 server，用標準 `mcpServers` 格式。API 映像把這個目錄複製到 `/opt/fa-catalog`，建映像時就檢查格式（`src/fa-shared-context-poc/Dockerfile.behavior-api:10,17`），任何一個檔案不合格整份都不載入。
 
 - **stdio**：參考 [`playwright.json`](../src/fa-shared-context-poc/tool_catalog/playwright.json)。`command` 必須是 Hosted 映像裡 `/opt/fa-tools/` 底下的絕對路徑（`shared_context/tool_catalog.py:36`），所以要同時改 [`Dockerfile.behavior-assistant-desktop`](../src/fa-shared-context-poc/Dockerfile.behavior-assistant-desktop) 把執行檔裝進去。`npx`、`uvx`、`docker`、shell 和 `@latest` 都會被拒絕，不在執行時下載。
-- **toolbox**：參考 [`webiq-toolbox.json`](../src/fa-shared-context-poc/tool_catalog/webiq-toolbox.json)。另外要讓 API 的 `FA_CAPABILITY_TOOLBOX_ENTRIES` 列出它；azd 目前只會寫入 `WebIQ`（`deploy/azd/profile.py:121-122`）。
+- **toolbox**：參考 [`webiq-toolbox.json`](../src/fa-shared-context-poc/tool_catalog/webiq-toolbox.json)。另外要讓 API 的 `FA_CAPABILITY_TOOLBOX_ENTRIES` 列出它；azd 目前只會寫入 `WebIQ`（`deploy/azd/profile.py` 的 `build()`）。
 - 每個檔案都要列出允許的工具；不接受萬用字元。格式細節見 [API 與 Hosted 說明的組織 MCP catalog](../src/fa-shared-context-poc/README.md#組織-mcp-catalog-載入local)。
 
 改完後重建 API 與 Hosted 映像，用 `azd deploy` 發布，再到助理 ⚙ →「MCP」打開。VM 裡沒有能在執行時加 MCP 的設定檔：Copilot SDK 的 session 以 `mcp_servers={}`、`enable_config_discovery=False` 建立，只放進 catalog 選到的 server（`shared_context/m2_copilot.py:1459`、`:1486-1487`）。
@@ -64,7 +64,7 @@ connector 關著時，API 不安裝 connector 路由（`shared_context/team_conn
 
 **角色。** 在工作台按「＋」新增助理時填「角色說明」，上限 2048 bytes（`shared_context/behavior_agent_role_prompt.py:22`），存檔就生效，存成一個不會改寫的版本（`shared_context/behavior_agent_role_prompt_versions.py:89-90`）。目前只有新增助理時會寫角色，工作台沒有修改既有助理角色的入口。`azd up` 建的兩位助理沒有角色說明。
 
-「＋」在 azd 環境預設就能用：`FA_ENABLE_AGENT_ONBOARDING` 預設 `true`（`infra/azd/main.parameters.json:29-30`、[azd 新環境](azd-new-environment.md)）。Bicep 給 API 身分一個受條件限制的 RBAC 管理角色，只能把 project 上的 Foundry User 和 Cognitive Services OpenAI User 指派給 service principal、不能刪除（`infra/azd/main.bicep:252-261`），再輸出 `FA_AGENT_ONBOARDING`；deploy 依這個輸出把 `FA_ONBOARDING_*` 寫進 API（`deploy/azd/profile.py:118-121`）。新增助理時 API 就替它打開 endpoint 協定並補上這兩個角色（`shared_context/behavior_agent_setup.py:153-184`）。這等於讓 API 身分能替同一個 project 上的任何 service principal 加這兩個角色（風險見 [ADR-0006](adr/0006-team-trust-boundary-grokbot-mode.md)）。這條路沒有在 azd 環境實跑過。
+「＋」在 azd 環境預設就能用：`FA_ENABLE_AGENT_ONBOARDING` 預設 `true`（`infra/azd/main.parameters.json:29-30`、[azd 新環境](azd-new-environment.md)）。Bicep 給 API 身分一個受條件限制的 RBAC 管理角色，只能把 project 上的 Foundry User 和 Cognitive Services OpenAI User 指派給 service principal、不能刪除（`infra/azd/main.bicep` 的 `onboarding` module），再輸出 `FA_AGENT_ONBOARDING`；deploy 依這個輸出把 `FA_ONBOARDING_*` 寫進 API（`deploy/azd/profile.py` 的 `build()`）。新增助理時 API 就替它打開 endpoint 協定並補上這兩個角色（`shared_context/behavior_agent_setup.py:153-184`）。這等於讓 API 身分能替同一個 project 上的任何 service principal 加這兩個角色（風險見 [ADR-0006](adr/0006-team-trust-boundary-grokbot-mode.md)）。這條路沒有在 azd 環境實跑過。
 
 不要這筆權限就在 `azd up` 前關掉：
 
@@ -93,7 +93,7 @@ connector 是用 OAuth 代 Team 主人登入外部服務的 MCP。每個 Team �
    - `FA_TEAM_MCP_PROJECT_RESOURCE_ID=<Foundry project 的完整 ARM ID>`，必須是 API 本身服務的那個 project（`shared_context/team_mcp_api.py:105-121`）。沒設或對不上時，Connectors 頁和加入都回 503 `TEAM_MCP_UNAVAILABLE`（`shared_context/team_connector.py:49-50`）。
    - API 的身分在這個 project 上有 Contributor，才能建 connection。沒有時 Foundry 拒絕寫入，API 回 403 `TEAM_MCP_FORBIDDEN`（`shared_context/team_mcp.py:123-127`）。
 
-   後兩件和 Team MCP 新增金鑰 connection 用的是同一套。azd 環境預設 `FA_ENABLE_TEAM_MCP_CONNECTIONS=true`，已經有了（`deploy/azd/profile.py:106-111`、`infra/azd/main.bicep:82-83,262`）。
+   後兩件和 Team MCP 新增金鑰 connection 用的是同一套。azd 環境預設 `FA_ENABLE_TEAM_MCP_CONNECTIONS=true`，已經有了（`deploy/azd/profile.py` 的 `build()`、`infra/azd/main.bicep` 的 `teamMcpConnections` module）。
 2. Team 主人在「Agent Team 設定」→「Connectors」加入 Teams，貼一次 client secret。secret 只經過送往 API 的那一個請求，由 API 寫進 Foundry 的 OAuth connection。沒設 client ID 時，加入會回 `TEAM_MCP_CONNECTION_CREATE_UNAVAILABLE`（`shared_context/team_connector.py:100-103`）。
 3. 把這個 connection 的 redirect URI 加進 Entra app。redirect URI 由 Foundry 指定（`shared_context/team_mcp.py:260-261`），格式像 `https://global.consent.azure-apim.net/redirect/<id>`，每條 connection 的 `<id>` 不同。connection 名稱每個 Team 固定一個（`shared_context/team_connector.py:36-38`），所以每個 Team 第一次加入時做一次。這是改 Entra app 的租用戶寫入，要有該 app 的擁有者或管理員權限。依據是 dev 10-10 的實跑：新 connection 的 redirect 不在 app 裡，要另外加進去（[紀錄](progress.md#connector-m1-dev-1010)）；FA 程式不會替你加，其他租用戶是否一樣沒有驗證過。
 4. 加入後，Team 的每位助理預設都帶這個 connector（`shared_context/team_connector_narrowing.py:1-7`）；不想讓某位助理用，到它的 ⚙ →「MCP」關掉，從它每段對話的下一則訊息起生效。同意是每位助理各自的（`shared_context/team_connector.py:5-6`）：
@@ -102,7 +102,7 @@ connector 是用 OAuth 代 Team 主人登入外部服務的 MCP。每個 Team �
    - 已同意的連線被撤銷時，會出同一種卡，要求重新連線（呼叫工具時見 `shared_context/native_toolbox.py:809-818`）。
    - 助理之間交辦、排程，以及從 Teams 轉來的回合（request ID 以 `tr-` 開頭，含它的自動接續）不出卡、不等待，直接當成尚未連線繼續（`shared_context/native_toolbox.py:539-543,629-647`）。
 
-**azd 環境目前沒有對應的設定。** `.azure/<env>/fa/profile.json` 每次 hook 執行都由 `deploy/azd/profile.defaults.json` 和 azd 環境變數重建（`deploy/azd/fa_azd.py:567-570`），直接改檔會被蓋掉，也沒有 azd 變數對應 `FA_TEAM_CONNECTORS_ENABLED` 和 `FA_CONNECTOR_TEAMS_CLIENT_ID`。要在 azd 環境開，得仿照 `FA_ENABLE_WEBIQ`（`deploy/azd/profile.py:121-122`）擴充 `profile.py`。這條路沒有實作，也沒有在 azd 環境驗證過；Entra app 與 Work IQ 原則的細節見 [connector 設計](connector-design.md)。
+**azd 環境**：第 1 步只要設 client ID，例如 `azd env set FA_CONNECTOR_TEAMS_CLIENT_ID <client ID>`（ARM 是 `FA_CONNECTOR_ARM_CLIENT_ID`，GitHub 是 `FA_CONNECTOR_GITHUB_CLIENT_ID`），再執行 `azd deploy`。`FA_TEAM_CONNECTORS_ENABLED` 和 project ARM ID 由 `deploy/azd/profile.py` 帶上，Contributor 由 `azd provision` 給（預設就有；`FA_ENABLE_TEAM_MCP_CONNECTIONS` 關過的，改回後要先 provision）。只放 client ID，不放 secret；部署過後不要清空，見 [azd 設定](../deploy/azd/README.md)。不要直接改 `.azure/<env>/fa/profile.json`，它每次 hook 執行都會重建。這個設定還沒在 azd 環境實跑過。ARM 的 Entra app 要準備什麼見 [ADR-0019](adr/0019-owner-approved-remediation.md)，Work IQ 原則的細節見 [connector 設計](connector-design.md)。
 
 <a id="connector-acceptance"></a>
 ### Teams connector 驗收到哪裡

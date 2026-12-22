@@ -168,7 +168,7 @@ AgentNarrowing             # 既有 /select，意思改成「這個 Agent 不用
 
 connection 名稱固定，因為同意範圍是「per tool (connection) name per Foundry project」（https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/mcp-authentication ），換名就要 owner 重新同意。金鑰類 Team MCP 照舊每次換名。
 
-FA 不存 token，也不存「已連線」旗標，因為只有 Foundry 知道 token 還在不在，而 toolbox 每次呼叫都會回答。要留的只有三份既有紀錄，一是連線卡，放在 HITL pending 紀錄裡，600 秒後過期；二是 Agent 收窄清單；三是每個對話的「先不用」紀錄。設定頁顯示「已加入」，和 Grok 的 Added 一樣。consent URL 只放在連線卡上，不給模型，不寫 log。如果 prompt injection 讓模型把連結送出去，別人可以用自己的帳號完成同意，之後 Agent 的寫入就進了別人的帳號（推論）。
+FA 不存 token，也不存「已連線」旗標，因為只有 Foundry 知道 token 還在不在，而 toolbox 每次呼叫都會回答。要留的只有三份既有紀錄，一是連線卡，放在 HITL pending 紀錄裡，540 秒後過期（登入連結約 10 分鐘失效）；二是 Agent 收窄清單；三是每個對話的「先不用」紀錄。設定頁顯示「已加入」，和 Grok 的 Added 一樣。consent URL 只放在連線卡上，不給模型，不寫 log。如果 prompt injection 讓模型把連結送出去，別人可以用自己的帳號完成同意，之後 Agent 的寫入就進了別人的帳號（推論）。
 
 ## 流程
 
@@ -203,11 +203,11 @@ sequenceDiagram
     M-->>V: 回傳結果或錯誤
 ```
 
-連線卡加「我連好了，繼續」按鈕，第一版不再要 owner 重問一次。這樣做安全，因為 `-32006` 代表這次沒執行，重送不會造成第二次動作。按鈕沿用現有 HITL 等待和 600 秒期限；重送後如果還是 `-32006`，就回報「還沒連好」並結束，不再重試。Grok 是授權完成後自動接續（Q2，已驗證），FA 收不到完成通知，只能讓 owner 按一下，這是最接近的做法。connector 需要授權或重新授權時，模型不得改用 VM 裡的瀏覽器繞過，一律出連線卡（Q5，已驗證）。
+連線卡加「我連好了，繼續」按鈕，第一版不再要 owner 重問一次。這樣做安全，因為 `-32006` 代表這次沒執行，重送不會造成第二次動作。按鈕沿用現有 HITL 等待，期限 540 秒；重送後如果還是 `-32006`，就回報「還沒連好」並結束，不再重試。Grok 是授權完成後自動接續（Q2，已驗證），FA 收不到完成通知，只能讓 owner 按一下，這是最接近的做法。connector 需要授權或重新授權時，模型不得改用 VM 裡的瀏覽器繞過，一律出連線卡（Q5，已驗證）。
 
 批准沿用現有機制。`teams_read` 是 `never`，直接執行；`teams_write` 是 `always`，出現既有批准卡，顯示工具名與完整參數。Grok 的 Always allow 在 FA 對應到「Agent Team 設定」把寫入改成不問，因為 PR #682 已決定不從卡片產生自動規則。
 
-排程回合走同一條路。寫入卡等 600 秒，逾時就不執行，和 Grok 約 10 分鐘過期一致。排程回合遇到要連線，也出連線卡；owner 不在就過期，該次排程回報「Teams 需要連線」。排程回合和互動回合的 caller 都是 API，應該拿到同一份 token（推論，P0a 第 8 步確認）。
+排程回合走同一條路。寫入卡等 600 秒，逾時就不執行，和 Grok 約 10 分鐘過期一致。排程回合遇到要連線，不出連線卡，該次排程回報服務還沒連線；owner 要在工作台的對話裡連線。排程回合和互動回合的 caller 都是 API，應該拿到同一份 token（推論，P0a 第 8 步確認）。
 
 停用與撤銷分兩步，和 Grok 一樣。owner 先在「Agent Team 設定」按「停用」，API 建一個不含這兩個 entry 的新 toolbox 版本並設為預設，不刪任何資源。Teams 的撤銷不像 GitHub 有個人設定頁，要 admin 到 Entra 管理中心撤銷這個 app 的權限，或讓該使用者的 refresh token 失效（https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-application-permissions ）。撤銷 admin consent 會影響整個租戶。有兩件事不知道。沒在服務端撤銷就重新啟用同一條 connection，可能直接沿用舊 token（推論）。`TEAM_MCP_LAST_SERVER` 會擋下停用最後一個 server（`team_mcp.py:412`），P1 要處理。
 

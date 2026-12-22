@@ -173,7 +173,7 @@ sequenceDiagram
   - 冪等：同一個選擇再送，讀回已存的決定並回同一個成功結果（工作台的「依規則允許」也算允許）；相反選擇回「這個項目已處理過。」；已過期或回合中斷回「這個項目已過期。」；規則已放行而開始執行（`effect_unknown`）回「這個項目已處理過。」。
   - 每則 Teams 訊息有自己的決定 ID（含 chat_id、activity_id 與當下規則版本），relay 輪詢沿用同一個 ID；輪詢期間主人改了規則時換成新規則版本的 ID，仍只寫同一個選擇；同一個 ID 遇到回應未知只讀原紀錄，不重送。決定寫入時被別的寫入搶先（412 `BEHAVIOR_CONFLICT`，含規則剛換版後的第二次）而卡片仍在等，回「這次沒有送成，請再傳一次同樣的指令。」；Neal 再打一次是新的明確決定，用新的 ID。
   - 成功後回原回合的狀態（`running`／`done`／`failed`，沿用既有文字）；拒絕時回合還在跑就回「已拒絕，這一步沒有執行。」。relay 約每 3 秒重送同一個 body，直到最終狀態或既有的等待上限（Activity 版 280 秒；舊 Responses 版 110 秒），沿用既有的「還在跑」／「暫時無法確認」文字，沒有第二套等待規則。
-  - 排程提案（routine）卡的允許會先寫排程定義，仍只能到工作台處理。排程、告警、轉交回合出的工具批准卡（背景卡）不是排程提案卡：原本不在下面信任邊的範圍內（但程式沒有依 `wait` 擋，見 ADR-0020 第 3 節）；第五片之後限通知已在這個 relay 完整顯示過的卡（上面的找卡規則），預設關、dev 未驗。提問從 2026-12-11 起在回覆裡顯示問題與選項，個人聊天可打字回答（ADR-0020 `unattended-question` 一節）；Connect 卡「需要連線，請到工作台處理，結果會在工作台。」維持只能在工作台。回合照 #751 一直等主人。
+  - 排程提案（routine）卡（Neal 2026-12-15 決定開放）：回覆用白話列出排程，例如「這一步需要你批准（排程：每天 18:43（Asia/Taipei）執行：…）」，代碼和按鈕和一般互動卡相同。允許時 API 先用同一個 relay 決定、經工作台 `/decisions` 用的同一個 `RoutineProposalDecisions.before` 寫入卡上的排程定義，再記錄決定；定義的 ID 由卡決定，relay 重送讀回同一份，不寫第二份。拒絕直接記錄、不寫定義。排程提案功能關閉時回「這個環境還沒開放從對話建立排程；沒有建立排程，也沒有記錄決定。」（log `FA_TEAMS_RELAY_ROUTINE_REFUSED code=NATIVE_ROUTINE_PROPOSALS_DISABLED`）。排程結果送到 Teams、在 Teams 停用排程不在這次範圍。dev 未驗。排程、告警、轉交回合出的工具批准卡（背景卡）不是排程提案卡：原本不在下面信任邊的範圍內（但程式沒有依 `wait` 擋，見 ADR-0020 第 3 節）；第五片之後限通知已在這個 relay 完整顯示過的卡（上面的找卡規則），預設關、dev 未驗。提問從 2026-12-11 起在回覆裡顯示問題與選項，個人聊天可打字回答（ADR-0020 `unattended-question` 一節）；Connect 卡「需要連線，請到工作台處理，結果會在工作台。」維持只能在工作台。回合照 #751 一直等主人。
   - Adaptive Card 已探測，被平台擋下：2026-10-11 在 dev，只回 activity 的 hosted agent 一直沒進 Running（"Agent ... is not in Running state yet"），所以 v1 不在 Teams 出卡。這是舊 Responses relay 的結果。Activity relay（TA1）從 2026-12-04 起，對 [ADR-0020](adr/0020-pending-card-notify.md) 的背景卡通知另送每張卡一則附「允許」「拒絕」按鈕的 Adaptive Card；按下送出和打字完全相同的 `/decisions` body（ADR-0020 第 3 節「按鈕」）。互動回合的批准仍是文字代碼。dev 未驗。
 - **停止。** v1 不支援。Teams 的 Stop 鍵會不會觸發 relay 的 `cancellation_signal` 還沒測（已實測時沒按）。T2 用 echo 探針 `sleep 60` 按一次 Stop（不花模型錢）；如果會觸發，之後一個小切片把它接到既有的 `/work-policy/v1/responses-turns/cancel`，帶同一個 RID。
 
@@ -187,7 +187,7 @@ ADR-0006 第 1 節是「入口確認一次下指令的是團隊主人本人」�
 - relay 的程式是 FA 自己的，image 固定 digest，和 FA Agent 一樣由部署線發布。
 - FA API 只收設定裡那個 relay 身分的呼叫，而且一個 relay 只能代表它對應的那一個 Agent。
 - 直接呼叫 relay endpoint 的人，`x-agent-user-id` 就是他自己的 oid，不是主人就被規則 3 擋下。
-- 批准決定也走這條邊（Neal 2026-10-11 核准）：Teams 面沒有 `Behavior.Approve` 委派 token，relay 身分加上 API 核對過等於主人的平台 oid，代替那張 token。範圍：互動回合批准卡的 allow_once／deny；Neal 2026-12-03 決定再加背景回合的工具批准卡，限 [ADR-0020](adr/0020-pending-card-notify.md) 的通知已在這個 relay 完整顯示過的卡（ADR-0020 第五片，程式預設關、dev 未驗）。兩種卡都仍只有 allow_once／deny，仍只經 `POST /teams-relay/v1/decisions`，且 `FA_TEAMS_RELAY_ENABLED=1`、relay 身分在白名單；排程提案卡、規則變更、提問回答與 Connect 決定仍只能在工作台。驗證方式不變，擴大的只是適用的卡。
+- 批准決定也走這條邊（Neal 2026-10-11 核准）：Teams 面沒有 `Behavior.Approve` 委派 token，relay 身分加上 API 核對過等於主人的平台 oid，代替那張 token。範圍：互動回合批准卡的 allow_once／deny；Neal 2026-12-03 決定再加背景回合的工具批准卡，限 [ADR-0020](adr/0020-pending-card-notify.md) 的通知已在這個 relay 完整顯示過的卡（ADR-0020 第五片，程式預設關、dev 未驗）。兩種卡都仍只有 allow_once／deny，仍只經 `POST /teams-relay/v1/decisions`，且 `FA_TEAMS_RELAY_ENABLED=1`、relay 身分在白名單；Neal 2026-12-15 再加互動回合的排程提案卡（允許先寫排程定義，和工作台同一套檢查）；規則變更、提問回答與 Connect 決定仍只能在工作台。驗證方式不變，擴大的只是適用的卡。
 
 已知風險：官方 contract 要求把 `x-agent-user-id` 當成不透明的值（官方文件，ADR-0007 第 225 行已記），「它等於 Entra oid」只是 10-10 的實測。平台若改格式，比對會失敗，結果是 Teams 一律回「只回應主人」，而不是放錯人進來。備案是第一次使用時在工作台把這個值和主人配對一次，等平台真的改格式時再加。Neal 10-10 已接受這條邊（原文「同意，照預設接受」）。
 

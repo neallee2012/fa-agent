@@ -10,7 +10,7 @@ from shared_context.native_hitl_wire import CARD_NOTICE_ENV
 from shared_context.native_teams_relay import AGENTS_ENV, APPROVAL_BUTTONS_ENV, ENABLED_ENV
 from test_m3_auth import jwk_client, signing_key
 from test_native_responses_api import responses_api
-from test_native_teams_relay import RELAY, complete, relay_case, rid
+from test_native_teams_relay import RELAY, ROUTINE, ROUTINE_SUMMARY, complete, relay_case, rid
 from test_native_teams_relay_catch_up import ask, chat
 from test_native_teams_relay_background import notify_route, running_turn
 from test_native_turn_api import native_api
@@ -92,10 +92,17 @@ def test_past_three_cards_the_text_keeps_every_typed_command(relay):
     assert all(f'參數：{{"n":"{pending}"}}\n允許請回覆' in asking["text"] for pending in "abcd")
 
 
-def test_a_routine_card_gets_no_button(relay):
+def test_a_routine_card_gets_a_button_and_the_text_shows_its_schedule_in_plain_words(relay):
+    """Neal 2026-12-15: a routine card is decided in Teams like any interactive card (its allow writes the schedule)."""
+    relay.acks = True
     assert relay.post().json()["state"] == "running"
-    relay.hitl.card("a" * 64, rid("act-1"), category="routine")
-    assert relay.post().json() == {"state": "needs_approval", "text": "這一步需要你批准，請到工作台處理，批准後結果會在工作台。"}
+    relay.hitl.card("a" * 64, rid("act-1"), category="routine", arguments=ROUTINE)
+    asking = relay.post().json()
+    asking.pop("confirm", None)
+    assert asking == {
+        "state": "needs_approval", "text": "這一步需要你批准，請按下面卡片的「允許」或「拒絕」；卡片沒出現時，請到工作台處理。"
+        "\n\n（代碼 301355）\n排程：每天 18:43（Asia/Taipei）執行\n內容：查看 Foundry 新文章，整理給我。",
+        "approvals": [{"code": "301355", "summary": ROUTINE_SUMMARY}]}
 
 
 def test_a_background_card_gets_no_button_here_its_notice_has_them(responses_api, signing_key, monkeypatch):

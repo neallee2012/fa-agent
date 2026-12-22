@@ -1,6 +1,6 @@
 """azd hooks of a new FA environment (docs/azd-new-environment.md, deploy/azd/README.md).
 
-  python deploy/azd/fa_azd.py preprovision    read only: tools, sign-in, Team owner, model settings, subscription
+  python deploy/azd/fa_azd.py preprovision    read only: tools, sign-in, network mode and VNet, Team owner, models, quota
   python deploy/azd/fa_azd.py postprovision   read-only ACA gate; then the Entra API and Portal apps, owner consent
   python deploy/azd/fa_azd.py deploy          first install, or the same upgrade steps as the stage CI
   python deploy/azd/fa_azd.py consent         only the owner's delegated grants (an admin with this azd environment;
@@ -29,6 +29,7 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import hashlib
+import io
 import ipaddress
 import json
 import os
@@ -42,7 +43,7 @@ import time
 import urllib.parse
 import urllib.request
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -61,6 +62,8 @@ sys.path.insert(0, str(SHARED_DIR))
 import entra
 import models
 import profile as fa_profile
+import sre
+import teams
 from deployment_config import write_x as _write_x
 
 UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -281,15 +284,22 @@ def check_account(ctx: Context) -> dict[str, Any]:
     return account
 
 
-def model_deployments(ctx: Context, chosen: bool = True) -> list[dict[str, Any]]:
-    """The Foundry deployments main.bicep creates: the catalog entries named in FA_MODEL_DEPLOYMENTS (every entry when
-    `chosen` is False or nothing is chosen yet), with FA_MODEL_CAPACITY_JSON applied."""
-    from prepare_environment import _model_deployments
+def capacity_overrides(ctx: Context) -> dict[str, Any]:
     raw = ctx.get("FA_MODEL_CAPACITY_JSON", "")
     try:
         capacity = json.loads(raw) if raw else {}
     except ValueError:
-        raise Stop("FA_MODEL_CAPACITY_JSON must be a JSON object such as {\"gpt-5.4-mini\": 50}") from None
+        capacity = None
+    if not isinstance(capacity, dict):
+        raise Stop("FA_MODEL_CAPACITY_JSON must be a JSON object such as {\"gpt-5.4-mini\": 50}")
+    return capacity
+
+
+def model_deployments(ctx: Context, chosen: bool = True) -> list[dict[str, Any]]:
+    """The Foundry deployments main.bicep creates: the catalog entries named in FA_MODEL_DEPLOYMENTS (every entry when
+    `chosen` is False or nothing is chosen yet), with FA_MODEL_CAPACITY_JSON applied."""
+    from prepare_environment import _model_deployments
+    capacity = capacity_overrides(ctx)
     option = ctx.get("FA_MODEL_VERSION_UPGRADE_OPTION", "NoAutoUpgrade")
     every = _model_deployments({"model_capacity": capacity, "model_version_upgrade_option": option})
     names = models.names(ctx.get("FA_MODEL_DEPLOYMENTS")) if chosen else ()
@@ -682,6 +692,10 @@ def _check_vnet(ctx: Context, vnet_id: str, name: str, dns: str) -> None:
     vnet = ctx.az("rest", "--method", "get", "--url", f"{vnet_id}?{NETWORK_API}", missing_ok=True)
     if vnet is None:
         raise Stop(f"VNet {vnet_id} was not found; check FA_VNET_RESOURCE_ID; nothing was changed")
+    _check_vnet_fits(ctx, vnet, name, dns)
+
+
+def _check_vnet_fits(ctx: Context, vnet: dict[str, Any], name: str, dns: str) -> None:
     region = ctx.need("AZURE_LOCATION").strip().lower()
     if (vnet.get("location") or "").lower() != region:
         raise Stop(f"VNet {name} is in {vnet.get('location')}, but the Foundry account must be in the VNet's region "
@@ -756,7 +770,14 @@ def _check_api_subnet_link(ctx: Context, subnet: dict[str, Any], api: str, vnet_
                        "changed")
 
 
+# Azure keeps these names for its own services and refuses or breaks other resources in them.
+RESERVED_SUBNETS = {"gatewaysubnet", "azurefirewallsubnet", "azurefirewallmanagementsubnet", "azurebastionsubnet",
+                    "routeserversubnet"}
+
+
 def _check_endpoint_subnet(subnet: dict[str, Any], endpoints: str) -> None:
+    if endpoints.lower() in RESERVED_SUBNETS:
+        raise Stop(f"subnet {endpoints} is reserved for an Azure network service; choose another one; nothing was changed")
     if _properties(subnet).get("delegations"):
         raise Stop(f"subnet {endpoints} is delegated, and private endpoints cannot use a delegated subnet; nothing was "
                    "changed")
@@ -792,6 +813,133 @@ def check_existing_vnet(ctx: Context, mode: str, account: dict[str, Any] | None)
     _check_endpoint_subnet(subnets["FA_PRIVATE_ENDPOINT_SUBNET_NAME"], endpoints)
     print(f"FA: existing VNet {name} in {group} (read only): {api} and {agents} delegated to {APP_DELEGATION}, "
           f"private endpoints in {endpoints}; DNS {dns}. FA creates no VNet, subnet, NSG or NAT in it", flush=True)
+
+
+SUBNET_ROLES = {"FA_AGENT_SUBNET_NAME": "agent", "FA_API_SUBNET_NAME": "API",  # asked in this order: a subnet that
+                "FA_PRIVATE_ENDPOINT_SUBNET_NAME": "private endpoint"}  # fits the agent also fits the API
+
+
+@dataclass(frozen=True)
+class Option:
+    value: str
+    label: str
+    problem: str | None = None  # the failed rule's own message; None when it can be chosen
+
+
+def _problem(check: Callable[..., Any], *args: Any) -> str | None:
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):  # warnings are for the final choice, not for each candidate
+            check(*args)
+    except Stop as error:
+        return str(error).removesuffix("; nothing was changed")
+    return None
+
+
+def pick_option(ctx: Context, title: str, question: str, options: list[Option]) -> str:
+    """The value of the option chosen by number or by value; Enter takes the first one that fits."""
+    print(f"FA: {title}", flush=True)
+    for number, option in enumerate(options, 1):
+        print(f"  {number}. {option.label}" + (f": cannot be used: {option.problem}" if option.problem else ""),
+              flush=True)
+    suggested = next((str(number) for number, option in enumerate(options, 1) if option.problem is None), "")
+    answer = ctx.ask(f"{question} [{suggested}]: ").strip() or suggested
+    picked = next((option for number, option in enumerate(options, 1)
+                   if answer.lower() in (str(number), option.value.lower())), None)
+    if picked is None:
+        raise Stop(f"'{answer}' is not one of the choices above; nothing was changed")
+    if picked.problem:
+        raise Stop(f"{picked.label} cannot be used: {picked.problem}; nothing was changed")
+    return picked.value
+
+
+def _check_subnet_role(ctx: Context, vnet_id: str, key: str, subnet: dict[str, Any], taken: list[str]) -> None:
+    name = subnet["name"]
+    if name in taken:
+        raise Stop(f"subnet {name} is already used for another role")
+    if key == "FA_PRIVATE_ENDPOINT_SUBNET_NAME":
+        _check_endpoint_subnet(subnet, name)
+        return
+    _check_app_subnet(subnet, name)
+    if key == "FA_AGENT_SUBNET_NAME":
+        _check_agent_subnet(subnet, name, vnet_id, None, [])
+    else:
+        _check_api_subnet_link(ctx, subnet, name, vnet_id, ctx.need("AZURE_SUBSCRIPTION_ID"))
+
+
+def _assign_subnets(ctx: Context, vnet: dict[str, Any], pick: Callable[[str, list[Option]], str]) -> dict[str, str]:
+    """One subnet per role: the name already set, else `pick` from the VNet's subnets, best suggestion first (the
+    default name, then names that are no other role's default, then the largest)."""
+    chosen: dict[str, str] = {}
+    for key, role in SUBNET_ROLES.items():
+        subnets = sorted(_properties(vnet).get("subnets") or [], key=lambda item: (
+            item["name"] != SUBNET_INPUTS[key], item["name"] in SUBNET_INPUTS.values(), _prefix(item).prefixlen))
+        taken = [name for other in SUBNET_ROLES if other != key and (name := chosen.get(other) or ctx.get(other))]
+        chosen[key] = ctx.get(key) or pick(role, [
+            Option(item["name"], f"{item['name']} ({_prefix(item)})",
+                   _problem(_check_subnet_role, ctx, vnet["id"], key, item, taken)) for item in subnets])
+    return chosen
+
+
+def _first_fit(role: str, options: list[Option]) -> str:
+    fit = next((option.value for option in options if option.problem is None), None)
+    if fit is None:
+        raise Stop(f"no subnet fits the {role} role: "
+                   + ("; ".join(str(option.problem) for option in options) or "the VNet has no subnets"))
+    return fit
+
+
+def _check_candidate_vnet(ctx: Context, vnet: dict[str, Any]) -> None:
+    _accept_vnet_id(ctx, "private", vnet["id"])
+    _check_vnet_fits(ctx, vnet, vnet["name"], ctx.get("FA_DNS_MODE", "azd"))
+    _assign_subnets(ctx, vnet, _first_fit)
+
+
+def list_vnets(ctx: Context) -> list[dict[str, Any]]:
+    """Read only: the subscription's VNets in ARM's own shape, which the subnet rules read (`az network vnet list`
+    flattens it)."""
+    vnets: list[dict[str, Any]] = []
+    url = (f"/subscriptions/{ctx.need('AZURE_SUBSCRIPTION_ID')}/providers/Microsoft.Network/virtualNetworks"
+           f"?{NETWORK_API}")
+    while url:
+        try:
+            page = ctx.az("rest", "--method", "get", "--url", url) or {}
+        except Stop as error:
+            if "MissingSubscriptionRegistration" not in str(error):
+                raise
+            return []  # no VNet can exist yet; preprovision's subscription preflight explains the provider
+        vnets += page.get("value") or []
+        url = page.get("nextLink")
+    return vnets
+
+
+def choose_network(ctx: Context) -> dict[str, str]:
+    """First run in a terminal without FA_NETWORK_MODE: the person chooses the mode and, for private, the VNet and its
+    subnets. Returns the azd values unsaved, in saving order: a saved FA_VNET_RESOURCE_ID ends the VNet and subnet
+    questions, so the subnets come before it, and FA_NETWORK_MODE, which ends all of them, comes last."""
+    mode = pick_option(ctx, "network mode; it is fixed when the environment is created and cannot be switched later",
+                       "Network mode", [
+        Option("public", "public (the Foundry account is reachable from the internet, protected by Entra ID)"),
+        Option("private", "private (the Foundry account is closed to the internet; assistants run in a VNet)",
+               _problem(network_mode, replace(ctx, values={**ctx.values, "FA_NETWORK_MODE": "private"})))])
+    saved_last = {"FA_NETWORK_MODE": mode}
+    if mode == "public" or ctx.get("FA_VNET_RESOURCE_ID"):
+        return saved_last
+    region = ctx.need("AZURE_LOCATION").strip().lower()
+    print("FA: reading your VNets and checking which ones fit; this can take a minute", flush=True)
+    listed = list_vnets(ctx)
+    vnets = {vnet["id"]: vnet for vnet in listed if vnet["location"].lower() == region}
+    vnet_id = pick_option(
+        ctx, f"VNet in {region} ({len(listed) - len(vnets)} in other regions not listed); it cannot be changed later",
+        "VNet", [Option("", f"create a new one, vnet-{ctx.env} (192.168.96.0/24 and 192.168.97.0/24, the same in every "
+                            "FA environment: choose an existing VNet if it must connect to your hub)",
+                       _problem(_check_own_vnet, ctx, ctx.get("FA_DNS_MODE", "azd"), None, []))]
+        + [Option(key, f"{vnet['name']} in {key.split('/')[4]}", _problem(_check_candidate_vnet, ctx, vnet))
+           for key, vnet in vnets.items()])
+    if not vnet_id:
+        return saved_last
+    subnets = _assign_subnets(ctx, vnets[vnet_id], lambda role, options: pick_option(
+        ctx, f"{role} subnet in {vnets[vnet_id]['name']}; it cannot be changed later", f"{role} subnet", options))
+    return {**subnets, "FA_VNET_RESOURCE_ID": vnet_id, **saved_last}
 
 
 def print_dns_records(ctx: Context) -> None:
@@ -837,6 +985,7 @@ def preprovision(ctx: Context) -> None:
     if sys.version_info < (3, 11):
         raise Stop("Python 3.11 or newer is required")
     ctx.env  # validates the name before anything is created from it
+    sre.enabled(ctx.values)  # a value it lacks stops before anything is billed
     for key in ("AZURE_SUBSCRIPTION_ID", "AZURE_LOCATION"):
         if ctx.get(key) is None:
             raise Stop(f"{key} is not set; create the environment with "
@@ -844,7 +993,9 @@ def preprovision(ctx: Context) -> None:
     mode = network_mode(ctx)
     account = check_account(ctx)
     foundry = check_network_mode(ctx, mode)
-    check_existing_vnet(ctx, mode, foundry)
+    network = choose_network(ctx) if foundry is None and ctx.tty and ctx.get("FA_NETWORK_MODE") is None else {}
+    chosen = replace(ctx, values={**ctx.values, **network})  # saved only after these checks and the owner question
+    check_existing_vnet(chosen, network_mode(chosen), foundry)
     if mode == "private" and foundry is not None and _provisioning(foundry) != "Deleting":
         stop_on_a_failed_capability_host(ctx)
     me = signed_in_user(ctx)
@@ -859,6 +1010,8 @@ def preprovision(ctx: Context) -> None:
                            "<owner object ID>` and rerun; nothing was written")
     if UUID.fullmatch(owner) is None:
         raise Stop("FA_TEAM_OWNER_OID must be the object ID of the one person who owns this Team")
+    for key, value in network.items():
+        ctx.set(key, value)
     ctx.set("FA_TEAM_OWNER_OID", owner.lower())
     print(f"FA: deployer {me['upn']} ({me['oid']}); Team owner {owner}", flush=True)
     rows = prerequisites(ctx, me)
@@ -872,6 +1025,8 @@ def preprovision(ctx: Context) -> None:
     # main.bicep's memoryBackend: private keeps its memory in Cosmos DB (ADR-0011), public in the Memory Store.
     ctx.set("FA_MEMORY_BACKEND", models.memory_backend(ctx.values))
     deployments = model_deployments(ctx)
+    # main.bicep's modelCapacity: azd pastes values into main.parameters.json as raw text, where JSON quotes break it.
+    ctx.set("FA_MODEL_CAPACITY", ",".join(f"{name}={value}" for name, value in capacity_overrides(ctx).items()))
     document = preflight_document(ctx, account["tenantId"], deployments)
     result = ctx.script(SHARED_DIR / "preflight_subscription.py", "subscription", "--deployment", str(document),
                         *(_az_flag(ctx)), capture=True, check=False)
@@ -1176,7 +1331,8 @@ def window_ip(ctx: Context, seeding: bool) -> str | None:
         return None
     steps = [text for on, text in ((ctx.get("FA_ENABLE_WEBIQ", "false").lower() == "true",
                                     "set up the WebIQ connection and toolbox"),
-                                   (seeding, "create the Hosted Agent versions")) if on]
+                                   (seeding, "create the Hosted Agent versions"),
+                                   (teams.enabled(ctx.values), "connect assistant A to Teams")) if on]
     if not steps:
         return None
     ip = deployer_ipv4()
@@ -1247,14 +1403,25 @@ def build_input_paths() -> list[str]:
 
 def build_input_changes(ctx: Context) -> list[str]:
     """Uncommitted (incl. untracked) files among the image build inputs: every image is built from APP's working
-    tree, while the image cache, tags and revision suffix are named after the commit. Other files under APP (docs,
-    READMEs) never reach an image, so editing them does not block a deploy."""
+    tree (the Teams relay's from its own folder), while the image cache, tags and revision suffix are named after the
+    commit. Other files under APP (docs, READMEs) never reach an image, so editing them does not block a deploy."""
     prefix = APP.relative_to(ROOT).as_posix()
+    relay = [f"src/fa-teams-relay/{name}" for name in teams.IMAGE_INPUTS] if teams.enabled(ctx.values) else []
     result = ctx.run(["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=all", "--",
-                      *(f"{prefix}/{path}" for path in build_input_paths())])
+                      *(f"{prefix}/{path}" for path in build_input_paths()), *relay])
     if result.code != 0:
         raise Stop(f"git status failed: {result.stderr.strip()[:300]}")
     return [line[3:] for line in result.stdout.splitlines() if line.strip()]
+
+
+def build_image(ctx: Context, commit: str, kind: str) -> str:
+    print(f"FA: building the {kind} image (Docker, linux/amd64)", flush=True)
+    output = ctx.script(STAGE_DIR / "ci_deploy.py", "--config", str(ctx.profile), "build", kind,
+                        env=build_env(ctx, commit), capture=True)
+    reference = (output.stdout.strip().splitlines() or [""])[-1]
+    if DIGEST_REF.fullmatch(reference) is None or not reference.startswith(ctx.need("FA_REGISTRY") + "/"):
+        raise Stop(f"{kind} build printed no digest reference of {ctx.need('FA_REGISTRY')}")
+    return reference
 
 
 def images(ctx: Context, commit: str, core: str) -> dict[str, str]:
@@ -1272,13 +1439,7 @@ def images(ctx: Context, commit: str, core: str) -> dict[str, str]:
             return found  # type: ignore[return-value]
     result = {}
     for kind in ("api", "hosted", "console"):
-        print(f"FA: building the {kind} image (Docker, linux/amd64)", flush=True)
-        output = ctx.script(STAGE_DIR / "ci_deploy.py", "--config", str(ctx.profile), "build", kind,
-                            env=build_env(ctx, commit), capture=True)
-        reference = (output.stdout.strip().splitlines() or [""])[-1]
-        if DIGEST_REF.fullmatch(reference) is None or not reference.startswith(ctx.need("FA_REGISTRY") + "/"):
-            raise Stop(f"{kind} build printed no digest reference of {ctx.need('FA_REGISTRY')}")
-        result[kind] = reference
+        result[kind] = reference = build_image(ctx, commit, kind)
         ctx.set(f"FA_{kind.upper()}_IMAGE", reference)
     ctx.set("FA_IMAGES_CORE", core)
     # A working-tree build is recorded with a marker, so a later clean run of the same commit never reuses it.
@@ -1290,13 +1451,20 @@ def seed(ctx: Context, hosted: str, core: str) -> None:
     out = ctx.work / "seed"
     ctx.script(STAGE_DIR / "seed_agents.py", "--config", str(ctx.profile), "--out", str(out),
                "--image", hosted, "--core", core)
-    results = {item["agent"]: item for item in json.loads((out / "seed-result.json").read_text(encoding="utf-8"))
-               if "version" in item}
+    written = json.loads((out / "seed-result.json").read_text(encoding="utf-8"))
+    results = {item["agent"]: item for item in written if "version" in item}
+    protocols = {item["agent"]: item["protocol_configuration"] for item in written if "protocol_configuration" in item}
     for key, name, _ in fa_profile.agent_names({"FA_ENVIRONMENT": ctx.env}):
         item = results.get(name) or {}
+        if item.get("status") == "failed":
+            raise Stop(f"{name}: {item['message']}. Rerun with `{ctx.resume}`")
         guid, principal = item.get("agent_guid"), item.get("principal_id")
         if item.get("status") != "active" or not (isinstance(guid, str) and isinstance(principal, str)):
             raise Stop(f"{name}: the seed version is not active with an identity; read it back, do not seed again")
+        # Once the IDs are saved seeding never runs again, so a PATCH that did not take must stop here.
+        if not {"invocations", "invocations_ws"} <= set(protocols.get(name) or ()):
+            raise Stop(f"{name}: its endpoint does not offer invocations and invocations_ws. Rerun with `{ctx.resume}`; "
+                       f"if it stops here again, move {out / f'endpoint-{name}-intent.json'} to another folder and rerun")
         ctx.set(f"FA_AGENT_{key}_ID", guid)
         ctx.set(f"FA_AGENT_{key}_OID", principal)
 
@@ -1484,7 +1652,6 @@ def api_app(ctx: Context, api_image: str, runtime_dir: Path, commit: str) -> Non
         "revisionSuffix": revision_suffix(ctx, commit, 1),
         "environmentVariables": environment, "commandArguments": API_COMMAND, "minReplicas": 1,
         "computeProfile": "assistant-large", "startupFailureThreshold": 120, "tags": tags(ctx)})
-    ctx.set("FA_API_IMAGE_DEPLOYED", api_image)
 
 
 def console_bundle(ctx: Context, runtime_dir: Path, plan_path: Path) -> dict[str, Any]:
@@ -1625,6 +1792,10 @@ def upgrade(ctx: Context, built: dict[str, str], commit: str, ip: str | None = N
     with data_plane_window(ctx, ip):
         webiq(ctx)
         memory_store(ctx)
+        teams.connect(ctx, require_owner, wait_until)
+    if teams.enabled(ctx.values):
+        write_profile(ctx, require_runtime=True)  # the relay's identity is known only now
+        ci_step(ctx, commit, "check")
     ci_step(ctx, commit, "guard")
     ci_step(ctx, commit, "sync", built["api"], built["hosted"])
     ci_step(ctx, commit, "api", built["api"])
@@ -1642,11 +1813,15 @@ message; it counts only when its receipt is completed with failure_code=null. Pr
 """, flush=True)
     if existing_dns(ctx):  # the Portal's private endpoint is new since postprovision printed the list
         print_dns_records(ctx)
+    if teams.enabled(ctx.values):
+        print(teams.NEXT_STEP.format(name=f"FA {ctx.env} A"), flush=True)
+    sre.manual_steps(ctx)
 
 
 def deploy(ctx: Context) -> None:
     for key in ("FA_PROJECT_ENDPOINT", "FA_API_URL", "FA_API_AUDIENCE", "FA_CONSOLE_APP_ID"):
         ctx.need(key)
+    sre.prepare(ctx)
     # As preprovision, before any window write: `azd deploy` alone after a mistyped or cleared FA_NETWORK_MODE would
     # otherwise drop it from the API environment, and with it the Work IQ guard.
     mode = network_mode(ctx)
@@ -1659,11 +1834,14 @@ def deploy(ctx: Context) -> None:
     upgrading = existing is not None and ctx.get("FA_SESSIONS_PREPARED") == "true"
     seeding = not upgrading and not all(ctx.get(f"FA_AGENT_{key}_OID")
                                         for key, _, _ in fa_profile.agent_names({"FA_ENVIRONMENT": ctx.env}))
+    if teams.enabled(ctx.values) and not ctx.get("FA_TEAMS_RELAY_OID"):
+        require_owner(ctx, "publishing to Teams (only the account that publishes sees the app)")  # before the builds
     ip = window_ip(ctx, seeding)
     commit, core = git_commit(), code_identity()
     ctx.set("FA_DEPLOY_RUN", str(int(ctx.get("FA_DEPLOY_RUN", "0")) + 1))
     write_profile(ctx, require_runtime=False)
     built = images(ctx, commit, core)
+    teams.image(ctx, lambda: build_image(ctx, commit, "relay"))
     if upgrading:
         write_profile(ctx, require_runtime=True)
         upgrade(ctx, built, commit, ip)
@@ -1674,6 +1852,7 @@ def deploy(ctx: Context) -> None:
         memory_store(ctx)
         if seeding:
             seed(ctx, built["hosted"], core)
+        teams.connect(ctx, require_owner, wait_until)
     agent_roles(ctx)
     write_profile(ctx, require_runtime=True)
     ci_step(ctx, commit, "check")
@@ -1686,9 +1865,8 @@ def deploy(ctx: Context) -> None:
     ci_step(ctx, commit, "sync", built["api"], built["hosted"])
     if existing is None:
         api_app(ctx, built["api"], runtime_dir, commit)
-    elif ctx.get("FA_API_IMAGE_DEPLOYED") != built["api"]:
-        ci_step(ctx, commit, "api", built["api"])  # a rerun after a partial install: the guarded CI update
-        ctx.set("FA_API_IMAGE_DEPLOYED", built["api"])
+    else:  # a rerun after a partial install: the guarded CI update, also for the same image (settings may differ)
+        ci_step(ctx, commit, "api", built["api"])
     if ctx.get("FA_CONSOLE_DEPLOYED") != "true":
         console_app(ctx, built["console"], runtime_dir, plan_path, commit)
     elif ctx.get("FA_CONSOLE_IMAGE_DEPLOYED") != built["console"]:
@@ -1729,7 +1907,8 @@ USER_INPUTS = frozenset({"FA_TEAM_OWNER_OID", "FA_MODELS", "FA_DEFAULT_MODEL", "
                          "FA_MODEL_VERSION_UPGRADE_OPTION", "FA_API_SUBNET_NAT_EGRESS", "FA_ENABLE_AGENT_ONBOARDING",
                          "FA_ENABLE_WEBIQ", "FA_TIMEZONE", "FA_HOSTED_IDLE_TIMEOUT_SECONDS", "FA_ENABLE_MEMORY",
                          "FA_ENABLE_TEAM_MCP_CONNECTIONS", "FA_DEPLOY_UPGRADE_SNAPSHOTS", "FA_NETWORK_MODE",
-                         "FA_VNET_RESOURCE_ID", *SUBNET_INPUTS, "FA_DNS_MODE"})
+                         "FA_ENABLE_TEAMS", sre.FLAG, "FA_VNET_RESOURCE_ID", *SUBNET_INPUTS, "FA_DNS_MODE",
+                         *fa_profile.CONNECTOR_CLIENT_IDS})
 # FA_DNS_RECORDS_READY is set by the user too, but postdown clears it: a new install gets new private endpoint IPs.
 
 
@@ -2014,7 +2193,8 @@ def predown(ctx: Context) -> None:
     except Stop as error:
         found = f"could not be read ({error})"
     print(f"FA: besides {ctx.group}, the postdown hook deletes: Entra apps {keys['console_unique_name']} and "
-          f"{keys['api_unique_name']} (if present; restorable for 30 days); backup custom role: {found}", flush=True)
+          f"{' and '.join([keys['api_unique_name'], *sre.made_apps(ctx)])} (if present; restorable for 30 days); "
+          f"backup custom role: {found}", flush=True)
     locks = ctx.az("lock", "list", "--resource-group", ctx.group, "--subscription", ctx.need("AZURE_SUBSCRIPTION_ID"),
                    missing_ok=True) or []
     private_mode = private(ctx)
@@ -2096,7 +2276,7 @@ def postdown(ctx: Context) -> None:
     values are cleared so the same environment name starts a fresh install."""
     account = check_account(ctx)
     keys = entra.names(ctx.env, account["tenantId"], ctx.need("AZURE_SUBSCRIPTION_ID"), ctx.group)
-    for unique in (keys["console_unique_name"], keys["api_unique_name"]):
+    for unique in (keys["console_unique_name"], keys["api_unique_name"], *sre.made_apps(ctx)):
         try:
             app = ctx.graph("GET", f"/applications(uniqueName='{unique}')?$select=id", None, {})
         except LookupError:

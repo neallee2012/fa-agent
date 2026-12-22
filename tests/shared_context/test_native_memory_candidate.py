@@ -146,10 +146,10 @@ class LocalRuntime:
 
             class Store:
                 async def create_item(self, key, value):
-                    if not runtime.fail_write:
-                        await store.create_item(key, value)
+                    ref = None if runtime.fail_write else await store.create_item(key, value)
                     if runtime.lose_ack or runtime.fail_write:
                         raise ServiceResponseError("OFFLINE response lost")
+                    return ref
 
                 async def get_item(self, key):
                     return await store.get_item(key)

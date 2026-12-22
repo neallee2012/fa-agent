@@ -111,6 +111,31 @@ def test_a_new_environment_has_no_team_connector_and_needs_no_teams_or_github_ap
     assert stage["api_environment"]["FA_TEAM_CONNECTORS_ENABLED"] == "1"
 
 
+def test_a_connector_client_id_turns_connectors_on_for_the_apps_the_user_named(azd_profile):
+    arm = "11111111-1111-1111-1111-111111111111"
+    env = azd_profile.build(values(FA_CONNECTOR_ARM_CLIENT_ID=f" {arm} ", FA_CONNECTOR_TEAMS_CLIENT_ID=""))[
+        "api_environment"]
+    assert {key: value for key, value in env.items() if "CONNECTOR" in key and "TEAM_MCP" not in key} == {
+        "FA_TEAM_CONNECTORS_ENABLED": "1", "FA_CONNECTOR_ARM_CLIENT_ID": arm}
+    assert env["FA_TEAM_MCP_PROJECT_RESOURCE_ID"] == PROJECT_ID
+
+
+def test_a_connector_without_the_connection_role_or_with_a_pasted_secret_stops_before_the_deploy(azd_profile):
+    client_id = "11111111-1111-1111-1111-111111111111"
+    with pytest.raises(SystemExit, match="FA_ENABLE_TEAM_MCP_CONNECTIONS"):
+        azd_profile.build(values(FA_CONNECTOR_ARM_CLIENT_ID=client_id, FA_ENABLE_TEAM_MCP_CONNECTIONS="false"))
+    for key, secret in (("FA_CONNECTOR_ARM_CLIENT_ID", "my-app-name"), ("FA_CONNECTOR_GITHUB_CLIENT_ID", "5ec" + "0" * 37)):
+        with pytest.raises(SystemExit, match=key + " must be") as stopped:
+            azd_profile.build(values(**{key: secret}))
+        assert secret not in str(stopped.value)
+
+
+def test_every_registered_connector_can_be_turned_on_from_azd(azd_profile):
+    from shared_context.connector_registry import CONNECTORS
+
+    assert set(azd_profile.CONNECTOR_CLIENT_IDS) == {ref.authentication.app_setting for ref in CONNECTORS.values()}
+
+
 def test_upgrade_snapshot_url_reaches_the_api_only_from_the_opt_in_output(azd_profile):
     assert "FA_UPGRADE_SNAPSHOT_CONTAINER_URL" not in azd_profile.build(values())["api_environment"]
     assert "FA_UPGRADE_SNAPSHOT_CONTAINER_URL" not in azd_profile.build(

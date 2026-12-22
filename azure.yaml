@@ -4,7 +4,7 @@
 # azd core only (Bicep provider and hooks); no Foundry extension service host. The hooks call the same scripts the
 # stage CI uses, so there is one implementation of every step. Nothing here names a tenant, subscription or resource.
 #
-# - preprovision  (read only) sign-in, Team owner, model settings, subscription preflight
+# - preprovision  (read only) sign-in, network mode, Team owner, model settings, subscription preflight
 # - provision     infra/azd/main.bicep: Foundry, monitoring, foundation, Web PubSub, backup, artifacts
 # - postprovision (read only) ACA platform gate; then the Entra API/Portal apps and the owner's consent
 # - postdeploy    images, Hosted Agents, first install (the owner answers y to the plan), API, Portal, first session;

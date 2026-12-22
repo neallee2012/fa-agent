@@ -35,6 +35,9 @@ _APPROVE = (NativeHitlRuleChange, NativeHitlDecision)
 # A question's answer and a Connect card's click are the Team owner's ordinary reply ("submit"), not Behavior.Approve.
 _OWNER = (*_APPROVE, NativeHitlAnswer, ConnectorConsentDecision)
 _WAITS = (NativeHitlPendingCreate, NativeHitlQuestionCreate, ConnectorConsentCreate)
+# The sign-in link ends about ten minutes after it is issued (ADR-0019) and may already be 60 s old when its card opens
+# (native_toolbox.LIST_FAILURE_BACKOFF_SECONDS), so the deadline a Connect card shows stays inside the link's life.
+CONNECT_WAIT_SECONDS = 540
 # The Agent's own idempotent closing writes: re-running a lost apply cannot grant, decide or restart anything.
 _REAPPLY = (NativeHitlEnd, NativeHitlClose)
 # The states an Agent's close may replace, and with which observation; a still-pending effect_unknown also
@@ -254,6 +257,9 @@ class NativeHitlService:
 
     def _now(self):
         return _utc(self.clock())
+
+    def _wait_seconds(self, command):
+        return CONNECT_WAIT_SECONDS if isinstance(command, ConnectorConsentCreate) else self.wait_seconds[command.wait]
 
     def _load(self, record, key, model):
         if record is None:
@@ -552,7 +558,7 @@ class NativeHitlService:
         intent = _Intent(
             tenant_id=principal.tenant_id, team_id=principal.team, intent_id=key, principal_oid=principal.oid,
             principal_kind=principal.kind, command=command, created_at=now, request=request,
-            expires_at=now + timedelta(seconds=self.wait_seconds[command.wait]) if isinstance(command, _WAITS) else None,
+            expires_at=now + timedelta(seconds=self._wait_seconds(command)) if isinstance(command, _WAITS) else None,
         )
         reserve = ControlRequest(request_id=key, request_digest=request.request_digest, read_set=request.read_set)
         fresh = False

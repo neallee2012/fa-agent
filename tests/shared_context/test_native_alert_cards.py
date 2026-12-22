@@ -18,13 +18,13 @@ from test_native_alert_watch import CLOSE, at, saved, seed
 from test_native_hitl_detached_executor import (
     ARGUMENTS, HITL, allow, card_command, executor_rid, executor_turns, raise_card as raise_one, with_hitl)
 from test_native_result_notice import WORKBENCH
-from instruction_flow_helpers import instruction_models  # noqa: F401  fixture
-from test_conversation_transfer_startup import synthetic_standing_v1  # noqa: F401  fixture
-from test_m3_auth import jwk_client, signing_key, token  # noqa: F401  fixtures
-from test_native_alert_ingress import alert_api  # noqa: F401  fixture
-from test_native_responses_api import responses_api  # noqa: F401  fixture
-from test_native_routine_api import routine_api  # noqa: F401  fixture
-from test_native_turn_api import native_api  # noqa: F401  fixture
+from instruction_flow_helpers import instruction_models  # fixture
+from test_conversation_transfer_startup import synthetic_standing_v1  # fixture
+from test_m3_auth import jwk_client, signing_key, token  # fixtures
+from test_native_alert_ingress import alert_api  # fixture
+from test_native_responses_api import responses_api  # fixture
+from test_native_routine_api import routine_api  # fixture
+from test_native_turn_api import native_api  # fixture
 
 PROPOSE = "結論：VM 被停止\n信心：高\n\n建議下一步\n【需主人批准】啟動 vm-1\n\n處置結果：未執行（待批准）"
 START_VM = "execute_resource_action " + json.dumps(ARGUMENTS, sort_keys=True, separators=(",", ":"))
@@ -112,6 +112,9 @@ def test_a_card_that_ran_starts_the_wait_for_azure_monitor_and_closes_the_incide
     binding_id, turn, (start, stop) = raised(case, None, STOP_VM)
     watch = saved(case, binding_id)
     assert (watch.state, watch.cards) == ("proposed", (start["pending_id"], stop["pending_id"]))
+    listed = lambda: [(item["in_flight"], item["watch_state"]) for item in case.client.get(
+        case.owner_prefix, headers=case.headers).json()["bindings"]]
+    assert listed() == [(None, "proposed")]
     at(case, 5)
     executed(case, turn, start)
     watch = saved(case, binding_id)
@@ -124,6 +127,7 @@ def test_a_card_that_ran_starts_the_wait_for_azure_monitor_and_closes_the_incide
     assert post(case, binding_id, alert(condition="Resolved")).status_code == 202
     case.clock.tick()
     assert saved(case, binding_id).state == "resolved"
+    assert listed() == [(None, None)]
     assert close_outs(case) == [CLOSE + "狀態：已解決\n\n解除：17:06（台北時間）\n\n處置："
                                 + START_VM + "\n\n工作台：" + WORKBENCH]
 

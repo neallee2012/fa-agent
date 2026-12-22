@@ -328,6 +328,54 @@ def test_owner_creation_retry_returns_the_same_binding_and_only_the_owner_can_bi
     assert bad_scope.status_code == 422
 
 
+def test_a_binding_is_disabled_without_its_conversation_but_not_enabled(alert_api, monkeypatch):
+    from shared_context.behavior_native_turn_api import NativeTurnGateway
+    from shared_context.errors import Problem
+
+    case = alert_api
+    binding_id = bind(case)["binding"]["binding_id"]
+
+    def gone(*_args, **_kwargs):
+        raise Problem(404, "BEHAVIOR_NOT_FOUND", "the conversation is gone")
+    monkeypatch.setattr(NativeTurnGateway, "read", gone)
+    off = bind(case, "binding-off", binding_id=binding_id, expected_version_id="binding-v1", enabled=False)
+    assert off["binding"]["enabled"] is False
+    body = {key: value for key, value in off["binding"].items() if key in ("conversation_id", "content", "scopes", "binding_id")}
+    on = case.client.post(case.owner_prefix, headers=case.headers, json={
+        **body, "request_id": "binding-on", "expected_version_id": "binding-off", "enabled": True})
+    assert on.status_code == 404
+
+
+def test_the_owner_lists_this_agents_bindings_with_their_current_version_and_open_alert(alert_api):
+    case = alert_api
+    assert case.client.get(case.owner_prefix, headers=case.headers).json() == {"bindings": []}
+    first, other = bind(case), bind(case, "binding-other")
+    first_id, other_id = first["binding"]["binding_id"], other["binding"]["binding_id"]
+    disabled = bind(case, "binding-other-off", binding_id=other_id, expected_version_id="binding-other", enabled=False)
+    rid = post(case, first_id, alert()).json()["request_id"]
+    listed = case.client.get(case.owner_prefix, headers=case.read_headers)
+    assert listed.status_code == 200 and listed.headers["cache-control"] == "no-store", listed.text
+    views = {item["binding"]["binding_id"]: item for item in listed.json()["bindings"]}
+    assert views == {first_id: view_of(case, first_id), other_id: disabled}
+    assert (views[first_id]["in_flight"], views[other_id]["in_flight"]) == (rid, None)
+    assert views[first_id]["webhook_path"] == WEBHOOK + first_id
+    assert case.client.get(case.owner_prefix, headers=case.agent_headers).status_code == 403
+    assert case.client.get(case.owner_prefix).status_code == 401
+    # The list keeps the count of saved alerts and leaves the alerts themselves to the single read.
+    assert post(case, first_id, alert("alert-2")).status_code == 202
+    listed_first = next(item for item in case.client.get(case.owner_prefix, headers=case.read_headers).json()["bindings"]
+                        if item["binding"]["binding_id"] == first_id)
+    assert (listed_first["unopened_count"], listed_first["unopened"]) == (1, [])
+    assert len(view_of(case, first_id)["unopened"]) == 1
+    # The index is the Team's: another Agent's binding in it is not this Agent's to show.
+    service = case.clock.alerts
+    head = service._head(other_id)
+    service._head = lambda binding_id, read=service._head: (
+        head.model_copy(update={"agent_id": "agent-two"}) if binding_id == other_id else read(binding_id))
+    only = case.client.get(case.owner_prefix, headers=case.headers).json()["bindings"]
+    assert [item["binding"]["binding_id"] for item in only] == [first_id]
+
+
 def test_one_unfinished_turn_per_binding_later_alerts_are_kept_not_opened_and_summarised_next_time(alert_api):
     case = alert_api
     binding_id = bind(case)["binding"]["binding_id"]

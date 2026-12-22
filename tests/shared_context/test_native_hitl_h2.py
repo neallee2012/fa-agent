@@ -14,7 +14,8 @@ import zlib
 
 import httpx
 import pytest
-from azure.core.exceptions import ResourceExistsError, ResourceModifiedError, ServiceRequestError
+from azure.ai.agentserver.core.storage import FoundryStoragePreconditionError
+from azure.core.exceptions import ResourceExistsError, ServiceRequestError
 from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
 
 from conftest import A, TENANT
@@ -58,6 +59,7 @@ class EffectStore:
             raise ResourceExistsError("OFFLINE existing effect")
         self.sequence += 1
         self.items[key] = SimpleNamespace(value=copy.deepcopy(value), etag=str(self.sequence))
+        return SimpleNamespace(key=key, etag=self.items[key].etag)
 
     async def get_item(self, key):
         return copy.deepcopy(self.items.get(key))
@@ -66,11 +68,12 @@ class EffectStore:
         if self.fail_set:
             raise ServiceRequestError("OFFLINE no ACK")
         if self.items[key].etag != if_match:
-            raise ResourceModifiedError("OFFLINE ETag")
+            raise FoundryStoragePreconditionError("OFFLINE ETag", status_code=412)
         self.sequence += 1
         self.items[key] = SimpleNamespace(value=copy.deepcopy(value), etag=str(self.sequence))
         if self.lose_after_set:
             raise ServiceRequestError("OFFLINE lost ACK after write")
+        return SimpleNamespace(key=key, etag=self.items[key].etag)
 
 
 class EffectRuntime:

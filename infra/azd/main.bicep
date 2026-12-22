@@ -65,8 +65,8 @@ param principalId string
 @description('Empty uses rg-<environmentName>.')
 param resourceGroupName string = ''
 
-@description('JSON object deployment name -> capacity overriding src/fa-shared-context-poc/model-catalog.json; the preprovision hook rejects names outside the catalog.')
-param modelCapacityJson string = ''
+@description('deployment=capacity pairs, comma-separated, overriding src/fa-shared-context-poc/model-catalog.json. The preprovision hook writes them from FA_MODEL_CAPACITY_JSON: azd pastes values into main.parameters.json as raw text, where JSON quotes break the file.')
+param modelCapacity string = ''
 
 @description('Comma-separated catalog deployments to create (FA_MODEL_DEPLOYMENTS, written by the preprovision hook from FA_MODELS); empty creates every catalog entry.')
 param modelDeploymentNames string = ''
@@ -165,7 +165,7 @@ var artifactsContainer = 'm3-artifacts'
 var catalog = loadJsonContent('../../src/fa-shared-context-poc/model-catalog.json')
 var chosen = empty(modelDeploymentNames) ? map(catalog, item => item.deployment) : split(modelDeploymentNames, ',')
 var chosenCatalog = filter(catalog, item => contains(chosen, item.deployment))
-var capacity = empty(modelCapacityJson) ? {} : json(modelCapacityJson)
+var capacity = empty(modelCapacity) ? {} : toObject(split(modelCapacity, ','), pair => split(pair, '=')[0], pair => int(split(pair, '=')[1]))
 var modelDeployments = [for item in chosenCatalog: {
   name: item.deployment
   model: {

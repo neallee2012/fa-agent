@@ -42,7 +42,9 @@ NATIVE_HITL_ERRORS = frozenset({
     "NATIVE_HITL_CARD_TOO_LARGE",
 })
 NATIVE_HITL_FAILURE_GUIDANCE = {
-    "NATIVE_HITL_HUMAN_DENIED": "真人已拒絕這個原操作。",
+    "NATIVE_HITL_HUMAN_DENIED": (
+        "真人已拒絕這一次呼叫，工具沒有執行，也沒有任何效果。這個回合不要再提出同一個操作；"
+        "使用者之後用新訊息再要求時可以重新呼叫，會重新經過批准。"),
     "NATIVE_HITL_APPROVAL_REQUESTED": "這個動作要主人批准，已經送出批准卡（顯示完整參數）。本回合不要再試這個動作，直接寫完回覆後結束；主人按允許後，平台會開新回合執行這一個呼叫。",
     # ADR-0028 step 2b: an executor turn runs the one action its card allowed before anything else that needs approval.
     "NATIVE_HITL_CARRY_ONLY": (
@@ -83,7 +85,7 @@ def native_hitl_failure_feedback(code: str | None) -> str:
     if not isinstance(code, str) or code not in NATIVE_HITL_FAILURE_GUIDANCE:
         code = "NATIVE_HITL_AUTHORITY_UNAVAILABLE"
     if code in {"NATIVE_HITL_NOT_STARTED", "NATIVE_HITL_RULES_CHANGED", "NATIVE_HITL_ROUTINE_HUMAN_ONLY",
-                "NATIVE_HITL_SECRET_REFUSED", "NATIVE_HITL_CARRY_ONLY"}:
+                "NATIVE_HITL_SECRET_REFUSED", "NATIVE_HITL_CARRY_ONLY", "NATIVE_HITL_HUMAN_DENIED"}:
         # Nothing ran, so a new call is not a resend of an unknown effect.
         return f"[{code}] {NATIVE_HITL_FAILURE_GUIDANCE[code]}"
     if code == "NATIVE_HITL_AUTHORITY_UNAVAILABLE":

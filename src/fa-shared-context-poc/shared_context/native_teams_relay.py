@@ -96,6 +96,7 @@ from .native_result_notice import (
     ALERT_RESULT_NOTICE_ENV, QUESTION_PREVIEW_CHARS, ResultNotices, opening, preview, result_root, result_text,
     waiting_on,
 )
+from .native_routine_wire import NATIVE_ROUTINE_ERRORS
 from .native_teams_reach import RelayReference, TeamsReach, notify_relays, reach_key
 from .toolbox_card_targets import arm_resource_hint
 from .native_responses_wire import NATIVE_RESPONSES_PROFILE
@@ -200,6 +201,9 @@ TEXT = {
     "handled": "這個項目已處理過。",
     "expired": "這個項目已過期。",
     "retry": "這次沒有送成，請再傳一次同樣的指令。",
+    # A routine card's allow refused before anything was recorded (as the workbench's routine_settings words it).
+    "routine_disabled": "這個環境還沒開放從對話建立排程；沒有建立排程，也沒有記錄決定。",
+    "routine_refused": "這個排程沒有建立，也沒有記錄決定，請到工作台處理。",
     "denied": "已拒絕，這一步沒有執行。",
     # The relay cannot know Hosted's outcome: the new turn may still not run the step (approved, not executed).
     "detached_allowed": "已允許。平台會另開一輪嘗試執行這一步一次；那一輪有跑完，它的回報會送到這段聊天；被擋下沒跑的，請到工作台查看。",
@@ -476,15 +480,29 @@ def shown_arguments(card):
 DETAILS_UTF16_BYTES = 16_000
 
 
+def _routine_schedule(arguments):
+    """A routine card's draft schedule in plain words, as the workbench card says it (index.html ``routineWhen``)."""
+    every, at = arguments.get("every_minutes"), arguments.get("local_time")
+    return (f"全天每 {every} 分鐘，從 {at} 起算" if every else f"每天 {at}") + f"（{arguments.get('time_zone')}）執行"
+
+
 def _detail(action):
     """What the owner approves, as the card notice shows it (ADR-0020 §3 「看得見」), escaped the same way."""
+    if action.category == "routine":
+        return f"排程：{visible(_routine_schedule(action.arguments))}\n內容：{visible(action.arguments.get('content', ''))}"
     return (f"工具：{visible(action.tool)}\n目標：{visible(action.target)}\n"
             f"參數：{visible(shown_arguments(action))}")
 
 
 def _summary(pending):
-    tool = " ".join(str(pending.command.action.tool).split())[:60]
-    arguments = getattr(pending.command.action, "arguments", None)
+    action = pending.command.action
+    if action.category == "routine":
+        # A group chat shows no detail, so the summary itself names the schedule and what it runs.
+        # Model-drafted: whitespace collapsed and other unprintable characters (bidi, format) dropped.
+        content = "".join(c for c in " ".join(str(action.arguments.get("content", "")).split()) if c.isprintable())
+        return f"（排程：{_routine_schedule(action.arguments)}：{content[:120]}{'…' if len(content) > 120 else ''}）"
+    tool = " ".join(str(action.tool).split())[:60]
+    arguments = getattr(action, "arguments", None)
     request = arguments.get("request") if isinstance(arguments, dict) else None
     hint = " ".join(arm_resource_hint(request).split())[:120]
     body = "，".join(part for part in (tool, hint) if part)
@@ -493,8 +511,11 @@ def _summary(pending):
 
 class TeamsRelay:
     def __init__(self, composition, agents, records, hitl=None, clock=time.time, notify=None, card_notice=False,
-                 result_notice=False, workbench=None, images=False, approval_buttons=False, follow=False):
+                 result_notice=False, workbench=None, images=False, approval_buttons=False, follow=False,
+                 proposals=None):
         self.composition, self.agents, self.records, self.hitl = composition, agents, records, hitl
+        # The HITL routes' RoutineProposalDecisions: an allow on a routine card writes its definition through it.
+        self.proposals = proposals
         self.clock, self.notify, self.card_notice = clock, notify or {}, card_notice
         self.result_notice, self.workbench, self.images = result_notice, workbench, images
         # Whether a flow that writes the chat's follow pointer is on (``follow_chat``); off, it is never read.
@@ -1238,8 +1259,9 @@ class TeamsRelay:
 
     def _choose(self, approver, readback, command, once=False):
         """Record ``command``'s choice on the matched card: its original turn, else a fixed refusal reply."""
-        if readback.pending.command.action.category == "routine":
-            # An allow on a routine card also writes its definition (the workbench route does that); not here.
+        writes = readback.pending.command.action.category == "routine" and command.choice == "allow_once"
+        if writes and self.proposals is None:
+            # Nothing here could write the card's routine, and an allow must never be recorded without it.
             return RelayReply(state="failed", text=TEXT["approval_workbench"])
         for attempt in range(2):
             outcome = self._settled(readback, command, once)
@@ -1248,14 +1270,24 @@ class TeamsRelay:
             rules = self.hitl.rules(approver)
             pid = readback.approval.pending_id
             lost = False
+            decision = NativeHitlDecision(
+                request_id=_decision_id(pid, command, rules.revision, rules.etag),
+                pending_id=pid, pending_digest=readback.approval.pending_digest, choice=command.choice,
+                expected_rules_revision=rules.revision, expected_rules_etag=rules.etag)
             try:
-                self.hitl.submit(approver, NativeHitlDecision(
-                    request_id=_decision_id(pid, command, rules.revision, rules.etag),
-                    pending_id=pid, pending_digest=readback.approval.pending_digest, choice=command.choice,
-                    expected_rules_revision=rules.revision, expected_rules_etag=rules.etag))
+                if writes:
+                    # As the workbench's /decisions: the card's own routine is saved before the allow is recorded;
+                    # a resend of this ID reads the same definition back.
+                    self.proposals.before(approver, decision)
+                self.hitl.submit(approver, decision)
             except Problem as error:
-                # A concurrent decision or a rules change: read the card again and judge its saved state.
                 code = error.body["error"]["code"]
+                if code in NATIVE_ROUTINE_ERRORS:
+                    # Only ``before`` raises these, before any decision: the API's error handler would hide the code.
+                    log.warning("FA_TEAMS_RELAY_ROUTINE_REFUSED code=%s", code)
+                    return RelayReply(state="failed", text=TEXT[
+                        "routine_disabled" if code == "NATIVE_ROUTINE_PROPOSALS_DISABLED" else "routine_refused"])
+                # A concurrent decision or a rules change: read the card again and judge its saved state.
                 lost = error.status == 412 and code == "BEHAVIOR_CONFLICT"
                 if not (code.startswith("NATIVE_HITL_") or lost) or (attempt and not lost):
                     raise
@@ -1382,8 +1414,8 @@ class TeamsRelay:
         return True
 
     def _approvals(self, owner, original, details=None):
-        """``(code, summary, detail)`` of each open interactive approval card on this turn; routine cards stay
-        workbench-only. None when one is a background or detached card: its code is shown only in its notice, with the
+        """``(code, summary, detail)`` of each open interactive approval card on this turn (a routine card shows its
+        schedule in plain words). None when one is a background or detached card: its code is shown only in its notice, with the
         card's full content (ADR-0020 §3). ``details``: the UTF-16 bytes the cards' details may take together (Neal
         2026-12-14, a one-to-one chat only); a card past what is left points at the workbench; None: no details."""
         query = NativeHitlPendingQuery(turn=NativeHitlTurn(
@@ -1392,8 +1424,6 @@ class TeamsRelay:
         for item in self.hitl.pending(owner, query).attention:
             pid = item.approval.pending_id
             pending = self.hitl.read(owner, pid).pending
-            if pending.command.action.category == "routine":
-                continue
             if self.card_notice and pending.command.wait in NOTICE_WAITS:
                 return None
             detail = ""
@@ -1860,7 +1890,8 @@ def install_teams_relay_routes(app, composition, *, environ=None, records=None, 
     service = TeamsRelay(composition, agents, records, hitl=getattr(app.state, "native_hitl", None), clock=clock,
                          notify=notify, card_notice=card_notice, result_notice=result_notice, workbench=workbench,
                          images=images, approval_buttons=approval_buttons,
-                         follow=card_notice or _switch(ALERT_RESULT_NOTICE_ENV, environ))
+                         follow=card_notice or _switch(ALERT_RESULT_NOTICE_ENV, environ),
+                         proposals=getattr(app.state, "routine_proposals", None))
     tokens = composition.verifier.tokens
 
     async def relay_identity(request):

@@ -12,10 +12,10 @@ from shared_context.errors import Problem
 from shared_context.m2_copilot import ToolFailure, ToolOutput
 from shared_context.native_hitl_runtime import NativeAutoReview, NativeHitlRuntime
 from shared_context.native_routine_wire import NativeDetachedCard, NativeRoutineTurnSource
-from test_m3_auth import jwk_client, signing_key  # noqa: F401  fixtures
-from test_native_hitl import error, hitl  # noqa: F401  fixture
+from test_m3_auth import jwk_client, signing_key  # fixtures
+from test_native_hitl import error, hitl  # fixture
 from test_native_hitl_detached import carry
-from test_native_hitl_detached_runtime import REQUESTED, cards, detached, mcp, paths, shell  # noqa: F401  fixture
+from test_native_hitl_detached_runtime import REQUESTED, cards, detached, mcp, paths, shell  # fixture
 from test_native_hitl_h2 import human_decide, permit, setup_gate
 from test_native_routine_hitl import routine_gate
 

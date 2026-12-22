@@ -21,6 +21,8 @@ sys.path.insert(0, str(HERE.parent / "shared-context"))
 sys.path.insert(0, str(HERE))
 from deployment_config import validate_config
 import models
+import sre
+import teams
 
 DEFAULTS = HERE / "profile.defaults.json"
 # Microsoft Azure CLI, the first-party public client the operator scripts use for the owner's delegated token.
@@ -34,6 +36,14 @@ AGENT_DESCRIPTIONS = {
     "d": "Configured target D; never invoked (the server configuration needs 4 targets).",
 }
 ENVIRONMENT = re.compile(r"[a-z0-9][a-z0-9-]{1,19}")
+# The user's own OAuth app per Team connector (shared_context/connector_registry.py); setting one turns connectors on.
+ENTRA_CLIENT_ID = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+CONNECTOR_CLIENT_IDS = {
+    "FA_CONNECTOR_TEAMS_CLIENT_ID": ENTRA_CLIENT_ID,
+    "FA_CONNECTOR_ARM_CLIENT_ID": ENTRA_CLIENT_ID,
+    # As team_connector._APP_CLIENT_ID, but shorter than a pasted 40-character client secret.
+    "FA_CONNECTOR_GITHUB_CLIENT_ID": re.compile(r"[A-Za-z0-9.]{8,36}"),
+}
 TIMEZONE = re.compile(r"[A-Za-z][A-Za-z0-9_+\-/]{0,63}")
 
 
@@ -76,6 +86,8 @@ def agents(values: Mapping[str, str], base: Mapping[str, Any], *, require_runtim
         agent: dict[str, Any] = {"name": name, "kind": kind, "description": AGENT_DESCRIPTIONS[name[-1]]}
         if kind == "assistant":
             agent["hosted_environment"] = dict(base["assistant_hosted_environment"])
+            if key == "A":
+                agent["hosted_environment"].update(teams.hosted_environment(values))
         for field, variable in (("agent_id", f"FA_AGENT_{key}_ID"), ("agent_oid", f"FA_AGENT_{key}_OID")):
             value = values.get(variable)
             if value:
@@ -133,6 +145,14 @@ def build(values: Mapping[str, str], *, require_runtime: bool = True,
             api_environment["FA_ONBOARDING_ACCOUNT_ROLE"] = "true"
     if _flag(values, "FA_ENABLE_WEBIQ"):
         api_environment["FA_CAPABILITY_TOOLBOX_ENTRIES"] = "WebIQ"
+    connectors = {key: value for key in CONNECTOR_CLIENT_IDS if (value := (values.get(key) or "").strip())}
+    for key, value in connectors.items():
+        if CONNECTOR_CLIENT_IDS[key].fullmatch(value) is None:
+            raise SystemExit(f"{key} must be the app's client ID; never put a client secret in the azd environment")
+    if connectors:
+        if api_environment.get("FA_TEAM_MCP_ENABLED") != "1":
+            raise SystemExit("connectors need FA_ENABLE_TEAM_MCP_CONNECTIONS=true and then azd provision, which gives the API its role")
+        api_environment.update(FA_TEAM_CONNECTORS_ENABLED="1", **connectors)
     memory = _flag(values, "FA_ENABLE_MEMORY", "true")
     assistant_memory = dict(base["memory_environment"]["assistant"]) if memory else {}
     if memory:
@@ -150,6 +170,7 @@ def build(values: Mapping[str, str], *, require_runtime: bool = True,
     if values.get("FA_NETWORK_MODE") == "private":
         # ADR-0010: the API refuses adding Work IQ. Only private sets it, so a public profile keeps its bytes.
         api_environment["FA_NETWORK_MODE"] = "private"
+    api_environment.update(teams.api_environment(values))
     api_environment["FA_INSTRUCTION_MODELS"] = ",".join(choice.models)  # the Portal offers only deployed models
     api_environment["FA_INSTRUCTION_DEFAULT_MODEL"] = choice.default
 
@@ -199,6 +220,7 @@ def build(values: Mapping[str, str], *, require_runtime: bool = True,
         profile["api_url"] = api_url
     elif require_runtime:
         raise SystemExit("FA_API_URL is missing; the postprovision hook reads the Container Apps domain")
+    sre.apply(values, profile)
     validate_config(profile, require_runtime=require_runtime)
     return profile
 

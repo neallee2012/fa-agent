@@ -176,6 +176,7 @@ stage 2026-12-05 在個人聊天送出一張縮過的圖，主人看得到（[AD
 `/invocations` 的唯一身分；沒設或空白就不收，預設關）。
 API 端要設 `FA_TEAMS_RELAY_ENABLED=1` 和 `FA_TEAMS_RELAY_AGENTS`（見
 [Shared Context README](../fa-shared-context-poc/README.md#teams-relay)）。
+用 `azd` 裝的環境設 [`FA_ENABLE_TEAMS=1`](../../deploy/azd/README.md#teams)，部署時會自動建 relay、發布到 Teams 並設好兩端的變數（還沒在 Azure 跑過）。
 
 **測試。** `tests/fa_teams_relay/test_teams_relay.py`：Starlette `TestClient` 把 Activity JSON 打進真的 ASGI app，FA API 是
 `httpx.MockTransport` 假 server，Bot Connector 換成記錄送出內容的假接點（adapter 的 `send_activities`），時鐘與 sleep 可注入。

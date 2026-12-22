@@ -64,6 +64,8 @@ ROUTES = [
     ("GET", "/api/routines"),
     ("POST", "/api/routines/{routine_id}/versions/{version_id}/disable"),
     ("POST", "/api/routines/{routine_id}/deletions/{version_id}"),
+    ("GET", "/api/alert-bindings"),
+    ("POST", "/api/alert-bindings"),
     ("GET", "/"),
     ("GET", "/api/state"),
     ("GET", "/api/realtime/negotiate"),
@@ -130,6 +132,7 @@ NO_INPUT_READS = [
     "/api/instructions/r1/cancel-receipt", "/api/instructions/r1/appends", "/api/instructions/r1/status",
     "/api/instructions/r1/progress", "/api/instructions/r1/user-text-file-capability",
     "/api/instructions/r1/files/a.txt", "/api/instructions/r1/attachment-sources",
+    "/api/alert-bindings",
 ]
 LARGE_BODY = {"padding": "x" * 64}
 
@@ -232,14 +235,14 @@ INPUT_PATHS = [
     "/api/agent-template/inspect", "/api/agent-template/select", "/api/agent-template/selection-reconcile",
     "/api/team-skills/drafts", "/api/team-skills/toolbox-imports", "/api/team-skills/skills/s1/decisions", "/api/team-skills/skills/s1/deactivations",
     "/api/team-skills/skills/s1/deletions", "/api/team-models/deployments/gpt-6.2-sol-1/decisions",
-    "/api/team-mcp/changes", "/api/team-connectors/changes", "/api/agent-connectors",
+    "/api/team-mcp/changes", "/api/team-connectors/changes", "/api/agent-connectors", "/api/alert-bindings",
 ]
 GATED_PATHS = [
     "/api/instructions/deep/er/append", "/api/instructions/deep/er/image-upload", "/api/instructions/r1/next",
     "/api/native-hitl/r1/other", "/api/native-hitl/deep/er/rules", "/api/groups/other",
     "/api/agent-template/other", "/api/team-skills/skills/bad name/decisions", "/api/team-mcp/other",
     "/api/team-models/deployments/bad name/decisions", "/api/team-models/other",
-    "/api/team-connectors/other", "/api/agents/onboarding",
+    "/api/team-connectors/other", "/api/alert-bindings/other", "/api/agents/onboarding",
 ]
 
 

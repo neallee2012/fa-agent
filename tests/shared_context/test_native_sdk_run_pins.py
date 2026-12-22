@@ -610,20 +610,35 @@ def test_the_review_and_the_model_boundary_get_the_turns_inputs_results_and_orig
     assert len(closed) == 1
 
 
-def test_a_resumed_turn_after_a_compaction_starts_with_the_notice(responses, monkeypatch, tmp_path):
-    prompts = []
+def auto_submit(*args, **options):
+    """A turn with the checkpoint profile new conversations get, the only one that saves the runtime's own compaction."""
+    values = submit(*args, **options).model_dump(mode="json")
+    settings = values["capture"]["template"]["settings"]
+    settings["checkpoint_profile"] = behavior_sdk_state.native_default_checkpoint(
+        settings["model_provider"]).model_dump(mode="json")
+    return NativeSubmit.model_validate_json(json.dumps(values))
 
+
+def compacts_in_the_first_turn(prompts):
     async def sdk(**options):
         prompts.append(options["prompt"])
         result = await offline_sdk(**options)
-        options["session_files"].files["events.jsonl"] += json.dumps({
-            "type": "session.compaction_complete", "id": "OFFLINE-compaction", "timestamp": "2026-10-27T00:00:00Z",
-            "parentId": None, "data": {"success": True}}) + "\n"
+        if not options["resume"]:
+            pair = (("start", {}), ("complete", {"success": True, "summaryContent": "OFFLINE summary"}))
+            options["session_files"].files["events.jsonl"] += "".join(json.dumps({
+                "type": f"session.compaction_{kind}", "id": f"OFFLINE-{kind}", "timestamp": "2026-10-27T00:00:00Z",
+                "parentId": None, "data": {"trigger": "threshold", "execution": "background", **data}}) + "\n"
+                for kind, data in pair)
         return result
 
-    install_executor(responses, monkeypatch, tmp_path, sdk)
-    first = run_turn(responses, submit("rid-1", text="First."))
-    run_turn(responses, submit("rid-2", first.conversation_id, "Second."))
+    return sdk
+
+
+def test_a_resumed_turn_after_a_compaction_starts_with_the_notice(responses, monkeypatch, tmp_path):
+    prompts = []
+    install_executor(responses, monkeypatch, tmp_path, compacts_in_the_first_turn(prompts))
+    first = run_turn(responses, auto_submit("rid-1", text="First."))
+    run_turn(responses, auto_submit("rid-2", first.conversation_id, "Second."))
     assert prompts[0] == "First." and prompts[1].startswith("FA note: earlier parts of this conversation were summarized")
     assert prompts[1].endswith("\n\nSecond.")
 
@@ -680,18 +695,9 @@ def test_a_resumed_turn_puts_the_compaction_notice_before_the_recalled_memory(re
     from shared_context.native_private_memory import PREFIX
 
     prompts = []
-
-    async def sdk(**options):
-        prompts.append(options["prompt"])
-        result = await offline_sdk(**options)
-        options["session_files"].files["events.jsonl"] += json.dumps({
-            "type": "session.compaction_complete", "id": "OFFLINE-compaction", "timestamp": "2026-10-27T00:00:00Z",
-            "parentId": None, "data": {"success": True}}) + "\n"
-        return result
-
-    install_executor(responses, monkeypatch, tmp_path, sdk, private_memory=FixedMemory())
-    first = run_turn(responses, submit("rid-1", text="First."))
-    run_turn(responses, submit("rid-2", first.conversation_id, "Second."))
+    install_executor(responses, monkeypatch, tmp_path, compacts_in_the_first_turn(prompts), private_memory=FixedMemory())
+    first = run_turn(responses, auto_submit("rid-1", text="First."))
+    run_turn(responses, auto_submit("rid-2", first.conversation_id, "Second."))
     memory = PREFIX + "\n- MEMORY-LITERAL\n\n"
     assert prompts[0] == memory + "First."
     assert prompts[1].startswith("FA note: earlier parts of this conversation were summarized")

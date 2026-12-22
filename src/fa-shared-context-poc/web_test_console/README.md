@@ -2,6 +2,26 @@
 
 第一次用工作台：部署後怎麼打開、送第一則訊息、看批准卡和回條，見根目錄 README 的 [前 10 分鐘](../../../README.md#first-10-minutes)。本頁下面是逐次變更紀錄。
 
+<a id="alert-bindings-tab"></a>
+## 助理設定的「告警」分頁（ADR-0018，2026-12-22，CODE/offline＋替身頁面操作，未部署）
+
+Team 主人以前只能直接呼叫 `/alerts/v1` 建立告警綁定。現在助理的 ⚙ →「告警」（`#settings-tab-alerts`，在排程後面）可以看清單、建立、修改、停用與啟用。API 契約見[共用 README](../README.md)，規則見 [ADR-0018](../../../docs/adr/0018-alert-ingress-push.md)。
+
+- **何時出現**：和排程同一個條件（`routines_available`），因為告警入口要用 API 的排程時鐘。API 沒開告警入口（404）時顯示「這個環境還沒開放告警入口」。
+- **每列**：啟用或停用、告警是否還沒結束（處理中、等你批准修復、修復後觀察中）、資源範圍或寄件者、指示、webhook 網址與「複製」、最後修改時間。啟用的排前面。
+- **建立**：填範圍與指示。模型沿用目前打開的對話（`conversation_id`），沒有已送過訊息的對話就不能保存。新綁定直接啟用。寄件者綁定（任意來源）可以看、改、停用，不能從畫面建立。
+- **保存**：建立、修改、停用、啟用都是存一個完整的新版本，頁內確認一次，送一次。`request_id` 由頁面產生，也是存下來的版本編號。
+- **結果不明**：先重讀清單，看到這個編號就算已保存；沒看到就鎖住其他變更，只提供「用原編號重送」，內容相同。
+- **版本衝突**：重讀並說明剛被改過，保留你打的內容，下一次保存以新版本為準。
+- **Bridge**（`alert_bindings.py`）：`GET`／`POST /api/alert-bindings`。輸入先用 API 的 `AlertBindingChange` 驗，不合格不送。沒有 `Behavior.Approve` 只能看。`webhook_url` 是 `backend_origin` 加 API 回的 `webhook_path`；網址不是秘密，安全靠 webhook token 與範圍檢查。
+- **替身**：`standin.sh start <port> --alerts`，見 `.claude/skills/verify-workbench/features/agent-settings.md`。
+
+### Verified against（告警分頁）
+
+- 程式基準：`origin/main` `f23d4d3f`，加上本次分支。已讀 `shared_context/native_alerts.py` 的 `publish`、`view`、`list`、`receive`，`adapter.py` 的 `_raise_service_error`，`index.html` 的 `connectorCall`、`confirmInPage`。
+- 實際驗證：離線測試（`test_native_alert_ingress.py`、`test_native_alert_cards.py`、`test_web_test_console_alert_bindings.py`、`_routes.py`、`_adapter_send.py`、`test_web_test_console_workbench.cjs`）。替身 `standin.sh start 8834 --alerts` 在內建瀏覽器走過建立、告警處理中、版本衝突、再保存、停用、375 px 寬度、結果不明與原編號重送、複製。建立時的指示用真鍵盤輸入，其他欄位有的由腳本填，按鈕多用 `.click()`。衝突由頁面另送一次變更造成，斷線由頁面攔截 `fetch` 造成，複製攔截了剪貼簿寫入。
+- 限制：替身的假 Hosted 一定找得到對話，所以「找不到對話」的 404 是讀程式推論，測試用手寫的回應。真 API 部署、Entra、Azure Monitor 與 action group 都沒碰；`backend_origin` 等於 Azure 能連到的 API 網址是依設定推論，沒有實測。
+
 <a id="team-models-tab"></a>
 ## Agent Team 設定的「模型」分頁（ADR-0015 第 2 階段，2026-11-30，CODE/offline＋替身頁面操作，未部署）
 
@@ -387,7 +407,9 @@ bridge 給頁面的資料（`team_connectors.py`）：
   版本已變（`TEAM_CONNECTOR_CHANGED`）或其他拒絕：重新讀取，不提供重送。停用與重新啟用沿用已保存的批准設定，不夾帶未儲存的修改。
 - **非主人**：讀取被拒時只顯示 owner-only 說明，不顯示卡片；主人但沒有 `Behavior.Approve` 時看得到卡片和批准設定的文字，沒有控制項。
   bridge 也在送出前擋下沒有 `Behavior.Approve` 的變更。
-- **助理開關**：讀寫的是目前選中助理的 per-Agent narrowing；換助理時清掉舊資料、經新助理重讀；確認框和結果都寫「只影響這位助理之後的新對話」。
+- **助理開關**：讀寫的是目前選中助理的 per-Agent narrowing；換助理時清掉舊資料、經新助理重讀；確認框和結果都寫「每段對話的下一則訊息起生效」。
+- **到新對話連線**：登入連結只有助理自己的回合拿得到，所以這頁不出連線卡。按鈕關閉設定、開新對話並填好「請列出我現在可以用的 connector。」，由主人送出；
+  還沒連線的 connector 就在那個對話出連線卡（卡在模型開始前就出，和訊息怎麼寫無關）。開不了新對話，或這位助理關掉所有 connector 時，按鈕停用。
 - API 的錯誤碼沿用 Team MCP 的名稱，bridge 換成 `TEAM_CONNECTOR_*` 讓文案講 connector；route 不存在時顯示「這個環境還沒開放 Connectors」。
 
 ### Verified against（Connectors 設定頁）
@@ -678,7 +700,7 @@ Neal 2026-10-07 08:29（附 stage 截圖）：「按下HTLT的按鈕時，應該
 所以紀錄只在這次頁面留在 A 的回合，切換對話或重新整理後不在 A 這邊顯示（B 有那段收件對話時，從 B 那邊看得到）。要補，需要另讀 B 的紀錄並保存掛載位置，留待總協調決定。
 
 **串流：** 卡片期間，回合的 Responses 串流（[RTT B](#rtt-b-workbench)）一直開著，回答不會關掉或重開它（dev smoke：等批准 53 秒同一串流不斷，
-批准後同一個 response 繼續）。串流要連續 4 段都沒有事件（API 每段約 230 秒）才放棄。2026-10-10 起真人自己回合的卡片沒有可見期限、可以等很久；
+批准後同一個 response 繼續）。串流要連續 4 段都沒有事件（API 每段約 230 秒）才放棄。2026-10-10 起真人自己回合的卡片沒有可見期限、可以等很久（Connect 卡除外，見下方「連線卡」的期限）；
 串流放棄後照原本 `/status` 輪詢與推送，卡片與決定不受影響。
 
 **等你決定（2026-10-10，Neal 決定，對齊 [Grok Bot approvals](https://docs.x.ai/grok-bot/approvals-security-and-privacy)）：**
@@ -1706,7 +1728,8 @@ Toolbox 與排程卡仍沒有「以後允許這類」。
 - 按鈕：`POST /api/native-hitl/{thread|team}/consents`，body 只有 `consent` 參照與 `choice`（`resume`／`decline`）。
   request ID 由卡片與 owner 決定，所以連點、換按另一顆或重新整理都只回已存的原件，API 只收到一次；回覆遺失時只能
   `consent-reconcile` 核對原件。按下後卡片變成一行紀錄（「助理要連接 X／你按了「我連好了，繼續」」）。
-- 等待文字照 #751：使用者自己的回合不顯示期限，排程與 Agent 間回合顯示期限。
+- 期限：每張卡都顯示期限（API 固定 540 秒，因為登入連結約 10 分鐘就失效）。到期就拿掉連結、停用按鈕，並說明再傳一次要求會有
+  新卡；API 讀取時已不列到期的卡，所以它很快會從畫面消失。助理設定的 MCP 分頁說明怎麼連線，那一頁本身不能連線。
 
 ## 全 Team 待辦與原回合內的批准／提問（CODE/offline）
 

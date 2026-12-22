@@ -281,7 +281,14 @@ def test_refused_or_unknown_native_child_never_dispatches_another_sdk_child(
     calls, bridges, failed_reads = [], [], []
     args = {**TASK, **({"mode": "background"} if scenario == "mode" else
                        {"model": "unauthorized-model"} if scenario == "model" else {})}
-    read = FoundryStateStore.get_item
+    read, create = FoundryStateStore.get_item, FoundryStateStore.create_item
+
+    async def unacknowledged_prepare(store, key, value, **kwargs):
+        # A confirmed create needs no readback; only a lost acknowledgment sends the reservation to read it.
+        reference = await create(store, key, value, **kwargs)
+        if scenario == "prepare-read-unknown" and key.startswith("fx:") and not failed_reads:
+            raise ServiceResponseError("OFFLINE original child intent acknowledgment lost")
+        return reference
 
     async def unavailable_prepare(store, key, **kwargs):
         if scenario == "prepare-read-unknown" and key.startswith("fx:") and not failed_reads:
@@ -289,6 +296,7 @@ def test_refused_or_unknown_native_child_never_dispatches_another_sdk_child(
             raise ServiceResponseError("OFFLINE original child intent readback lost")
         return await read(store, key, **kwargs)
 
+    monkeypatch.setattr(FoundryStateStore, "create_item", unacknowledged_prepare)
     monkeypatch.setattr(FoundryStateStore, "get_item", unavailable_prepare)
 
     class PrivateClient(CopilotClient):

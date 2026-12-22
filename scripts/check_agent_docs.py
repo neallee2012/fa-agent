@@ -14,6 +14,14 @@ MAX_LINES = 60
 MAX_BYTES = 8192
 MAX_ITEMS = {"近期完成": 3, "下一步": 3}
 
+# A commit in the header is behind main the moment the PR that writes it merges (8 docs PRs re-synced it 12-07..12-13).
+HEADER_COMMIT = re.compile(r"origin/main|(?<![0-9A-Za-z_])(?=[0-9a-f]*[0-9])(?=[0-9a-f]*[a-f])[0-9a-f]{7,40}(?![0-9A-Za-z_])")
+# The stage version is deploy/stage/release.json; 16 CURRENT-STATE edits (10-07..12-08) copied a stale one (64 while 71).
+STAGE_VERSION = re.compile(  # 第N版起／前／以後 and 退回 are rollback limits, not the current version
+    r"stage(?:(?!退)[^。；\n]){0,10}?第\s*\d+\s*版(?!\s*(?:[前起後]|以[前後]|之[前後]))"
+    r"|第\s*\d+\s*版\s*已?[上到]\s*stage|stage\s*:?\s*v\d+|\d{4}\.\d{2}\.\d{2}-\d+",
+    re.IGNORECASE,
+)
 DEPLOY_STATUS = re.compile(r"第\s*\d+\s*版|[已未]開(?![始放啟發])")  # not 已開始／未開放／已開發
 
 
@@ -26,6 +34,19 @@ def current_state_problems(raw):
             f"{CURRENT_STATE}: {len(lines)} lines, {size} bytes; the limit is {MAX_LINES} lines and {MAX_BYTES} bytes. "
             "Move details back to the source doc (progress, ADR, spec) and keep only the conclusion and a link."
         )
+    for number, line in enumerate(lines, 1):
+        if line.startswith("## "):
+            break
+        for match in HEADER_COMMIT.finditer(line):
+            problems.append(
+                f"{CURRENT_STATE}:{number}: the header names a commit ({match.group(0)}); it is stale as soon as this PR "
+                "merges. Keep the update date only; git log already records the commit."
+            )
+        for match in STAGE_VERSION.finditer(line):
+            problems.append(
+                f"{CURRENT_STATE}:{number}: the header states the stage version ({match.group(0)}); it goes stale at the "
+                "next release. Link deploy/stage/release.json instead; the deploy-staging run shows whether it deployed."
+            )
     section, header_done = None, False
     counts, seen = dict.fromkeys(MAX_ITEMS, 0), set()
     for line in lines:

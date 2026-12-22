@@ -12,7 +12,7 @@ from test_m3_auth import jwk_client, signing_key  # fixtures used by team_skills
 from test_team_skills_api import SKILL, SKILL_TEXT, RESOURCE_TEXT, owner_draft, team_skills, upload_skill
 from assistant_api_helpers import assistant_api, picker_api
 from instruction_flow_helpers import instruction_models
-from test_team_skills_api_toolbox_import import NESTED, toolbox_import  # noqa: F401
+from test_team_skills_api_toolbox_import import NESTED, toolbox_import
 from test_team_skills_api_toolbox_import import body as import_body, digest as pack_digest
 
 

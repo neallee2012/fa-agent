@@ -5,8 +5,8 @@ import pytest
 
 from test_teams_relay import CHAT, GROUP, relay_main
 from test_teams_relay_approval_buttons import message
-from test_teams_relay_invoke import CARD_MESSAGE, host  # noqa: F401 (fixture)
-from test_teams_relay_notify import REFERENCE, relay  # noqa: F401 (fixture)
+from test_teams_relay_invoke import CARD_MESSAGE, host  # fixture
+from test_teams_relay_notify import REFERENCE, relay  # fixture
 
 NOTICE_KEY = "hr-" + "a" * 40
 PICKED = "【需主人批准】重啟 vm-a，恢復服務"

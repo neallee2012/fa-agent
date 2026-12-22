@@ -14,7 +14,8 @@ public_baseline.json holds the leaves of infra/azd/main.bicep, foundation.bicep 
 at 6ec23c65 (before this option) with Bicep 0.48.1. Since then only main.bicep's outputs changed: ADR-0011 added
 FA_COSMOS_ENDPOINT, which is '' on public, and ADR-0006 FA_AGENT_ONBOARDING_ACCOUNT_ROLE, which is false on public
 (no resource changed). On 2026-11-25 the stage-log-analytics leaf gained
-features.enableLogAccessUsingOnlyResourcePermissions=true (Foundry trace jobs read as the project identity).
+features.enableLogAccessUsingOnlyResourcePermissions=true (Foundry trace jobs read as the project identity). On
+2026-12-15 the model capacity came from deployment=capacity pairs instead of JSON (variables.copy; same deployments).
 To regenerate it from a compiled template, run this
 file with the template path; only do that for an intended change to the public deployment.
 """
@@ -548,10 +549,11 @@ def test_only_the_api_identity_gets_the_five_action_memory_role_on_the_container
 # Private without FA_VNET_RESOURCE_ID deploys identical resources (a normalized leaf comparison, not byte-identical
 # JSON): sha256 of the canonical private leaves of infra/azd/main.bicep on main at e9692be1 (without phase 2b), as
 # computed below, less the project capability host added on 2026-10-28, then with stage-log-analytics given
-# features.enableLogAccessUsingOnlyResourcePermissions=true on 2026-11-25; a changed value means it deploys something
+# features.enableLogAccessUsingOnlyResourcePermissions=true on 2026-11-25, then with the model capacity read from
+# deployment=capacity pairs instead of JSON on 2026-12-15 (same deployments); a changed value means it deploys something
 # different. Diff with
 # `python tests/infra/test_network_mode.py <compiled.json> private` against that commit's output.
-PRIVATE_DEFAULT_SHA256 = "3a4b8401f68c21d6e690025f5b62fd3e01f00bcefffd8a90c01ba6cf90991ac9"
+PRIVATE_DEFAULT_SHA256 = "a910d9f44779b46db5781aa26350447a008218c712fbb1bde4c2a213a384a495"
 USER_VNET = "/subscriptions/s/resourceGroups/rg-net/providers/Microsoft.Network/virtualNetworks/vnet-hub"
 BYO = {"vnetResourceId": USER_VNET, "apiSubnetName": "app", "agentSubnetName": "agents",
        "privateEndpointSubnetName": "endpoints"}

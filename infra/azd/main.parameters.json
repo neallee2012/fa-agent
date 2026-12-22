@@ -14,8 +14,8 @@
     "resourceGroupName": {
       "value": "${AZURE_RESOURCE_GROUP}"
     },
-    "modelCapacityJson": {
-      "value": "${FA_MODEL_CAPACITY_JSON}"
+    "modelCapacity": {
+      "value": "${FA_MODEL_CAPACITY}"
     },
     "modelDeploymentNames": {
       "value": "${FA_MODEL_DEPLOYMENTS}"

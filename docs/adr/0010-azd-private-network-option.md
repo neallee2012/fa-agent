@@ -84,6 +84,8 @@ A 和 D 的差別只在「agent 在不在你自己的網路裡」：
 
 ### 1. 使用者怎麼選
 
+2026-12-22 起，第一次在終端機跑 `azd up` 會直接問（見 [README](../../deploy/azd/README.md)）；也可以事先設定：
+
 ```bash
 azd env set FA_NETWORK_MODE private
 azd up
@@ -358,7 +360,7 @@ IP 要等 private endpoint 建好才知道，所以 `existing` 時 postprovision
 | 0c 剩餘未測項目 | 見「第 0b 階段結果」的「仍未測」。**建議**併入第 3 階段驗收（需要完整 FA 環境：WebIQ MCP 出站、toolbox、重跑 `azd provision`、FA API app 呼叫 agent、desktop 完整啟動、帶身分的 Hosted→API 呼叫），不再另開探針；是否另開由 Neal 決定 | 併入各階段，無新增批准 |
 | 1 Bicep | 網路 module 移到 Foundry 前（兩種模式，用測試證明 public 不變）、`snet-agents`、注入、private endpoint、NAT 條件拆開、preprovision 檢查、provider 清單。不建 project capability host（2026-10-28 改為 `private` 建，見第 4 節）。**已實作於 #961（10-24 隨 `fa-priv-1024` 部署，見第 3 階段）**；單有這一階段 `private` 不能用 | 一般 PR |
 | 2 部署與刪除（azd hook） | 部署期間只允許部署者 IP（第 2 題已通過，Job 為備案）；predown 的確認、刪除順序與重試（force 刪 agent、先刪 project、輪詢帳號 provisioningState）；拆除文件列出 Entra agent 身分殘留檢查；文件警告。**已實作於 #963（10-24 在 `fa-priv-1024` 實際跑過窗口與刪除，見第 3 階段）** | 一般 PR |
-| 2 其餘：Work IQ 防護 | API 在 `private` 拒絕新增 Work IQ connector grant（`FA_NETWORK_MODE` 傳給 API）。**已實作於 #970（離線測試；10-24 隨 `fa-priv-1024` 部署，見第 3 階段）**：azd profile 只在 `private` 把 `FA_NETWORK_MODE=private` 放進 API 環境；加入或重新啟用 Work IQ 回 422 `TEAM_CONNECTOR_PRIVATE_NETWORK`，停用仍可，不刪除既有 grant；停用時不能帶 client secret 由 #974 加上（已合併；這項拒絕沒有在雲端觸發過。#974 的帳號刪除重送已在 10-24 `fa-priv2-1024` 拆除時實際跑過：`CannotDeleteResource` → 重送 → GatewayTimeout → 之後只輪詢，[紀錄](../progress.md#private-reruns-1024)）。防護已部署但沒有實際觸發過：azd 預設不安裝 Connectors 路由 | 一般 PR |
+| 2 其餘：Work IQ 防護 | API 在 `private` 拒絕新增 Work IQ connector grant（`FA_NETWORK_MODE` 傳給 API）。**已實作於 #970（離線測試；10-24 隨 `fa-priv-1024` 部署，見第 3 階段）**：azd profile 只在 `private` 把 `FA_NETWORK_MODE=private` 放進 API 環境；加入或重新啟用 Work IQ 回 422 `TEAM_CONNECTOR_PRIVATE_NETWORK`，停用仍可，不刪除既有 grant；停用時不能帶 client secret 由 #974 加上（已合併；這項拒絕沒有在雲端觸發過。#974 的帳號刪除重送已在 10-24 `fa-priv2-1024` 拆除時實際跑過：`CannotDeleteResource` → 重送 → GatewayTimeout → 之後只輪詢，[紀錄](../progress.md#private-reruns-1024)）。防護已部署但沒有實際觸發過：azd 預設不安裝 Connectors 路由。之後的 registry 裡 `github` 也被擋；`arm` 實測後開放，見 [ADR-0019](0019-owner-approved-remediation.md) 第 2 節 | 一般 PR |
 | 2b 帶入既有 VNet | `FA_VNET_RESOURCE_ID`、subnet 名稱、使用者提供 DNS（`FA_DNS_MODE`）。設計見「[第 2b 階段設計](#第-2b-階段設計帶入既有-vnet2026-10-24)」；Neal 2026-10-24 決定隨下一個 staging release 出貨。**已實作於 #976；`FA_DNS_MODE=azd` 已在雲端驗證（2026-10-24 `fa-byo-1024`，[紀錄](../progress.md#private-reruns-1024)），`existing` 未在雲端測** | 一般 PR |
 | 2c 長期記憶後端 B | 先寫 [ADR-0011](0011-private-mode-cosmos-memory.md)：`private` 用 Cosmos DB serverless＋private endpoint 作 FA 自建長期記憶後端；再實作。**在第 3 階段驗收之前完成** | ADR-0011 先經 Neal 接受；實作為一般 PR（雲端資源另批准） |
 | 3 驗收 | 新 azd 環境以 `private` 跑 `azd up` 到「前 10 分鐘」通過（含 0b 與 2c 的結論，並覆蓋 0c 的未測項目），再 `azd down`；文件。**已通過（2026-10-24）**：`fa-priv-1024` 核心流程（`azd up`、窗口開關、前 10 分鐘、2c 記憶的寫入／回想／更正／Team note、`azd down` 無殘留，[紀錄](../progress.md#private-e2e-1024)）；兩輪乾淨重跑 `fa-priv2-1024`（azd 建的 VNet）與 `fa-byo-1024`（2b 帶入既有 VNet，DNS azd 模式）都通過，驗證 #972、#975、#976、#978 的事先批准與 #974 的刪除重送（[紀錄](../progress.md#private-reruns-1024)）。未收：`FA_DNS_MODE=existing`；#973 有部署未特別測；Work IQ 防護未實際觸發；費用；0c 其餘項目未逐項核對 | **Neal 批准**（新資源與費用） |

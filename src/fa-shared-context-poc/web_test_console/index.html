@@ -145,10 +145,11 @@ button.primary:hover:not(:disabled){background:var(--cp-accent-hover)}
 .settings-review pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:min(320px,50dvh);overflow:auto;background:var(--cp-surface-soft);padding:8px;border-radius:.625rem}
 .settings-review .actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 #skill-new{margin:8px 0 12px}
-#skill-new label,#team-mcp-form label,#team-models-form label{display:block;margin:10px 0 4px}
-#skill-new input:not([type=file]),#skill-new textarea,#team-mcp-form input,#team-mcp-form select,
+#alerts-list code{overflow-wrap:anywhere}
+#skill-new label,#team-mcp-form label,#team-models-form label,#alert-form label{display:block;margin:10px 0 4px}
+#skill-new input:not([type=file]),#skill-new textarea,#alert-form textarea,#team-mcp-form input,#team-mcp-form select,
 #team-models-form input:not([type=checkbox]){width:100%;box-sizing:border-box}
-#skill-new button,#team-mcp-form button,#team-models-form button{margin-top:10px;margin-right:8px}
+#skill-new button,#team-mcp-form button,#team-models-form button,#alert-form button{margin-top:10px;margin-right:8px}
 .connector-card label{display:block;margin:10px 0 4px}
 .connector-card select,.connector-card input{width:100%;box-sizing:border-box}
 .chat-pane{display:flex;flex-direction:column;min-height:0;min-width:0;position:relative}
@@ -410,13 +411,15 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;margin:8px 0;backgr
 <section id="settings-page" class="settings-page" hidden aria-label="設定">
 <header><h2 id="settings-title">設定</h2><button id="close-settings">返回對話</button><p id="settings-agent" class="muted"></p></header>
 <div id="settings-tabs" class="settings-tabs" role="tablist" aria-label="設定分頁">
-<button id="settings-tab-installed" role="tab">已安裝</button><button id="settings-tab-skills" role="tab">Skills</button><button id="settings-tab-mcp" role="tab">MCP</button><button id="settings-tab-plugins" role="tab">Plugins</button><button id="settings-tab-routines" role="tab" hidden>排程</button><button id="settings-tab-team-mcp" role="tab" hidden>Team MCP</button><button id="settings-tab-team-connectors" role="tab" hidden>Connectors</button><button id="settings-tab-team-skills" role="tab" hidden>Team Skills</button><button id="settings-tab-team-models" role="tab" hidden>模型</button><button id="settings-tab-rules" role="tab" hidden>批准規則</button>
+<button id="settings-tab-installed" role="tab">已安裝</button><button id="settings-tab-skills" role="tab">Skills</button><button id="settings-tab-mcp" role="tab">MCP</button><button id="settings-tab-plugins" role="tab">Plugins</button><button id="settings-tab-routines" role="tab" hidden>排程</button><button id="settings-tab-alerts" role="tab" hidden>告警</button><button id="settings-tab-team-mcp" role="tab" hidden>Team MCP</button><button id="settings-tab-team-connectors" role="tab" hidden>Connectors</button><button id="settings-tab-team-skills" role="tab" hidden>Team Skills</button><button id="settings-tab-team-models" role="tab" hidden>模型</button><button id="settings-tab-rules" role="tab" hidden>批准規則</button>
 </div>
 <div id="settings-catalog" role="tabpanel">
 <p id="settings-intro" class="reason"></p>
 <p id="settings-role" class="muted" hidden></p>
 <div id="settings-connectors" hidden>
 <p class="reason">Team 加入的 connector（例如 Microsoft Teams）預設每位助理都能用。這裡只開關這位助理，從它每段對話的下一則訊息起生效。要加入、停用或改批准設定，請到左下 ⚙ 的「Agent Team 設定」→ Connectors。</p>
+<p class="reason">要連線，請按下面的按鈕，再送出已填好的訊息；還沒連線的 connector 會在對話裡出現連線卡。</p>
+<button id="settings-connectors-connect">到新對話連線</button>
 <p id="settings-connectors-note" class="reason" role="status"></p>
 <div id="settings-connectors-list"></div>
 <button id="settings-connectors-retry" hidden>用原編號重送</button>
@@ -535,6 +538,19 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;margin:8px 0;backgr
 <div class="settings-tools"><button id="routines-read">重新讀取排程</button></div>
 <p id="routines-note" class="reason" role="status"></p>
 <div id="routines-list"></div>
+</div>
+<div id="settings-alerts" role="tabpanel" hidden>
+<p class="reason">Azure Monitor 的告警送到綁定的 webhook 網址時，這位助理會開一段新對話，照你寫的指示處理。綁定只收你列出的訂用帳戶或資源群組；上一筆還沒結束時，新的告警只留紀錄。</p>
+<div class="settings-tools"><button id="alerts-read">重新讀取告警綁定</button><button id="alerts-new">建立告警綁定</button><button id="alerts-retry" hidden>用原編號重送</button></div>
+<p id="alerts-note" class="reason" role="status"></p>
+<div id="alert-form" hidden>
+<h4 id="alert-form-title"></h4>
+<label id="alert-source-label" for="alert-source"></label><textarea id="alert-source" rows="3" spellcheck="false"></textarea>
+<label for="alert-content">給助理的指示</label><textarea id="alert-content" rows="5" placeholder="例如：只查詢，列出可能原因和建議步驟。"></textarea>
+<p id="alert-form-note" class="reason"></p>
+<button id="alert-save" class="primary">保存</button><button id="alert-cancel">取消</button>
+</div>
+<div id="alerts-list"></div>
 </div>
 </section>
 <header class="chat-header">
@@ -1391,7 +1407,7 @@ AGENT_ONBOARDING_SKILLS_TOOL_REQUIRED:"勾選 skill 時也要勾選 fa-skills-v1
     TEAM_CONNECTOR_CONNECTION_CREATE_UNAVAILABLE:"這個環境沒有設定這個 connector 的 Entra 應用程式，還不能加入；沒有送出，請通知部署線。",
     TEAM_CONNECTOR_SECRET_REQUIRED:"第一次加入需要 Entra 應用程式的用戶端密碼；沒有送出。",
     TEAM_CONNECTOR_TOOLBOX_TAKEN:"這個 connector 的 toolbox 裡是別處寫的設定；這裡不覆寫，請通知部署線。",
-    TEAM_CONNECTOR_PRIVATE_NETWORK:"這個環境是私有網路（FA_NETWORK_MODE=private），不支援 Work IQ，不能加入或重新啟用這個 connector；只能停用。沒有送出。",
+    TEAM_CONNECTOR_PRIVATE_NETWORK:"這個環境是私有網路（FA_NETWORK_MODE=private），不支援這個 connector，不能加入或重新啟用；只能停用。沒有送出。",
     TEAM_CONNECTOR_RESPONSE_INVALID:"Connector 設定的回應格式不符；不當成完成。已重新讀取，可按「用原編號重送」核對。",
     AGENT_CONNECTORS_OWNER_ONLY:"只有這個 Team 的真人主人，且目前登入具備 Behavior.Approve，才能開關這位助理的 connector。",
     AGENT_CONNECTORS_CHANGED:"這位助理的 connector 設定剛被改過，這次沒有套用。已重新讀取，請確認後再改。",
@@ -1402,11 +1418,21 @@ AGENT_ONBOARDING_SKILLS_TOOL_REQUIRED:"勾選 skill 時也要勾選 fa-skills-v1
     AGENT_CONNECTORS_RESPONSE_INVALID:"connector 開關的回應格式不符；不當成完成。已重新讀取，可按「用原編號重送」核對。",
     TEAM_MCP_RESPONSE_INVALID:"MCP 設定的回應格式不符；不當成完成，請重新讀取。",
     ROUTINE_SETTINGS_UNAVAILABLE:"這個環境沒有開啟排程。",
-    ROUTINE_SETTINGS_NO_AGENT:"還不知道這位助理是哪一個；請先在對話裡送一則訊息，再回來查看排程。",
+    ROUTINE_SETTINGS_NO_AGENT:"還不知道這位助理是哪一個；請先在對話裡送一則訊息，再回來查看。",
     ROUTINE_SETTINGS_OWNER_ONLY:"只有這個 Team 的真人主人，且目前登入具備 Behavior.Approve，才能停用或刪除排程。",
     ROUTINE_SETTINGS_CHANGED:"這個排程剛有變動，這次沒有停用或刪除；請重新讀取後再確認。",
     ROUTINE_SETTINGS_INVALID_REQUEST:"請從清單選一個排程；不接受其他內容。",
     ROUTINE_SETTINGS_RESPONSE_INVALID:"排程的回應格式不符；不當成完成，請重新讀取。",
+    ALERT_BINDINGS_UNAVAILABLE:"這個環境還沒開放告警入口；要開啟請找部署的人。",
+    ALERT_BINDING_OWNER_ONLY:"只有這個 Team 的真人主人能看告警綁定；要建立、修改或停用，目前登入還要具備 Behavior.Approve。",
+    ALERT_BINDING_CONVERSATION_MISSING:"找不到這個綁定要沿用模型的對話；沒有保存。請先在這位助理的對話裡送出一則訊息，再建立綁定。",
+    ALERT_BINDING_CHANGED:"這個綁定剛被改過，這次沒有保存。請重新讀取，核對目前內容後再改。",
+    ALERT_BINDING_CONFLICT:"這個變更編號已用在另一個內容；不會覆寫。請重新讀取後再改。",
+    ALERT_BINDING_SCOPE:"這個綁定不屬於這位助理；沒有保存。",
+    ALERT_BINDING_INVALID:"保存的綁定資料無法核對；沒有保存，請通知部署的人。",
+    ALERT_SENDER_REFUSED:"Azure Monitor 的身分不能當寄件者，要用資源範圍綁定；沒有保存。",
+    ALERT_BINDING_INPUT_INVALID:"範圍或指示不符格式；沒有送出。範圍一行一個，只能是訂用帳戶或資源群組，最多 10 個；指示最多約 8000 bytes。",
+    ALERT_BINDING_RESPONSE_INVALID:"告警綁定的回應格式不符；不當成完成，請重新讀取。",
     NATIVE_ROUTINES_DISABLED:"這個環境沒有開啟排程。",
     NATIVE_ROUTINE_PROPOSALS_DISABLED:"這個環境還沒開放從對話建立排程；沒有建立排程，也沒有記錄你的決定。",
     NATIVE_ROUTINE_CHANGED:"這個排程剛有變動，這次沒有寫入；請重新讀取後再確認。",
@@ -2005,9 +2031,9 @@ function templateSelectionConfirmed(value,command,expectedHash){
     &&result.existing_conversations_changed===false&&result.template_sha256===expectedHash;
 }
 // Settings page: one Agent's own settings (its ⚙ in the Agent list: new-conversation skills and capabilities, role,
-// routines) or the Team's shared settings (the ⚙ menu at the bottom left: Team MCP, Team skills, Team rules). The two
+// routines, alert bindings) or the Team's shared settings (the ⚙ menu at the bottom left: Team MCP, Team skills, Team rules). The two
 // never show each other's tabs. Every permission stays with the API; this page stages one selection at a time.
-const AGENT_SETTINGS_TABS=["installed","skills","mcp","plugins","routines"],TEAM_SETTINGS_TABS=["team-mcp","team-connectors","team-skills","team-models","rules"];
+const AGENT_SETTINGS_TABS=["installed","skills","mcp","plugins","routines","alerts"],TEAM_SETTINGS_TABS=["team-mcp","team-connectors","team-skills","team-models","rules"];
 const SETTINGS_TABS=[...AGENT_SETTINGS_TABS,...TEAM_SETTINGS_TABS];
 const SETTINGS_SKILL_READER="fa-skills-v1",SETTINGS_SKILL_RESOURCES="fa-skill-resources-v1";
 const SETTINGS_BUILTIN_NAMES={
@@ -2056,7 +2082,7 @@ function settingsLive(revision,agent){
 }
 function clearSettingsView(){
   settingsRevision++;settingsBusy=false;settingsAction="";settingsLoaded=false;settingsView=null;settingsDraft=null;
-  clearSkillReviews();clearTeamModels();clearTeamMcp();clearTeamConnectors();clearAgentConnectors();clearRoutineSettings();
+  clearSkillReviews();clearTeamModels();clearTeamMcp();clearTeamConnectors();clearAgentConnectors();clearRoutineSettings();clearAlertBindings();
 }
 function settingsGroup(entry){
   return entry.kind==="fa-builtin"||!entry.kind&&entry.entry_id in SETTINGS_BUILTIN_NAMES?"plugin":"mcp";
@@ -2340,8 +2366,9 @@ function renderSettings(){
   const title=team?"Agent Team 設定":`${name||"這位助理"} 的設定`;
   text("settings-title",title);el("settings-page").setAttribute("aria-label",title);
   el("settings-tabs").setAttribute("aria-label",team?"Agent Team 設定分頁":"助理設定分頁");
+  // The alert ingress needs the API's routine clock, so its tab follows the same switch.
   const routinesShown=state?.routines_available===true;
-  const tabs=team?TEAM_SETTINGS_TABS:AGENT_SETTINGS_TABS.filter(tab=>tab!=="routines"||routinesShown);
+  const tabs=team?TEAM_SETTINGS_TABS:AGENT_SETTINGS_TABS.filter(tab=>!["routines","alerts"].includes(tab)||routinesShown);
   if(!tabs.includes(settingsTab))settingsTab=tabs[0];
   for(const tab of SETTINGS_TABS){
     el("settings-tab-"+tab).hidden=!tabs.includes(tab);
@@ -2349,8 +2376,9 @@ function renderSettings(){
   }
   text("settings-agent",team?settingsTeamNote(ready):
     "只影響這位助理。Team 共用的 MCP、Skills 和批准規則在左下 ⚙ 的「Agent Team 設定」。");
-  const rules=settingsTab==="rules",routines=settingsTab==="routines";
-  el("settings-catalog").hidden=team||routines;el("settings-rules").hidden=!rules;el("settings-routines").hidden=!routines;
+  const rules=settingsTab==="rules",routines=settingsTab==="routines",alerts=settingsTab==="alerts";
+  el("settings-catalog").hidden=team||routines||alerts;el("settings-rules").hidden=!rules;el("settings-routines").hidden=!routines;
+  el("settings-alerts").hidden=!alerts;
   renderSkillReviews(ready);
   renderTeamModels(ready);
   renderTeamMcp(ready);
@@ -2360,6 +2388,11 @@ function renderSettings(){
     renderRoutineSettings(ready);
     if(ready&&routineSettings===null&&!routineSettingsBusy&&!routineSettingsError)
       routineSettingsTask("read",(revision,agent)=>loadRoutineSettings(revision,agent));
+    return;
+  }
+  if(alerts){
+    renderAlertBindings(ready);
+    if(ready&&alertBindings.view===null&&!alertBindings.busy&&!alertBindings.error)alertTask("read",loadAlertBindings);
     return;
   }
   if(rules){
@@ -3576,6 +3609,8 @@ function renderAgentConnectors(ready){
   const box=el("settings-connectors");box.hidden=settingsTab!=="mcp"||agentConnectorsUnavailable;
   if(box.hidden)return;
   const idle=ready&&!agentConnectorsBusy&&!settingsBusy,manage=Boolean(agentConnectors?.can_manage);
+  el("settings-connectors-connect").disabled=!idle||el("new-conversation").disabled||threadLoading
+    ||!agentConnectors?.connectors.some(item=>item.on);
   el("settings-connectors-retry").hidden=!agentConnectorRetry;el("settings-connectors-retry").disabled=!idle;
   text("settings-connectors-note",agentConnectorsError?friendlyError(agentConnectorsError):
     agentConnectorsBusy==="read"?"正在讀取…":
@@ -3586,9 +3621,9 @@ function renderAgentConnectors(ready){
     const row=document.createElement("div"),info=document.createElement("div"),title=document.createElement("strong");
     const detail=document.createElement("small"),toggle=document.createElement("input");
     row.className="settings-row";title.textContent=item.display_name;
-    detail.textContent=item.on?"這位助理的新對話：使用（Team 加入並啟用時）":"這位助理的新對話：不使用";
+    detail.textContent=item.on?"這位助理：使用（Team 加入並啟用時）":"這位助理：不使用";
     toggle.type="checkbox";toggle.checked=item.on;toggle.disabled=!idle||!manage||Boolean(agentConnectorRetry);
-    toggle.setAttribute("role","switch");toggle.setAttribute("aria-label",`${item.display_name}：用在這位助理的新對話`);
+    toggle.setAttribute("role","switch");toggle.setAttribute("aria-label",`${item.display_name}：用在這位助理`);
     toggle.addEventListener("change",()=>{if(!toggle.disabled)switchAgentConnector(item,toggle.checked);else renderSettings()});
     info.append(title,detail);row.append(info,toggle);list.append(row);
   }
@@ -3672,6 +3707,156 @@ function renderSkillReviews(ready){
           if(skillLive(revision,agent)&&skillReviewViews.get(entry.artifact_id)===view)view.resources.set(ref.name,value);
         })));
       }
+    }
+    list.append(row);
+  }
+}
+// 告警 tab (ADR-0018 §2): this Agent's alert bindings. Creating, changing, enabling and disabling all save one whole new
+// version, confirmed once and sent once under a request ID chosen here, which is also the saved version's ID. After any
+// failed reply the list is read back first: the version in it means saved. Otherwise a refusal drops the change, and an
+// unknown outcome keeps it (``pending``) to be resent only as the same body.
+const ALERT_PATH="/api/alert-bindings",ALERT_INVALID="ALERT_BINDING_RESPONSE_INVALID";
+const ALERT_WATCH={proposed:"告警還沒結束：修復動作等你批准",verifying:"告警還沒結束：已修復，觀察中"};
+const alertBindings={view:null,busy:"",error:null,note:"",pending:null,form:null,revision:0};
+function clearAlertBindings(){
+  alertBindings.revision++;
+  Object.assign(alertBindings,{view:null,busy:"",error:null,note:"",pending:null,form:null});
+}
+function alertLive(revision,agent){
+  return revision===alertBindings.revision&&agent===selectedAgent&&state.authentication==="AVAILABLE";
+}
+async function alertTask(label,work){
+  if(alertBindings.busy||!settingsReady())return;
+  const revision=alertBindings.revision,agent=selectedAgent;
+  alertBindings.busy=label;alertBindings.error=null;renderSettings();
+  try{await work(revision,agent)}
+  catch(error){if(alertLive(revision,agent))alertBindings.error=error?.code?error:{code:"LOCAL_OFFLINE"}}
+  finally{if(alertLive(revision,agent)){alertBindings.busy="";renderSettings()}}
+}
+async function loadAlertBindings(revision,agent){
+  const view=await connectorCall(ALERT_PATH,undefined,agent,ALERT_INVALID);
+  if(!alertLive(revision,agent))return;
+  if(view.schema_version!=="fa-console-alert-bindings-v1"||!Array.isArray(view.bindings))throw {code:ALERT_INVALID};
+  // In use first, then the newest version, so the one just saved is at the top of its group.
+  view.bindings.sort((a,b)=>b.binding.enabled-a.binding.enabled||Date.parse(b.binding.approved_at)-Date.parse(a.binding.approved_at));
+  alertBindings.view=view;
+  const pending=alertBindings.pending;
+  if(pending&&view.bindings.some(item=>item.binding.request_id===pending.request_id))alertSaved(pending);
+}
+function alertSaved(command){
+  Object.assign(alertBindings,{pending:null,form:null,note:
+    !command.enabled?"已保存，目前停用；Azure 送來的告警會被拒絕。要再用，按「啟用」。":
+    command.binding_id?"已保存並啟用；webhook 網址沒變，Azure 那邊不用改。":
+    "已保存並啟用。下一步：複製下面的 webhook 網址，交給建立 Azure action group 的人，動作類型選 Secure Webhook。"});
+}
+function alertRefused(error){
+  return /^(ALERT_(?!BINDING_RESPONSE_INVALID)|ROUTINE_SETTINGS_|LOGIN_|LOCAL_REQUEST_DENIED)/.test(error.code)||
+    [400,401,403,404,413,415,422].includes(error.upstream_status);
+}
+async function sendAlertBinding(revision,agent){
+  const command=alertBindings.pending;
+  let failure=null,read=true;
+  try{
+    const saved=await connectorCall(ALERT_PATH,command,agent,ALERT_INVALID);
+    if(!alertLive(revision,agent))return;
+    if(saved?.binding?.request_id!==command.request_id)throw {code:ALERT_INVALID};
+    alertSaved(command);
+  }catch(error){failure=error?.code?error:{code:"LOCAL_OFFLINE"}}
+  if(!alertLive(revision,agent))return;
+  try{await loadAlertBindings(revision,agent)}catch{read=false}
+  if(!alertLive(revision,agent))return;
+  if(!alertBindings.pending){
+    if(!read)alertBindings.note+="清單還沒更新，請按「重新讀取告警綁定」。";
+    return;
+  }
+  if(!alertRefused(failure))return;
+  alertBindings.pending=null;
+  const current=alertBindings.view.bindings.find(item=>item.binding.binding_id===command.binding_id);
+  if(failure.code!=="ALERT_BINDING_CHANGED"||!read||!current){alertBindings.error=failure;return}
+  if(alertBindings.form)alertBindings.form.base=current;
+  alertBindings.note="這個綁定剛被改過，這次沒有保存。已重新讀取，下面是目前的內容；請核對後再改一次。";
+}
+async function changeAlertBinding(question,base,changes){
+  const revision=alertBindings.revision,agent=selectedAgent;
+  // Azure's alerts keep the source kind the binding has: ARM scopes, or senders for a binding made through the API.
+  const command={request_id:crypto.randomUUID().replaceAll("-",""),...(base?{binding_id:base.binding.binding_id,
+    expected_version_id:base.binding.request_id,conversation_id:base.binding.conversation_id,
+    content:base.binding.content,enabled:base.binding.enabled,...alertSource(base,alertSources(base))}:{}),...changes};
+  const open=base&&(base.in_flight||base.watch_state)?"\n這個綁定的告警還沒結束；還沒開始的調查會取消。":"";
+  if(!await confirmInPage(question+"\n"+alertSources(command).join("\n")+open+(command.enabled?
+      "\n每個告警會開一段新對話，並使用模型額度。":"\n停用期間 Azure 送來的告警會被拒絕，也不會補送。"))
+      ||!alertLive(revision,agent)||alertBindings.pending)return;
+  alertTask("save",(revision,agent)=>{
+    alertBindings.note="";alertBindings.pending=command;
+    return sendAlertBinding(revision,agent);
+  });
+}
+function alertSources(item){const value=item?.binding||item;return value?.senders?.length?value.senders:value?.scopes||[]}
+function alertSource(base,values){return {[base?.binding.senders?.length?"senders":"scopes"]:values}}
+function openAlertForm(base){
+  alertBindings.form={base};alertBindings.note="";alertBindings.error=null;
+  el("alert-source").value=alertSources(base).join("\n");el("alert-content").value=base?.binding.content||"";
+  renderSettings();el("alert-source").focus?.();
+}
+function alertConversation(){
+  const composer=state?.composer,id=composer?.conversation_id;
+  return id?{id,label:composer.threads?.find(item=>item.thread_id===composer.thread_id)?.label||id.slice(0,8)}:null;
+}
+function alertFormInput(){
+  return {sources:el("alert-source").value.split("\n").map(line=>line.trim()).filter(Boolean),content:el("alert-content").value.trim()};
+}
+function saveAlertForm(){
+  const {base}=alertBindings.form,{sources,content}=alertFormInput();
+  changeAlertBinding(base?"保存這次修改？":"建立這個告警綁定？只收這些範圍的告警：",base,{content,...alertSource(base,sources),
+    ...(base?{}:{conversation_id:alertConversation().id,enabled:true})});
+}
+function renderAlertForm(locked){
+  const form=alertBindings.form;
+  el("alert-form").hidden=!form;
+  if(!form)return;
+  const {sources,content}=alertFormInput(),talk=form.base?null:alertConversation();
+  text("alert-form-title",form.base?"修改告警綁定":"建立告警綁定");
+  text("alert-source-label",form.base?.binding.senders?.length?"寄件者的 Entra object ID（一行一個，最多 10 個）":
+    "資源範圍（一行一個，最多 10 個）：/subscriptions/<ID>，或再加 /resourceGroups/<名稱>");
+  text("alert-form-note",form.base?"":talk?`告警的新對話會沿用「${talk.label}」這段對話的模型。`:
+    "請先打開一段已經送過訊息的對話，再回來建立；告警的新對話會沿用那段對話的模型。");
+  el("alert-source").disabled=el("alert-content").disabled=el("alert-cancel").disabled=locked;
+  el("alert-save").disabled=locked||!sources.length||!content||!form.base&&!talk;
+}
+function renderAlertBindings(ready){
+  const {view,busy,error,pending,note}=alertBindings,manage=view?.can_manage===true;
+  const idle=ready&&!busy&&!settingsBusy,locked=!idle||Boolean(pending);
+  el("alerts-read").disabled=!idle;
+  el("alerts-new").hidden=!manage;el("alerts-new").disabled=locked||Boolean(alertBindings.form);
+  el("alerts-retry").hidden=!pending||Boolean(busy);el("alerts-retry").disabled=!idle;
+  text("alerts-note",busy==="read"?"正在讀取…":busy==="save"?"正在保存…":
+    pending?"還不確定有沒有存到：清單裡還沒看到這次的內容。請按「用原編號重送」，同一編號只會存一次。":
+    error?friendlyError(error):note||(view===null?(ready?"尚未讀取。":"請先登入。"):
+      view.bindings.length?"":"這位助理還沒有告警綁定。"));
+  renderAlertForm(locked||!manage);
+  const list=el("alerts-list");list.replaceChildren();
+  for(const item of view?.bindings||[]){
+    const {binding}=item,row=document.createElement("div"),title=document.createElement("strong");
+    row.className="settings-review";row.setAttribute("data-alert-binding",binding.binding_id);
+    title.textContent=`${binding.enabled?"啟用中":"已停用"} · ${item.in_flight?"告警處理中":
+      ALERT_WATCH[item.watch_state]||"沒有進行中的告警"}`;
+    const source=document.createElement("p"),content=document.createElement("pre"),hook=document.createElement("p"),
+      url=document.createElement("code"),copy=document.createElement("button"),meta=document.createElement("small");
+    source.className="reason";
+    source.textContent=(binding.senders?.length?"寄件者：":"資源範圍：")+alertSources(item).join("、");
+    content.textContent=binding.content;
+    url.textContent=item.webhook_url;copy.textContent="複製";copy.setAttribute("aria-label","複製 webhook 網址");
+    copy.addEventListener("click",()=>copyMessage(copy,item.webhook_url));
+    hook.className="actions";hook.append("webhook 網址：",url,copy);
+    meta.textContent=`最後修改 ${hitlTime(binding.approved_at)}`;
+    row.append(title,source,content,hook,meta);
+    if(manage){
+      // Not beside an open form: saving another change would close it and drop what was typed.
+      const actions=document.createElement("div"),on=binding.enabled,held=locked||Boolean(alertBindings.form);
+      actions.className="actions";
+      actions.append(skillButton("修改",held,()=>openAlertForm(item)),skillButton(on?"停用":"啟用",held,()=>
+        changeAlertBinding(on?"停用這個告警綁定？":"啟用這個告警綁定？",item,{enabled:!on})));
+      row.append(actions);
     }
     list.append(row);
   }
@@ -6115,9 +6300,10 @@ function renderConsentCard(entry,inline=false){
     scope.textContent="資料範圍："+view.connector.disclosure;row.append(scope);
   }
   const key="consent:"+cid,error=hitlErrors.get(key)||hitlErrors.get("consent-read:"+cid);
-  const disabled=!hitlReady()||!hitlTargetReady(target)||hitlActive(key)||Date.parse(item.expires_at)<=Date.now();
+  const expired=Date.parse(item.expires_at)<=Date.now();
+  const disabled=!hitlReady()||!hitlTargetReady(target)||hitlActive(key)||expired;
   const actions=document.createElement("div");actions.className="hitl-options";
-  const links=view?.links||[];
+  const links=expired?[]:view?.links||[];
   links.forEach((url,index)=>{
     const link=document.createElement("a");link.className="consent-link";link.href=url;link.target="_blank";
     link.rel="noopener noreferrer";link.setAttribute("data-consent-link",cid);
@@ -6139,8 +6325,9 @@ function renderConsentCard(entry,inline=false){
   row.append(actions);
   note.className=error?"reason danger":"reason";
   note.textContent=error?friendlyError(error):
-    (item.wait==="interactive"?"連好後按「我連好了，繼續」，原訊息會自動接續；":`請在 ${hitlShortTime(item.expires_at)} 前完成；`)+
-    "只會接續一次，仍未連好就會停下。"+(hitlTargetReady(target)?"":"原助理的工作台入口不可用，不會改送其他助理。");
+    (expired?`這張卡在 ${hitlShortTime(item.expires_at)} 已到期；`:
+      `請在 ${hitlShortTime(item.expires_at)} 前連好，再按「我連好了，繼續」，原訊息會自動接續；只會接續一次，仍未連好就會停下。到期後，`)+
+    "再傳一次你的要求，就會有新的連線卡。"+(hitlTargetReady(target)?"":"原助理的工作台入口不可用，不會改送其他助理。");
   row.append(note);
   return row;
 }
@@ -9778,6 +9965,15 @@ el("routines-read").addEventListener("click",()=>{
   if(el("routines-read").disabled)return;
   routineSettingsNote="";routineSettingsTask("read",(revision,agent)=>loadRoutineSettings(revision,agent));
 });
+el("alerts-read").addEventListener("click",()=>{
+  if(el("alerts-read").disabled)return;
+  alertBindings.note="";alertTask("read",loadAlertBindings);
+});
+el("alerts-new").addEventListener("click",()=>{if(!el("alerts-new").disabled)openAlertForm(null)});
+el("alerts-retry").addEventListener("click",()=>{if(!el("alerts-retry").disabled)alertTask("save",sendAlertBinding)});
+el("alert-save").addEventListener("click",()=>{if(!el("alert-save").disabled)saveAlertForm()});
+el("alert-cancel").addEventListener("click",()=>{alertBindings.form=null;renderSettings()});
+for(const id of ["alert-source","alert-content"])el(id).addEventListener("input",()=>renderSettings());
 el("settings-apply").addEventListener("click",applySettings);
 el("settings-clear-unavailable-mcp").addEventListener("click",()=>{
   if(el("settings-clear-unavailable-mcp").disabled)return;
@@ -9817,6 +10013,13 @@ el("team-connectors-read").addEventListener("click",()=>{
   teamConnectorsTask("read",(revision,agent)=>loadTeamConnectors(revision,agent));
 });
 el("team-connectors-retry").addEventListener("click",()=>{if(!el("team-connectors-retry").disabled)retryTeamConnector()});
+// The sign-in link exists only inside one of this Agent's own turns, so the owner sends the message that opens the card.
+el("settings-connectors-connect").addEventListener("click",async()=>{
+  if(el("settings-connectors-connect").disabled)return;
+  const key=scopeKey(OPENING_DRAFT);
+  if(!inputDrafts.get(key)?.trim())inputDrafts.set(key,"請列出我現在可以用的 connector。");
+  closeSettings();await openNewConversation();el("instruction").focus?.();
+});
 el("settings-connectors-retry").addEventListener("click",()=>{if(!el("settings-connectors-retry").disabled)retryAgentConnectors()});
 el("team-mcp-header").value="x-apikey";el("team-mcp-approval").value="always";
 for(const id of ["team-mcp-label","team-mcp-url","team-mcp-tools","team-mcp-header","team-mcp-secret"])

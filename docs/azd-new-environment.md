@@ -53,12 +53,14 @@ azd 本體的已證實行為（官方文件；第 3 點另外在本機 azd 1.32.
 | `FA_MODEL_CAPACITY_JSON` | 空（用 model catalog 的容量） | 例 `{"gpt-5.4-mini":50}`；只接受 catalog 內名稱 |
 | `FA_MODEL_VERSION_UPGRADE_OPTION` | `NoAutoUpgrade` | 所有模型部署一致 |
 | `FA_API_SUBNET_NAT_EGRESS` | `false` | 同 `prepare_environment.py` |
-| `FA_NETWORK_MODE` | `public` | [ADR-0010](adr/0010-azd-private-network-option.md)：`private` 把 Hosted Agent 注入 VNet、Foundry 關公網；只能在建立環境時選。可由 azd 建 VNet，或用 `FA_VNET_RESOURCE_ID` 等帶入既有 VNet（`FA_DNS_MODE=existing` 尚未在雲端測過）；設定與拆除見 [deploy/azd/README.md「網路模式」](../deploy/azd/README.md#network-mode) |
+| `FA_NETWORK_MODE` | 終端機：新環境第一次由 hook 問（預設 `public`，選 `private` 再問 VNet 與 subnet）；沒有終端機：`public` | [ADR-0010](adr/0010-azd-private-network-option.md)：`private` 把 Hosted Agent 注入 VNet、Foundry 關公網；只能在建立環境時選。可由 azd 建 VNet，或用 `FA_VNET_RESOURCE_ID` 等帶入既有 VNet（`FA_DNS_MODE=existing` 尚未在雲端測過）；設定與拆除見 [deploy/azd/README.md「網路模式」](../deploy/azd/README.md#network-mode) |
 | `FA_DEPLOY_UPGRADE_SNAPSHOTS` | `false` | `true`：另建 ADR-0009 phase 5 工作檔快照專用的儲存帳號（`stsnap<token>`、私有端點、30 天刪除規則、帳號刪除鎖、API 身分在該 container 的備份讀寫自訂角色，不含刪除），API 取得 `FA_UPGRADE_SNAPSHOT_CONTAINER_URL`；與 `no-auto-gc` 備份帳號分開。打開會多建一個儲存帳號並指派角色，會產生費用；預設關，不需要就維持 `false` |
 | `FA_ENABLE_AGENT_ONBOARDING` | `true` | 「＋」新 Agent 需要的受限 RBAC Admin（Team 隔離的已知例外，風險見 [ADR-0006](adr/0006-team-trust-boundary-grokbot-mode.md)；預設開）與 API 的 `FA_ONBOARDING_*`（同 stage）；設 `false` 就兩者都不給 |
 | `FA_ENABLE_WEBIQ` | `false` | `true` 時 deploy 階段以隱藏輸入要金鑰並建 toolbox |
 | `FA_ENABLE_MEMORY` | `true` | 建 Memory Store 並開私人／Team 記憶旗標（同 stage）；私人記憶與 Team note 由助理 VM 直接讀寫（[ADR-0006](adr/0006-team-trust-boundary-grokbot-mode.md) 的已知例外） |
 | `FA_ENABLE_TEAM_MCP_CONNECTIONS` | `true` | API 身分 project 範圍 Contributor，Team MCP 可新增含金鑰 connection（同 stage） |
+| `FA_CONNECTOR_ARM_CLIENT_ID`／`FA_CONNECTOR_TEAMS_CLIENT_ID`／`FA_CONNECTOR_GITHUB_CLIENT_ID` | 空 | connector 用的 OAuth app 的 client ID；設了任何一個就開啟 Connectors 頁（只放 client ID，不放 secret） |
+| `FA_ENABLE_SRE` | 空（關） | `1` 時開告警入口、分離批准卡，並建告警專用的 Entra app（[說明](../deploy/azd/README.md#enable-sre)；只做過離線測試） |
 | `FA_HOSTED_IDLE_TIMEOUT_SECONDS` | `3600` | 同 stage |
 
 **Bicep output（`azd provision` 自動寫回）**：RG、Foundry account／project 名稱、project endpoint 與 ARM ID、
@@ -66,7 +68,7 @@ ACR、CAE、API UAMI（名稱／client ID／principal ID）、Table／備份 sto
 以及 API／Job／Portal app 的名稱。全球唯一的名稱（storage、ACR、Foundry 子網域、Web PubSub）用
 `uniqueString(subscription, env, location)`，不會撞到別人。
 
-**Hook 寫回的結果**：`FA_MODEL_DEPLOYMENTS`（Bicep 要建的部署＝`FA_MODELS`＋記憶開啟時的 embedding）、
+**Hook 寫回的結果**：`FA_MODEL_DEPLOYMENTS`（Bicep 要建的部署＝`FA_MODELS`＋記憶開啟時的 embedding）、`FA_MODEL_CAPACITY`（`FA_MODEL_CAPACITY_JSON` 換成 `名稱=容量` 給 Bicep；azd 把值原樣貼進 `main.parameters.json`，JSON 的引號會弄壞它）、
 `FA_MEMORY_CHAT_MODEL`（記憶庫建立時用的 chat 模型，之後固定）、`FA_API_AUDIENCE`、`FA_API_APP_ID`、`FA_CONSOLE_APP_ID`、各 Agent 的 ID／OID、
 各步驟完成標記與已部署映像。完整 runtime profile 每次由 `deploy/azd/profile.py` 重新組出（`.azure/<env>/fa/profile.json`），
 沿用 `deployment_config.validate_config` 驗證後才給 `make_runtime.py`、`seed_agents.py` 等腳本使用。

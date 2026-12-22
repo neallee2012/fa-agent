@@ -55,14 +55,14 @@ def test_teams_summary_adds_the_vm_name_and_resource_group():
     from shared_context.native_teams_relay import _summary
 
     pending = SimpleNamespace(command=SimpleNamespace(action=SimpleNamespace(
-        tool="execute_resource_action", arguments={"request": REQUEST})))
+        category="mcp", tool="execute_resource_action", arguments={"request": REQUEST})))
     assert _summary(pending) == "（execute_resource_action，vm-fa-demo2，rg-fa-demo-dev）"
-    shell = SimpleNamespace(command=SimpleNamespace(action=SimpleNamespace(tool="shell", arguments={})))
+    shell = SimpleNamespace(command=SimpleNamespace(action=SimpleNamespace(category="shell", tool="shell", arguments={})))
     assert _summary(shell) == "（shell）"
 
 
 def test_teams_summary_does_not_require_arguments():
     from shared_context.native_teams_relay import _summary
 
-    pending = SimpleNamespace(command=SimpleNamespace(action=SimpleNamespace(tool="shell")))
+    pending = SimpleNamespace(command=SimpleNamespace(action=SimpleNamespace(category="shell", tool="shell")))
     assert _summary(pending) == "（shell）"

@@ -14,15 +14,15 @@ from shared_context.native_alert_watch import (
     NO_MORE, SILENT, WINDOW_ENV, AlertWatch, alert_verify_settings, close_out_text, closing, rule_of)
 from shared_context.native_result_notice import teams_lines
 from shared_context.native_routine_wire import NativeRoutineTurnSource
-from test_native_alert_ingress import alert, alert_api, alert_turns, bind, post, view_of  # noqa: F401
+from test_native_alert_ingress import alert, alert_api, alert_turns, bind, post, view_of
 from test_native_alert_result_notice import HEADING, START, notified, texts
 from test_native_result_notice import WORKBENCH
-from test_conversation_transfer_startup import synthetic_standing_v1  # noqa: F401
-from instruction_flow_helpers import instruction_models  # noqa: F401
-from test_m3_auth import jwk_client, signing_key  # noqa: F401
-from test_native_turn_api import native_api  # noqa: F401
-from test_native_routine_api import routine_api  # noqa: F401
-from test_native_responses_api import responses_api  # noqa: F401
+from test_conversation_transfer_startup import synthetic_standing_v1
+from instruction_flow_helpers import instruction_models
+from test_m3_auth import jwk_client, signing_key
+from test_native_turn_api import native_api
+from test_native_routine_api import routine_api
+from test_native_responses_api import responses_api
 
 FIX = "結論：VM 被停止\n信心：高\n\n修復提案：\n- 動作：啟動 VM\n\n處置結果：已執行"
 # ADR-0023 「告警事實訊息」 of test_native_alert_ingress.alert(): sent once while the alert turn runs.

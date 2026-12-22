@@ -45,6 +45,7 @@ MAPPING = {
         {"pattern": r"^azure-host:app\.example-00000000\.", "why": "placeholder"},
         {"pattern": r"^email:owner@contoso\.com$", "why": "placeholder"},
     ],
+    "repo_owners": ["acme-private"],
 }
 REVIEW = TOOLS / "review.json"
 needs_review = pytest.mark.skipif(not REVIEW.is_file(), reason="review.json is not part of the public copy")
@@ -869,3 +870,72 @@ def test_originals_prefilter_keeps_case_insensitive_matches_through_unicode_fold
     expected = [f"{name} at {rel}:1" for rel, text in files.items() for name, rx in checks for _ in rx.finditer(text)]
     assert len(expected) == 6 and not verify_export.check_originals(files, checks)
     assert [ln.removeprefix("    PRESENT ") for ln in capsys.readouterr().out.splitlines()[1:]] == expected
+
+
+# owner-repo sweep: a private repo of a listed owner that no rule replaces (the #1524 leak: ADR-0022 linked the
+# author's private SRE POC repo and nothing in review.json named it, so verify passed and it went public).
+NEW_PRIVATE = "acme-private" + "/sre-poc-" + "lessons"
+
+
+def test_verify_fails_on_an_owner_repo_no_rule_replaces_without_printing_it(repo, tmp_path, mapping_file,
+                                                                           fake_gitleaks, capsys):
+    write(repo, "docs/adr/0022.md", f"來源：[POC 筆記](https://github.com/{NEW_PRIVATE}/blob/main/README.md)\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "adr")
+    base, out = export(repo, tmp_path, mapping_file)
+    assert verify(out, base, mapping_file, fake_gitleaks["binary"]) == 1
+    printed = capsys.readouterr().out
+    assert "UNREVIEWED owner-repo acme... x1 e.g. docs/adr/0022.md:1" in printed
+    assert "sre-poc" not in printed
+    allowed = {**MAPPING, "residual_allow": MAPPING["residual_allow"] + [
+        {"pattern": "^owner-repo:" + re.escape(NEW_PRIVATE) + "$", "why": "fixture: reviewed as public"}]}
+    mapping_file.write_text(json.dumps(allowed), encoding="utf-8")
+    assert verify(out, base, mapping_file, fake_gitleaks["binary"]) == 0
+
+
+@pytest.mark.parametrize("line, hits", [
+    ("git clone https://github.com/ACME-Private/sre-poc.git.", ["ACME-Private/sre-poc.git"]),
+    ("see acme-private/a_b-c, then acme-private/x.", ["acme-private/a_b-c", "acme-private/x"]),
+    ("not-acme-private/x and acme-private-two/x and acme-private/ alone", []),
+])
+def test_owner_repo_sweep_finds_whole_owner_paths_and_drops_a_trailing_dot(line, hits):
+    rx = verify_export.owner_repo_sweep(MAPPING)
+    assert [m.group(0) for m in rx.finditer(line)] == hits
+
+
+def test_a_rule_that_replaces_the_bare_owner_name_does_not_hide_the_repo():
+    """A literal rule for the owner alone rewrites <owner>/<repo> to <replacement>/<repo>; the repo still leaks."""
+    owner_rule = {"id": "fixture-org", "category": "org", "type": "literal", "find": "acme-private",
+                  "replace": "另一個組織", "ignore_case": True, "bounded": False}
+    mapping = {**MAPPING, "rules": MAPPING["rules"] + [owner_rule]}
+    leaked = scrub_export.Scrubber(mapping).scrub("https://github.com/Acme-Private/sre-poc-x\n", "docs/a.md")
+    assert "另一個組織/sre-poc-x" in leaked
+    assert not verify_export.check_residual({"docs/a.md": leaked}, mapping)
+    assert verify_export.check_residual({"docs/a.md": "另一個組織的說明\n"}, mapping)
+
+
+@pytest.mark.parametrize("owners", [None, [], ["", "  "], "acme-private", ["acme-private", 7]])
+def test_verify_fails_closed_without_repo_owners(owners, capsys):
+    mapping = {k: v for k, v in MAPPING.items() if k != "repo_owners"}
+    if owners is not None:
+        mapping["repo_owners"] = owners
+    assert not verify_export.check_residual({"docs/a.md": "nothing to see\n"}, mapping)
+    assert "no valid repo_owners" in capsys.readouterr().out
+
+
+@needs_review
+def test_the_real_owners_catch_an_unruled_private_repo_and_pass_the_public_copy():
+    """The #1524 shape with the real owner list: a repo no rule names fails; the public repo and the test
+    fixture branch name that are on main pass."""
+    r = review()
+    mapping = {**MAPPING, "rules": r["rules"], "residual_allow": r["residual_allow"], "repo_owners": r["repo_owners"]}
+    scrub = scrub_export.Scrubber(mapping).scrub
+    for o in r["repo_owners"]:  # also an owner whose bare name a literal rule replaces
+        leaked = scrub(f"[SRE POC](https://github.com/{o}/new-private-" + "poc)\n", "docs/adr/x.md")
+        assert not verify_export.check_residual({"docs/adr/x.md": leaked}, mapping), o
+    owner = next(o for o in r["repo_owners"]
+                 if any(re.search(a["pattern"], f"owner-repo:{o}/fa-agent") for a in r["residual_allow"]))
+    public = scrub(f"git clone https://github.com/{owner}/fa-agent.git\n"
+                   f'"Merge pull request #139 from {owner}/branch"\n', "docs/y.md")
+    assert verify_export.check_residual({"docs/y.md": public}, mapping)
+    assert set(r["repo_owners"]) == set(json.loads((TOOLS / "mapping.json").read_text(encoding="utf-8"))["repo_owners"])

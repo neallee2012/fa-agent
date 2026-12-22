@@ -20,8 +20,9 @@ INDEX = ("# Checkpoint History\n\nCheckpoints are listed in chronological order.
          "| # | Title | File |\n|---|-------|------|\n| 1 | Inventory | 001-inventory.md |\n")
 
 
-def checkpoint_profile():
-    return CheckpointProfile(platform={"win32": "win32-x64", "linux": "linux-x64"}[sys.platform])
+def checkpoint_profile(platform=None):
+    """The host's own profile; `platform` pins one instead (stored rows keep the platform they were captured on)."""
+    return CheckpointProfile(platform=platform or {"win32": "win32-x64", "linux": "linux-x64"}[sys.platform])
 
 
 def event(kind, identity, data, parent=None):
@@ -58,8 +59,8 @@ def raw_files(previous):
         "checkpoints/001-inventory.md":SUMMARY.replace("<checkpoint_title>Inventory</checkpoint_title>","")}
 
 
-def configured(assistant):
-    assistant.runtime.profiles = MappingProxyType({key:profile.model_copy(update={"checkpoint_profile":checkpoint_profile()})
+def configured(assistant, platform=None):
+    assistant.runtime.profiles = MappingProxyType({key:profile.model_copy(update={"checkpoint_profile":checkpoint_profile(platform)})
                                                   for key,profile in assistant.runtime.profiles.items()})
     h,control,human,_ = enabled(assistant)
     install_work_policy_routes(h.app,SimpleNamespace(runtime=h.runtime,verifier=h.verifier,

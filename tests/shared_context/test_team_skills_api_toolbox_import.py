@@ -25,7 +25,7 @@ from shared_context.storage import serialize
 from shared_context.team_mcp import TeamMcpService
 from shared_context.team_mcp_wire import team_toolbox_name
 from shared_context.team_skills_api import PREFIX, install_team_skills_routes
-from test_m3_auth import CLIENT_ID, HUMAN_OID, jwk_client, signing_key, token  # noqa: F401
+from test_m3_auth import CLIENT_ID, HUMAN_OID, jwk_client, signing_key, token
 from test_team_skills_api import decision_body
 from test_team_toolbox_skills import FakeSkills, FakeToolboxes, archive, client_for, tree
 
@@ -45,7 +45,7 @@ def digest(files):
 
 
 @pytest.fixture
-def toolbox_import(auth, jwk_client, signing_key, monkeypatch):  # noqa: F811
+def toolbox_import(auth, jwk_client, signing_key, monkeypatch):
     context = ContextService(InMemoryRepository(), FakeMemory(), auth)
     service = ArtifactService(context, InMemoryArtifactStore(TENANT), ApprovalSettings(HUMAN_OID, CLIENT_ID, A.team))
     verifier = BehaviorJwtVerifier(auth, BehaviorAuthSettings(HUMAN_OID, CLIENT_ID, A.team), jwk_client)

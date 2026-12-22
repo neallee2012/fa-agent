@@ -160,8 +160,6 @@ ARM = ConnectorRef(
     revoke_url="https://entra.microsoft.com",
     disclosure=("Azure Resource Manager 用同意連線的那個 Microsoft 帳號的 Azure 權限讀取和變更資源。"
                 "Agent 能讀到、改到的範圍等於那個帳號的權限，請用只有需要範圍權限的帳號同意。"),
-    # Public endpoint; toolbox reach to it in private mode is unverified (ADR-0019 section 2).
-    private_network=False,
 )
 
 # ADR-0025 option C: GitHub's remote MCP server with a user access token from a GitHub App the Team owner creates, so

@@ -340,7 +340,9 @@ TOOLBOX_NOT_RAN = frozenset({TOOLBOX_NOT_RUN, CONNECTOR_NOT_CONNECTED, CONNECTOR
 # C5: a connection is made only on the owner's Connect card, never around it.
 CONNECT_ONLY_ON_THE_CARD = (
     "Do not use the VM browser, Playwright or the desktop to sign in to this service or to reach it another way; "
-    "the owner connects it only from the Connect card in the workbench, in a conversation with this Agent.")
+    "the owner connects it only from the Connect card in the workbench, in a conversation with this Agent. "
+    "If the card expired, the owner's next message in that conversation brings a new one; after a decline, only a new "
+    "conversation does.")
 TOOLBOX_FAILURE_GUIDANCE = {
     CONNECTOR_NOT_CONNECTED: (
         "This service is not connected for this assistant yet, so nothing was sent and nothing changed. Tell the "

@@ -11,7 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from instruction_flow_helpers import instruction_models  # noqa: F401  fixture
+from instruction_flow_helpers import instruction_models  # fixture
 from shared_context.behavior_api import _install_error_handlers
 from shared_context.behavior_peer_runtime import install_peer_routing
 from shared_context.errors import Problem
@@ -24,14 +24,14 @@ from shared_context.native_hitl_wire import (
 from shared_context.native_result_notice import EXECUTOR_HEADING
 from shared_context.native_routine_wire import native_executor_request_id
 from shared_context.native_teams_relay import follow_chat
-from test_conversation_transfer_startup import synthetic_standing_v1  # noqa: F401  fixture
-from test_m3_auth import jwk_client, signing_key, token  # noqa: F401  fixtures
-from test_native_alert_ingress import alert, alert_api, bind, post  # noqa: F401  fixture
+from test_conversation_transfer_startup import synthetic_standing_v1  # fixture
+from test_m3_auth import jwk_client, signing_key, token  # fixtures
+from test_native_alert_ingress import alert, alert_api, bind, post  # fixture
 from test_native_alert_result_notice import notified, texts
-from test_native_routine_api import routine_api  # noqa: F401  fixture
+from test_native_routine_api import routine_api  # fixture
 from test_native_teams_chat_follow import owner_chat, responses_lane
-from test_native_turn_api import native_api  # noqa: F401  fixture
-from test_team_agent_routing import _register_scope, team_agent  # noqa: F401  fixture
+from test_native_turn_api import native_api  # fixture
+from test_team_agent_routing import _register_scope, team_agent  # fixture
 
 HITL = "/native-hitl/v1"
 ARGUMENTS = {"resource_id": "/subscriptions/x/resourceGroups/rg-app/providers/Microsoft.Compute/virtualMachines/vm-1",

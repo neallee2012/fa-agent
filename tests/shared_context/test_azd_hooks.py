@@ -300,6 +300,10 @@ def test_preprovision_defaults_the_owner_and_runs_the_read_only_preflight(hooks,
     document = json.loads((tmp_path / "dev" / "fa" / "preflight-deployment.json").read_text(encoding="utf-8"))
     assert document["resource_group"] == "rg-dev" and document["subscription_id"] == SUBSCRIPTION
     assert {item["name"]: item["sku"]["capacity"] for item in document["model_deployments"]}["gpt-5.4-mini"] == 50
+    assert ctx.values["FA_MODEL_CAPACITY"] == "gpt-5.4-mini=50"  # main.parameters.json gets no JSON quotes
+    ctx.values["FA_MODEL_CAPACITY_JSON"] = ""
+    hooks.preprovision(ctx)
+    assert ctx.values["FA_MODEL_CAPACITY"] == ""  # clearing the input clears what Bicep reads
     preflight = next(call for call in ctx.run.calls if "preflight_subscription.py" in " ".join(call))
     assert "subscription" in preflight
     # Read only: the hook never registers, creates or deploys anything itself.
@@ -329,7 +333,7 @@ def test_preprovision_confirms_the_deployer_as_owner_before_recording_it(hooks, 
 @pytest.mark.parametrize("answer", ["n", "", "no", "maybe"])
 def test_preprovision_stops_before_anything_when_the_deployer_is_not_the_owner(hooks, tmp_path, answer):
     ctx = context(hooks, tmp_path, preprovision_routes(ok({"ok": True})))
-    ctx.prompt = lambda text: answer
+    ctx.prompt = lambda text: answer if "Team owner" in text else ""
     with pytest.raises(hooks.Stop, match="azd env set FA_TEAM_OWNER_OID"):
         hooks.preprovision(ctx)
     assert "FA_TEAM_OWNER_OID" not in ctx.values
@@ -359,6 +363,7 @@ def test_preprovision_without_a_terminal_uses_the_deployer_and_says_so(hooks, tm
     ({"routes": {"account show": ok({"id": SUBSCRIPTION, "tenantId": OTHER})}}, "use one tenant"),
     ({"routes": {"graph.microsoft.com/v1.0/me": ok({})}}, "not signed in as a user"),
     ({"values": {"FA_MODEL_CAPACITY_JSON": '{"not-in-catalog": 1}'}}, "outside the model catalog"),
+    ({"values": {"FA_MODEL_CAPACITY_JSON": "[]"}}, "must be a JSON object"),
     ({"values": {"AZURE_ENV_NAME": "Dev_Env"}}, "AZURE_ENV_NAME"),
     ({"values": {"FA_TEAM_OWNER_OID": "neal"}}, "FA_TEAM_OWNER_OID"),
     ({"values": {"AZURE_LOCATION": ""}}, "azd env new"),
@@ -1020,6 +1025,44 @@ def test_a_failed_default_selection_is_retried_on_the_first_install_path(hooks, 
     assert "select_defaults" in steps and "ci:guard" not in steps
 
 
+def test_a_failed_seed_version_stops_with_the_cause_and_the_rerun_command(hooks, tmp_path, monkeypatch):
+    ctx = context(hooks, tmp_path, {"azd env set": ok()}, FA_ENVIRONMENT="dev")
+    names = [name for _, name, _ in hooks.fa_profile.agent_names({"FA_ENVIRONMENT": ctx.env})]
+    active = {"version": "1", "status": "active", "agent_guid": "g", "principal_id": "p"}
+    failure = {**active, "status": "failed", "message": "version 1 failed to provision. Check the firewall"}
+
+    def script(*_args, **_kwargs):
+        (ctx.work / "seed").mkdir(parents=True, exist_ok=True)
+        (ctx.work / "seed" / "seed-result.json").write_text(json.dumps(
+            [{"agent": name, **(failure if name == names[1] else active)} for name in names]
+            + [{"agent": name, "protocol_configuration": ["invocations", "invocations_ws"]} for name in names]),
+            encoding="utf-8")
+    monkeypatch.setattr(ctx, "script", script)
+    with pytest.raises(hooks.Stop, match=f"{names[1]}: version 1 failed.*firewall.*Rerun with `{ctx.resume}`"):
+        hooks.seed(ctx, "image", "a" * 64)
+    assert not ctx.get("FA_AGENT_B_OID")
+
+
+def test_a_seed_whose_endpoint_lacks_invocations_stops_before_the_ids_are_saved(hooks, tmp_path, monkeypatch):
+    ctx = context(hooks, tmp_path, {"azd env set": ok()}, FA_ENVIRONMENT="dev")
+    names = [name for _, name, _ in hooks.fa_profile.agent_names({"FA_ENVIRONMENT": ctx.env})]
+    offered = {names[0]: ["responses"]}
+
+    def script(*_args, **_kwargs):
+        (ctx.work / "seed").mkdir(parents=True, exist_ok=True)
+        (ctx.work / "seed" / "seed-result.json").write_text(json.dumps([row for name in names for row in (
+            {"agent": name, "version": "1", "status": "active", "agent_guid": "g", "principal_id": "p"},
+            {"agent": name, "protocol_configuration": offered.get(name, ["invocations", "invocations_ws", "responses"])},
+        )]), encoding="utf-8")
+    monkeypatch.setattr(ctx, "script", script)
+    with pytest.raises(hooks.Stop, match=f"{names[0]}: its endpoint does not offer.*endpoint-{names[0]}-intent.json"):
+        hooks.seed(ctx, "image", "a" * 64)
+    assert not ctx.get("FA_AGENT_A_OID")
+    offered.clear()
+    hooks.seed(ctx, "image", "a" * 64)
+    assert ctx.get("FA_AGENT_D_OID") == "p"
+
+
 SEEDED = {f"FA_AGENT_{letter}_OID": "done" for letter in "ABCD"}
 
 
@@ -1031,10 +1074,10 @@ def test_a_stopped_first_install_resumes_without_creating_again(hooks, tmp_path,
     assert "seed" not in steps and "api_app" not in steps and "console_app" not in steps
     assert steps[-6:] == ["ci:sync", "ci:api", "ci:console", "prepare_sessions", "select_defaults", "summary"]
     assert "ci:follow" not in steps
-    # The same images already serving are not deployed again.
+    # The same images already serving: the API step still applies the profile's settings, the Portal is left alone.
     steps, _ = deploy_case(hooks, tmp_path, monkeypatch, api_exists=True, FA_CONSOLE_DEPLOYED="true",
-                           FA_API_IMAGE_DEPLOYED="a", FA_CONSOLE_IMAGE_DEPLOYED="c", **SEEDED)
-    assert steps[-4:] == ["ci:sync", "prepare_sessions", "select_defaults", "summary"]
+                           FA_CONSOLE_IMAGE_DEPLOYED="c", **SEEDED)
+    assert steps[-5:] == ["ci:sync", "ci:api", "prepare_sessions", "select_defaults", "summary"]
 
 
 def test_a_resumed_install_over_a_serving_api_runs_the_gate_before_any_switch(hooks, tmp_path, monkeypatch):
@@ -1363,7 +1406,8 @@ def test_predown_goes_on_when_the_backup_role_cannot_be_read(hooks, tmp_path, ca
 
 def test_the_model_picker_offers_what_the_region_runs_and_records_one_decision(hooks, tmp_path, capsys):
     offer = region(missing=("gpt-6.1-sol",), free={"gpt-6-luna": 100})
-    ctx = context(hooks, tmp_path, preprovision_routes(ok({"ok": True}), offer=offer), FA_TEAM_OWNER_OID=OWNER)
+    ctx = context(hooks, tmp_path, preprovision_routes(ok({"ok": True}), offer=offer), FA_TEAM_OWNER_OID=OWNER,
+                  FA_NETWORK_MODE="public")
     answers = iter(["", "2"])  # the suggested models, then the second of them as the default
     ctx.prompt = lambda text: next(answers)
     hooks.preprovision(ctx)
@@ -1382,7 +1426,8 @@ def test_the_model_picker_offers_what_the_region_runs_and_records_one_decision(h
 def test_the_model_picker_shows_usage_over_the_limit_as_none_free(hooks, tmp_path, capsys):
     # azd new-user test 2026-10-15 #4: it printed "quota free -250, needs 500 (not enough)".
     offer = region(free={"gpt-6-luna": -250})
-    ctx = context(hooks, tmp_path, preprovision_routes(ok({"ok": True}), offer=offer), FA_TEAM_OWNER_OID=OWNER)
+    ctx = context(hooks, tmp_path, preprovision_routes(ok({"ok": True}), offer=offer), FA_TEAM_OWNER_OID=OWNER,
+                  FA_NETWORK_MODE="public")
     answers = iter(["", "2"])
     ctx.prompt = lambda text: next(answers)
     hooks.preprovision(ctx)
@@ -1395,7 +1440,7 @@ def test_the_model_picker_shows_usage_over_the_limit_as_none_free(hooks, tmp_pat
                                              ("two", "not a list")])
 def test_the_model_picker_changes_nothing_on_a_choice_it_cannot_deploy(hooks, tmp_path, answer, message):
     ctx = context(hooks, tmp_path, preprovision_routes(ok({"ok": True}), offer=region(missing=("gpt-6.1-sol",))),
-                  FA_TEAM_OWNER_OID=OWNER)
+                  FA_TEAM_OWNER_OID=OWNER, FA_NETWORK_MODE="public")
     ctx.prompt = lambda text: answer
     with pytest.raises(SystemExit, match=message):
         hooks.preprovision(ctx)
@@ -1411,8 +1456,8 @@ def test_a_region_where_no_model_fits_stops_before_billing(hooks, tmp_path):
 
 
 def test_an_environment_provisioned_before_the_choice_is_not_asked_and_keeps_its_models(hooks, tmp_path):
-    ctx = context(hooks, tmp_path, preprovision_routes(ok({"ok": True}), offer={}), FA_FOUNDRY_ACCOUNT=ACCOUNT,
-                  FA_TEAM_OWNER_OID=OWNER)
+    ctx = context(hooks, tmp_path, preprovision_routes(ok({"ok": True}), offer={}, foundry=foundry_account(False)),
+                  FA_FOUNDRY_ACCOUNT=ACCOUNT, FA_TEAM_OWNER_OID=OWNER)
     ctx.prompt = lambda text: pytest.fail("asked an installed environment to choose")
     hooks.preprovision(ctx)
     assert ctx.values["FA_MODELS"] == "gpt-4.1-mini,gpt-5.4-mini,gpt-6-luna,gpt-6.1-sol"
@@ -1502,6 +1547,14 @@ def test_images_stop_on_uncommitted_build_inputs(hooks, tmp_path):
     status = next(call for call in ctx.run.calls if "status" in call)
     assert "--untracked-files=all" in status
     assert "src/fa-shared-context-poc/shared_context" in status and "src/fa-shared-context-poc/README.md" not in status
+
+
+def test_the_relay_source_is_a_build_input_only_with_teams_on(hooks, tmp_path):
+    for flag, wanted in (("0", False), ("1", True)):
+        ctx = image_case(hooks, tmp_path, "", FA_ENABLE_TEAMS=flag)
+        assert hooks.build_input_changes(ctx) == []
+        status = next(call for call in ctx.run.calls if "status" in call)
+        assert ("src/fa-teams-relay/main.py" in status) is wanted
 
 
 def test_build_inputs_are_the_dockerfiles_and_what_they_copy(hooks):
@@ -3307,6 +3360,7 @@ def test_existing_dns_prints_the_records_and_holds_the_deploy_until_they_are_ser
                               "--subscription", SUBSCRIPTION, "-o", "json"]]
     ctx.values["FA_DNS_RECORDS_READY"] = "true"
     hooks.require_dns_records(ctx)  # served: the deploy goes on
+    assert "FA_CONNECTOR_ARM_CLIENT_ID" in hooks.USER_INPUTS  # a rebuilt env keeps the owner's app
     assert "FA_DNS_RECORDS_READY" not in hooks.USER_INPUTS  # postdown clears it; a new install has new IPs
     assert "FA_APPROVE_INITIALIZATION" not in hooks.USER_INPUTS  # postdown clears it; a rebuilt env opts in again
 
@@ -3343,3 +3397,198 @@ def test_private_predown_waits_on_the_users_agent_subnet_and_never_writes_it(hoo
     assert reads and all(url.startswith(f"{USER_VNET}/subnets/snet-agents?") for url in reads)
     assert not [call for call in writes(ctx) if "rg-net" in " ".join(call) or "Microsoft.Network" in " ".join(call)]
     assert foundry.links == 0 and "snet-agents has no service association link" in capsys.readouterr().out
+
+
+# ---- the network questions of a new environment -------------------------------------------------------------------
+
+LINKED = app_subnet("10.20.9.0/24", links=1)
+PLAIN = {"properties": {"addressPrefix": "10.20.2.0/27"}}
+FITTING = {"vm": {"properties": {"addressPrefix": "10.20.8.0/24"}}, "used": LINKED, "agents": app_subnet("10.20.4.0/23"),
+           "apps": app_subnet("10.20.0.0/27"), "snet-private-endpoints": PLAIN}
+
+
+def listed_vnet(name, subnets, location="westus3", dns=(), group="rg-net"):
+    return {"name": name, "location": location,
+            "id": USER_VNET.replace("rg-net", group).replace("vnet-hub", name),
+            "properties": {"addressSpace": {"addressPrefixes": ["10.20.0.0/16"]},
+                           "dhcpOptions": {"dnsServers": list(dns)},
+                           "subnets": [{"name": key, **value} for key, value in subnets.items()]}}
+
+
+def asking(hooks, tmp_path, answers, vnets=(), foundry=NO_ACCOUNT, **values):
+    """A new environment in a terminal: `answers` go to the network questions, in order; `asked` records them."""
+    def read(args):
+        path = args[args.index("--url") + 1].split("?")[0]
+        vnet = next((item for item in vnets if path.startswith(item["id"])), None)
+        if path.endswith("/virtualNetworks"):
+            return ok({"value": list(vnets)})
+        if path == vnet["id"]:
+            return ok(vnet)
+        return ok(next(item for item in vnet["properties"]["subnets"] if item["name"] == path.rsplit("/", 1)[-1]))
+    routes = {"azd env set": ok(), "Microsoft.Network/virtualNetworks": read, "Microsoft.App/managedEnvironments/": NO_RESOURCE,
+              **preprovision_routes(ok({"ok": True}), foundry=foundry)}
+    ctx = context(hooks, tmp_path, routes, FA_MODELS="gpt-5.4-mini", FA_ENABLE_MEMORY="false", **values)
+    asked, left = [], iter(answers)
+
+    def prompt(text):
+        asked.append(text)
+        return "y" if "Team owner" in text else next(left)
+    ctx.prompt = prompt
+    return ctx, asked
+
+
+def saved(ctx):
+    return {call[3]: call[4] for call in ctx.run.calls if call[:3] == ["azd", "env", "set"]}
+
+
+def network_values(values):
+    return {key: value for key, value in values.items()
+            if key in ("FA_NETWORK_MODE", "FA_VNET_RESOURCE_ID") or key.endswith("_SUBNET_NAME")}
+
+
+OWNER_QUESTION = "Is owner@example.test the Team owner who will sign in to the Portal? [y/N]: "
+
+
+@pytest.mark.parametrize("answer", ["", "1", "public"])
+def test_a_new_environment_is_asked_for_its_network_mode_once_and_public_asks_no_more(hooks, tmp_path, capsys, answer):
+    ctx, asked = asking(hooks, tmp_path, [answer])
+    hooks.preprovision(ctx)
+    assert asked == ["Network mode [1]: ", OWNER_QUESTION]
+    assert "cannot be switched later" in capsys.readouterr().out
+    assert network_values(saved(ctx)) == {"FA_NETWORK_MODE": "public"}
+    assert not any("Microsoft.Network/" in " ".join(call) for call in ctx.run.calls)
+    asked.clear()
+    hooks.preprovision(ctx)  # the account still does not exist
+    assert asked == []
+
+
+@pytest.mark.parametrize("answer", ["2", "Private"])
+def test_private_with_a_new_vnet_saves_only_the_mode_and_a_rerun_asks_nothing(hooks, tmp_path, answer):
+    ctx, asked = asking(hooks, tmp_path, [answer, ""])
+    ctx.values["FA_ENABLE_MEMORY"] = "true"
+    hooks.preprovision(ctx)
+    document = json.loads((tmp_path / "dev" / "fa" / "preflight-deployment.json").read_text(encoding="utf-8"))
+    assert document["network_mode"] == "private" and saved(ctx)["FA_MEMORY_BACKEND"] == "cosmos"
+    assert asked == ["Network mode [1]: ", "VNet [1]: ", OWNER_QUESTION]
+    assert network_values(saved(ctx)) == {"FA_NETWORK_MODE": "private"}
+    asked.clear()
+    hooks.preprovision(ctx)
+    assert asked == []
+
+
+def test_an_existing_vnet_is_offered_with_fitting_subnets_and_others_with_their_reason(hooks, tmp_path, capsys):
+    vnets = [listed_vnet("vnet-shop", {"web": PLAIN}), listed_vnet("vnet-dns", FITTING, dns=["10.0.0.4"]),
+             listed_vnet("vnet-own", FITTING, group="rg-dev"), listed_vnet("vnet-east", FITTING, location="eastus"),
+             listed_vnet("vnet-ai", FITTING)]
+    ctx, asked = asking(hooks, tmp_path, ["2", "5", "", "", ""], vnets)
+    hooks.preprovision(ctx)
+    out = capsys.readouterr().out
+    assert "VNet in westus3 (1 in other regions not listed)" in out and "vnet-east" not in out
+    assert ("2. vnet-shop in rg-net: cannot be used: no subnet fits the agent role: subnet web must be delegated to "
+            "Microsoft.App/environments\n") in out
+    assert "3. vnet-dns in rg-net: cannot be used: VNet vnet-dns uses its own DNS servers" in out
+    assert "4. vnet-own in rg-dev: cannot be used: VNet vnet-own is in rg-dev, the resource group `azd down`" in out
+    assert "5. vnet-ai in rg-net\n" in out
+    assert "used (10.20.9.0/24): cannot be used: subnet used already has a service association link" in out
+    assert "agents (10.20.4.0/23): cannot be used: subnet agents is already used for another role" in out
+    assert asked[2:5] == ["agent subnet [1]: ", "API subnet [4]: ", "private endpoint subnet [1]: "]
+    assert network_values(saved(ctx)) == {
+        "FA_NETWORK_MODE": "private", "FA_VNET_RESOURCE_ID": vnets[-1]["id"], "FA_AGENT_SUBNET_NAME": "agents",
+        "FA_API_SUBNET_NAME": "apps", "FA_PRIVATE_ENDPOINT_SUBNET_NAME": "snet-private-endpoints"}
+    # A save interrupted at any point must leave the questions it did not answer open.
+    assert list(network_values(saved(ctx)))[-2:] == ["FA_VNET_RESOURCE_ID", "FA_NETWORK_MODE"]
+    asked.clear()
+    hooks.preprovision(ctx)
+    assert asked == []
+
+
+@pytest.mark.parametrize("answers, message", [
+    (["3"], "'3' is not one of the choices above"),
+    (["2", "2"], "vnet-dns in rg-net cannot be used: VNet vnet-dns uses its own DNS servers"),
+    (["2", "3", "used"], "used .10.20.9.0/24. cannot be used: subnet used already has a service association link"),
+])
+def test_a_network_choice_that_does_not_fit_stops_and_saves_nothing(hooks, tmp_path, answers, message):
+    vnets = [listed_vnet("vnet-dns", FITTING, dns=["10.0.0.4"]), listed_vnet("vnet-ai", FITTING)]
+    ctx, _ = asking(hooks, tmp_path, answers, vnets)
+    with pytest.raises(hooks.Stop, match=f"{message}.*; nothing was changed"):
+        hooks.preprovision(ctx)
+    assert saved(ctx) == {}
+
+
+def test_enter_never_picks_a_subnet_azure_reserves(hooks, tmp_path, capsys):
+    subnets = {"agents": app_subnet("10.20.4.0/23"), "apps": app_subnet("10.20.0.0/27"),
+               "GatewaySubnet": {"properties": {"addressPrefix": "10.20.12.0/24"}}, "endpoints": PLAIN}
+    ctx, _ = asking(hooks, tmp_path, ["2", "2", "", "", ""], [listed_vnet("vnet-hub2", subnets)])
+    hooks.preprovision(ctx)
+    assert "GatewaySubnet (10.20.12.0/24): cannot be used: subnet GatewaySubnet is reserved" in capsys.readouterr().out
+    assert saved(ctx)["FA_PRIVATE_ENDPOINT_SUBNET_NAME"] == "endpoints"
+
+
+@pytest.mark.parametrize("saves", [1, 2, 3, 4])
+def test_an_interrupted_save_never_loses_a_subnet_choice(hooks, tmp_path, saves):
+    subnets = {"snet-agents": app_subnet("10.20.4.0/23"), "agents2": app_subnet("10.20.8.0/24"),
+               "snet-api": app_subnet("10.20.0.0/27"), "api2": app_subnet("10.20.1.0/27"),
+               "snet-private-endpoints": PLAIN}
+    vnets = [listed_vnet("vnet-hub2", subnets)]
+    ctx, _ = asking(hooks, tmp_path, ["2", "2", "agents2", "api2", ""], vnets)
+    hooks.preprovision(ctx)
+    kept = dict(list(network_values(saved(ctx)).items())[:saves])
+    again, asked = asking(hooks, tmp_path, ["2"] if saves == 4 else ["2", "2", *["agents2", "api2", ""][saves:]], vnets,
+                          **kept)
+    hooks.preprovision(again)
+    assert again.values["FA_AGENT_SUBNET_NAME"] == "agents2" and again.values["FA_API_SUBNET_NAME"] == "api2"
+
+
+def test_a_subnet_name_set_beforehand_is_not_offered_to_another_role(hooks, tmp_path):
+    subnets = {"big": app_subnet("10.20.4.0/23"), "small": app_subnet("10.20.6.0/24"), "endpoints": PLAIN}
+    ctx, asked = asking(hooks, tmp_path, ["2", "2", "", ""], [listed_vnet("vnet-hub2", subnets)],
+                        FA_API_SUBNET_NAME="big")
+    hooks.preprovision(ctx)
+    assert "API subnet" not in " ".join(asked)
+    assert ctx.values["FA_AGENT_SUBNET_NAME"] == "small"
+
+
+def test_a_vnet_with_its_own_dns_can_be_chosen_once_existing_dns_is_set(hooks, tmp_path):
+    vnet = listed_vnet("vnet-dns", FITTING, dns=["10.0.0.4"])
+    ctx, _ = asking(hooks, tmp_path, ["2", "2", "", "", ""], [vnet], FA_DNS_MODE="existing")
+    hooks.preprovision(ctx)
+    assert saved(ctx)["FA_VNET_RESOURCE_ID"] == vnet["id"]
+
+
+def test_a_vnet_id_already_set_is_kept_and_only_the_mode_is_asked(hooks, tmp_path):
+    vnet = listed_vnet("vnet-hub", {"snet-api": app_subnet("10.20.0.0/27"), "snet-agents": app_subnet("10.20.1.0/24"),
+                                    "snet-private-endpoints": PLAIN})
+    ctx, asked = asking(hooks, tmp_path, ["2"], [vnet], FA_VNET_RESOURCE_ID=USER_VNET)
+    hooks.preprovision(ctx)
+    assert asked == ["Network mode [1]: ", OWNER_QUESTION]
+    assert network_values(saved(ctx)) == {"FA_NETWORK_MODE": "private"}
+
+
+def test_private_is_shown_as_unusable_in_a_region_without_the_agent_service(hooks, tmp_path, capsys):
+    ctx, _ = asking(hooks, tmp_path, [""], AZURE_LOCATION="ukwest")
+    hooks.preprovision(ctx)
+    assert "cannot be used: FA_NETWORK_MODE=private needs a region" in capsys.readouterr().out
+
+
+def test_an_existing_account_is_never_asked_for_a_network_mode(hooks, tmp_path):
+    ctx, asked = asking(hooks, tmp_path, [], foundry=foundry_account(injected=False))
+    hooks.preprovision(ctx)
+    assert asked == [OWNER_QUESTION] and "FA_NETWORK_MODE" not in saved(ctx)
+
+
+def test_without_a_terminal_the_network_stays_public_unasked(hooks, tmp_path):
+    ctx, asked = asking(hooks, tmp_path, [])
+    ctx.tty = False
+    hooks.preprovision(ctx)
+    document = json.loads((tmp_path / "dev" / "fa" / "preflight-deployment.json").read_text(encoding="utf-8"))
+    assert asked == [] and "FA_NETWORK_MODE" not in saved(ctx) and document["network_mode"] == "public"
+
+
+def test_the_vnet_list_follows_pages_and_is_empty_before_the_provider_is_registered(hooks, tmp_path):
+    pages = {"virtualNetworks?": ok({"value": [{"name": "a"}], "nextLink": "https://management.azure.com/page2"}),
+             "page2": ok({"value": [{"name": "b"}]})}
+    assert [vnet["name"] for vnet in hooks.list_vnets(context(hooks, tmp_path, pages))] == ["a", "b"]
+    unregistered = {"virtualNetworks?": READ_FAILURES["MissingSubscriptionRegistration"]}
+    assert hooks.list_vnets(context(hooks, tmp_path, unregistered)) == []
+    with pytest.raises(hooks.Stop, match="AuthorizationFailed"):
+        hooks.list_vnets(context(hooks, tmp_path, {"virtualNetworks?": READ_FAILURES["AuthorizationFailed"]}))

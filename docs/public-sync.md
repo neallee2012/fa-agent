@@ -39,6 +39,12 @@
 
 所以公開 repo **沒有任何 CI workflow**。也因此公開 repo 裡有兩個讀 workflow 檔的測試會失敗：`tests/shared_context/test_stage_ci_deploy_feed.py` 與 `test_stage_version_publication.py` 各一個（讀 `deploy-staging.yml`），目前沒有改。`tests/infra/test_shared_context_avm.py::test_infrastructure_workflow_compiles_without_azure_credentials_or_deployment`（讀 `validate-infrastructure.yml`）在沒有 `.github/workflows/` 目錄時改成跳過並寫明原因；私有 repo 有這個目錄，照常執行。另外 `tests/context_eval/test_context_target_eval.py::test_committed_ledger_preserves_the_historical_strict_failure_and_batch_review` 在公開副本也會失敗（`run content fingerprint differs`）：`docs/context-evaluation-status.json` 目前有 4 個 run 的內容被替換（各自記錄的 `sha256` 原樣保留），重算的指紋對不上；補強替換規則（#786）之前的匯出就已如此。
 
+## PR 時先擋（只看這次改到的檔案）
+
+每個 PR 都跑 [public-export-changed](../.github/workflows/public-export-changed.yml)：`verify_changed.py` 只把這個 PR 新增或修改、而且會匯出的文字檔，用 PR 自己的 `mapping.json` 替換一次，再跑 verify 的 `[2]`（原始值不得殘留）與 `[4]`（殘留掃描，含 `owner-repo`）。沒有 gitleaks、不用任何 secret，平常只看改到的檔，約 20 秒。沒過就在這個 PR 補：在 `review.json`／`mapping.json` 加替換規則、在 `scrub_export.py` 的 `EXCLUDED_PREFIXES` 排除路徑，或標記審過的值：公開 GUID 加到 `keep_guids`、測試用假 GUID 用 `discover.py --accept-synthetic` 收錄（見下面「收錄假 GUID」），其他公開值加進 `residual_allow` 並寫原因。
+
+這一步只是把「會漏出新名稱」的兩項檢查提前到加進來的那個 PR；release 時 public-sync 照舊跑完整匯出、gitleaks 與 hash 檢查。之前（2026-12-07～12-13）私有 POC repo 名稱、docs/handoff 筆記等要等到 release 才發現，晚了 5 天。PR 沒改到的舊檔不會被重新檢查；改到含未審值的舊檔時，那個 PR 要一起處理。例外：PR 改到替換規則本身（`review.json`、`mapping.json`、`scrub_export.py`、`verify_export.py`）時，改查整棵樹的所有匯出檔（仍不跑 gitleaks，約 2 分鐘），因為刪掉一條規則或放寬掃描會影響沒改到的檔。
+
 ## 替換與 fail-closed 檢查
 
 [`scripts/public_export/`](../scripts/public_export/) 有下列工具：
@@ -49,7 +55,7 @@
   1. gitleaks 真的跑完：找不到執行檔、非 0 結束、沒有報告、掃描位元組為 0 或少於檢查文字的一半，都算失敗；每個發現都必須在已知誤判清單 `gitleaks_known_false_positives` 內。清單只收精確的（gitleaks 規則, 檔案路徑）配對，不接受萬用字元；每對設 `count`，同一檔案多出一個發現也算新的發現而失敗。匯出的內容不能放寬掃描：一律用 gitleaks 預設規則，加 `--ignore-gitleaks-allow`（不認 `gitleaks:allow` 註解）、`--gitleaks-ignore-path` 指向空的暫存目錄，並清掉 `GITLEAKS_CONFIG`、`GITLEAKS_CONFIG_TOML` 環境變數；匯出裡任何位置有 `.gitleaks.toml` 或 `.gitleaksignore` 就直接失敗。
   2. 替換表裡的任何原始值都不能再出現。
   3. 基準中每個長 hex／base64 token（hash、digest）都必須原樣保留。
-  4. 殘留掃描：匯出裡**任何位置（含 `tests/`）的每一個 GUID**，都必須是替換表的 placeholder、`keep_guids` 裡的公開 ID，或是已審過、以 sha256 列在 `synthetic_guid_sha256` 的測試／假值；其他一律失敗，不看附近有沒有 tenant 之類的字。`/subscriptions/` ID、Azure 主機名、Email、IPv4、Teams 連結（任何帶路徑的 Teams 網址、含 gov 雲與 deep link；只提網域名不算）與 Teams 討論串／對話 ID（含 URL 編碼形式；樣式見 `verify_export.py` 的 `SWEEPS`；說明文字不要寫出完整樣例，否則自己也會被掃到）、GitHub OIDC subject 裡的 `名稱@數字 ID`（`github-id`；只放行 `example-owner` 與 `foundry-agents` 兩個 placeholder 加全 0 的 ID，其他名稱即使 ID 是 0 也失敗），以及 azd 樣式的產生名稱（`cog-`、`cr`、`st`、`stbk`、`stcon`、`wps-` 加 13 個小寫字元，`generated-name`；沒有數字的後綴替換規則不會改，這裡會擋下）則必須在 `residual_allow` 內。`residual_allow` 放行替換後的真實帳戶主機時，一律寫**完整主機名並以 `$` 結尾**：第一次同步時有一條只看替換後後綴（`demo.`）的樣式，讓前面沒換掉的真實帳戶名稱一起通過。
+  4. 殘留掃描：匯出裡**任何位置（含 `tests/`）的每一個 GUID**，都必須是替換表的 placeholder、`keep_guids` 裡的公開 ID，或是已審過、以 sha256 列在 `synthetic_guid_sha256` 的測試／假值；其他一律失敗，不看附近有沒有 tenant 之類的字。`/subscriptions/` ID、Azure 主機名、Email、IPv4、Teams 連結（任何帶路徑的 Teams 網址、含 gov 雲與 deep link；只提網域名不算）與 Teams 討論串／對話 ID（含 URL 編碼形式；樣式見 `verify_export.py` 的 `SWEEPS`；說明文字不要寫出完整樣例，否則自己也會被掃到）、GitHub OIDC subject 裡的 `名稱@數字 ID`（`github-id`；只放行 `example-owner` 與 `foundry-agents` 兩個 placeholder 加全 0 的 ID，其他名稱即使 ID 是 0 也失敗），以及 azd 樣式的產生名稱（`cog-`、`cr`、`st`、`stbk`、`stcon`、`wps-` 加 13 個小寫字元，`generated-name`；沒有數字的後綴替換規則不會改，這裡會擋下）則必須在 `residual_allow` 內。另外，`review.json` 的 `repo_owners` 列出可能有私有 repo 的 GitHub 擁有者；匯出裡留下的任何「擁有者/repo」（`owner-repo`，沒有替換規則的私有 repo 就會留下）也必須在 `residual_allow` 內，`repo_owners` 缺少或空白時 verify 直接失敗（2026-12-14 起；#1524 那次私有 POC repo 名稱就是這樣漏出去的）。`residual_allow` 放行替換後的真實帳戶主機時，一律寫**完整主機名並以 `$` 結尾**：第一次同步時有一條只看替換後後綴（`demo.`）的樣式，讓前面沒換掉的真實帳戶名稱一起通過。
 
   `--text <檔案> --text-out <檔案>` 用同一套替換與檢查處理 Release 說明，通過才寫出。輸出會進入 CI log，所以只印 `檔案:行號`，不印完整值：`[2]` 不印原始值的任何字元，只寫規則 ID、GUID 的 placeholder，或前綴／`verify_absent` 字串的序號（例如 `rule <id> absent #1`）；`[3]`、`[4]` 最多印出被標記值的前 4 個字元。
 - `discover.py`：掃描 HEAD 的 GUID，依 `review.json` 的人工判斷重建 `mapping.json`，並把每個 GUID 的判斷與上下文寫到 `candidates.txt`（git 忽略）。已有的 placeholder 編號不變。匯出後仍會留下、但還沒列入 `synthetic_guid_sha256` 的 GUID 會印成 `UNLISTED`（只印前 4 碼）；收錄步驟見下方「發現新的識別資訊時」；只把 sha256 寫進 `review.json`，不存原值。

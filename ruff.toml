@@ -1,6 +1,21 @@
-# Only the checks that catch a crash before it ships: undefined names (F821) and syntax errors (E9).
+# Checks that catch a crash before it ships: undefined names (F821) and syntax errors (E9), plus RUF100 and TID251 below.
 # Run by .github/workflows/ruff.yml on every PR that touches Python. Add rules only when they stop a real bug class.
+# RUF100: a noqa for a rule not selected here suppresses nothing; #1130 removed 501 such comments and 57 came back.
+# It fails them in CI (ruff check --fix deletes them), so they do not pile up again.
+# TID251 bans the re module in the five alert-path modules only (see banned-api below).
 target-version = "py311"  # oldest runtime: src/fa-shared-context-poc images are python 3.11
 
 [lint]
-select = ["F821", "E9"]
+select = ["F821", "E9", "RUF100", "TID251"]
+
+# 2026-12-07..12-09, #1459-#1483 patched regexes over the model's reply text a dozen times; ADR-0028 step 3
+# (#1486, #1492, #1510, #1518, #1520) deleted that parsing. Alert state now comes from structured records.
+[lint.flake8-tidy-imports.banned-api]
+"re".msg = "Alert state comes from approval-card records and the alert source's own state, never from parsing the model's reply text (ADR-0028 step 3). Add a structured field instead of a regex; Teams layout belongs in native_result_notice.teams_lines."
+
+# AGENTS.md keeps the harness skills under .claude/ read-only, so their noqa comments stay as they are.
+# Every file except the five alert-path modules ignores TID251. If one is renamed, the ban stops covering it;
+# tests/shared_context/test_ruff_config.py then fails (weekly shared-context-tests run and local pytest), so rename here too.
+[lint.per-file-ignores]
+".claude/**" = ["RUF100"]
+"!src/fa-shared-context-poc/shared_context/{native_alert_watch,native_result_notice,native_result_event,native_routine_wire,native_alert_event}.py" = ["TID251"]

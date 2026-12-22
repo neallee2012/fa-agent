@@ -393,7 +393,8 @@ def test_a_write_outside_the_service_routes_never_parses_the_error_body(method, 
     ("/team-skills/v1/reviews", "ETAG_CONFLICT"), ("/team-mcp/v1/servers", "TEAM_CONNECTOR_PRIVATE_NETWORK"),
     ("/team-connectors/v1/connectors", "TEAM_CONNECTOR_PRIVATE_NETWORK"), ("/native-groups/v1/groups", "NATIVE_GROUP_CLOSED"),
     ("/native-hitl/v1/rules", "NATIVE_HITL_ACTION_CHANGED"), (ROUTINES, "NATIVE_ROUTINE_CHANGED"),
-    ("/work-policy/v1/agent-connectors", "AGENT_CONNECTORS_CHANGED")])
+    ("/work-policy/v1/agent-connectors", "AGENT_CONNECTORS_CHANGED"),
+    ("/alerts/v1/agents/a1/bindings", "ALERT_BINDING_CHANGED")])
 def test_a_write_on_a_service_route_still_reads_its_error_code(path, code):
     assert failure("POST", path, error=code_error(code), status=409, body={}) == (code, 409, 409, False, False, False)
 

@@ -99,7 +99,12 @@ _CALL_SECONDS = 120.0
 LIST_FAILURE_BACKOFF_SECONDS = 60.0
 # A request the proxy rejected before running anything; any other error leaves the outcome unknown.
 _DEFINITE_HTTP = frozenset({400, 401, 403, 404, 405, 406, 409, 413, 415, 422})
+# The same for initialize and tools/list.
 _DEFINITE_RPC = frozenset({-32700, -32600, -32601, -32602, -32006})
+# For tools/call only these prove nothing ran: the toolbox also answered -32602 to a valid call after 63 s, when it
+# could not reach the source (docs/progress.md#arm-private-1216), and a -32006 that is not a connection need is a
+# failed source.
+_CALL_NOT_RUN_RPC = frozenset({-32700, -32600, -32601})
 _log = logging.getLogger(__name__)
 
 
@@ -153,7 +158,7 @@ class _SessionEnded(Problem):
 
 _CONSENT_RPC = -32006
 # P0a (dev, 2026-10-10): once the owner revoked the provider's grant, the toolbox answered tools/list with -32007 and
-# tools/call with -32602, both with this text and no consent link. Only the text tells it from a bad request.
+# tools/call with -32602, both with this text and no consent link. Only the text tells it from another failure.
 _REVOKED_RPC = frozenset({-32007, -32602})
 _REVOKED_TEXT = "Failed to extract exchanged token"
 # INVALID_CONFIGURATION: without the revoked text it is the toolbox's definite answer about its configuration.
@@ -478,7 +483,8 @@ class ToolboxClient:
             number = error.get("code") if isinstance(error, dict) else None
             # JSON-RPC codes are integers; anything else (even -32700.0) is no code, so never a definite refusal.
             number = number if type(number) is int else None
-            code = REFUSED if number in _DEFINITE_RPC else UNKNOWN
+            definite = _CALL_NOT_RUN_RPC if method == "tools/call" else _DEFINITE_RPC
+            code = REFUSED if number in definite else UNKNOWN
             reason = "rpc_code=invalid" if number is None else f"rpc_code={number}"
             needed = _connection_needed(number, error.get("message")) if isinstance(error, dict) else None
             if needed is not None:

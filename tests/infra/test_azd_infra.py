@@ -98,6 +98,19 @@ def test_azd_offers_only_hosted_agent_regions_and_deploys_the_chosen_models(comp
     assert loop["count"] == "[length(variables('chosenCatalog'))]"
 
 
+def azd_parameters(values):
+    """main.parameters.json as azd reads it: each ${NAME} or ${NAME=default} replaced by the raw value, then JSON."""
+    text = (AZD / "main.parameters.json").read_text(encoding="utf-8")
+    return json.loads(re.sub(r"\$\{(\w+)(?:=([^}]*))?\}", lambda m: values.get(m.group(1), m.group(2) or ""), text))
+
+
+def test_azd_reads_the_parameters_with_a_capacity_override():
+    # 2026-12-15: FA_MODEL_CAPACITY_JSON='{"gpt-6-luna":50}' pasted into "${...}" stopped azd up with "invalid
+    # character 'g' after object key:value pair". The hook now hands Bicep its quote-free FA_MODEL_CAPACITY.
+    values = {"FA_MODEL_CAPACITY_JSON": '{"gpt-6-luna":50,"gpt-6.1-sol":50}', "FA_MODEL_CAPACITY": "gpt-6-luna=50,gpt-6.1-sol=50"}
+    assert azd_parameters(values)["parameters"]["modelCapacity"]["value"] == "gpt-6-luna=50,gpt-6.1-sol=50"
+
+
 def test_modules_keep_the_standard_flow_order(compiled):
     resources = deployments(compiled)
     by_suffix = {}

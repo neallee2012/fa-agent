@@ -1,6 +1,7 @@
 # 用 `azd up` 部署 FA 到自己的訂閱
 
 設計與取捨見 [docs/azd-new-environment.md](../../docs/azd-new-environment.md)。本頁只寫怎麼跑。
+要從部署一路做到在 Teams 收到 SRE 告警回覆，照[客戶上線手冊](../../docs/customer-onboarding.md)。
 這是新環境的**唯一**標準流程；[deploy/README.md 的 17 步](../README.md#new-environment-standard-flow)
 保留為逐步排錯對照，兩邊呼叫同一批腳本。
 
@@ -201,14 +202,17 @@ gpt-6 系列（`gpt-6-luna`、`gpt-6.1-sol`）quota 是 0，要改選 `gpt-5.4-m
 | `FA_MODEL_CAPACITY_JSON` | catalog 容量 | 例 `{"gpt-6-luna":50,"gpt-6.1-sol":50}` |
 | `FA_MODEL_VERSION_UPGRADE_OPTION` | `NoAutoUpgrade` | |
 | `FA_ENABLE_WEBIQ` | `false` | `true`：connection 還不存在時，deploy 以隱藏輸入詢問 WebIQ 金鑰（需終端機）並建 connection 與 toolbox `fa-org-tools`；已存在就只讀回（要換過期的金鑰時，在終端機執行 `python deploy/stage/new_webiq_connection.py --config .azure/<env>/fa/profile.json --rotate`；連線必須已存在，不存在就停下且不寫入。要用 azd 環境的 profile，一定要帶 `--config`（或設 `FA_DEPLOY_CONFIG`），沒設就拒絕。腳本需要 `httpx` 和 `azure-identity`：用 deploy 建好的 `.azure/<env>/fa/venv`（Windows 是 `Scripts\python.exe`，其他是 `bin/python`），或在自己的 venv 執行 `pip install -r src/fa-shared-context-poc/requirements.txt`；見 [deploy/README.md 第 16 關](../README.md#webiq-key-rotation)）。這條 connection 是這個環境唯一的 WebIQ key（2026-10-22 起 API 不再有 WebIQ secret）。 |
+| `FA_ENABLE_TEAMS` | 空（關） | `1`：主人可以在 Microsoft Teams 跟助理 A 聊天、收批准卡片與結果通知。見[「接上 Teams」](#teams)。只做過離線測試，還沒在 Azure 跑過 |
 | `FA_ENABLE_AGENT_ONBOARDING` | `true` | 「＋」新 Agent 自動補角色：API 身分取得受限 RBAC Admin（只能把 Foundry User／OpenAI User 指派給 service principal、不能刪除；風險見 [ADR-0006](../../docs/adr/0006-team-trust-boundary-grokbot-mode.md)），API 開 `FA_ONBOARDING_*`（stage 同）。不要就在 `azd up` 前 `azd env set FA_ENABLE_AGENT_ONBOARDING false`。已建好、沒設過這個值的環境，下一次 provision（`azd up`，或 `azd provision` 再 `azd deploy`）就會打開；只跑 `azd deploy` 不會，因為它沿用上次 provision 的輸出 |
 | `FA_ENABLE_MEMORY` | `true` | 私人記憶與 Team 記憶：deploy 建 Memory Store `poc-team-memory`（`FA_DEFAULT_MODEL`＋text-embedding-3-small，preview，依用量計費）並開旗標；同 stage。私人記憶與 Team note 都由助理 VM 直接讀寫自己 Team 的 Memory Store scope，是 [ADR-0006](../../docs/adr/0006-team-trust-boundary-grokbot-mode.md) 記錄的 Team 隔離已知例外。要關請在第一次 `azd up` 前設 `false`：旗標隨 Agent 第一版發布 |
 | `FA_ENABLE_TEAM_MCP_CONNECTIONS` | `true` | 給 API 身分 project 範圍的 Contributor，Team MCP 設定頁才能新增含金鑰的 connection（stage 同） |
+| `FA_CONNECTOR_ARM_CLIENT_ID`／`FA_CONNECTOR_TEAMS_CLIENT_ID`／`FA_CONNECTOR_GITHUB_CLIENT_ID` | 空 | 你自己建的 OAuth app 的 client ID（前兩個是 Entra app，第三個是 GitHub App）。設了任何一個再 `azd deploy`，API 就開啟工作台的 Connectors 頁，沒設的那幾種加不進去。需要 `FA_ENABLE_TEAM_MCP_CONNECTIONS=true`；之前關過的，改回後要先 `azd provision`。**部署過後可以換值，不要清空**：清空後每次 `azd deploy` 都會停在 `deployed ENV ... is not in the deployment profile`。不用時到 Connectors 頁停用。**不要把 client secret 放進 azd 環境**；secret 由 Team 主人加入 connector 時貼一次。app 的準備與加入步驟見 [extending](../../docs/extending.md#connector)。還沒在 azd 環境實跑過這個設定 |
+| `FA_ENABLE_SRE` | 空（關） | `1`：開 Azure Monitor 告警入口與修復用的批准卡，並建告警專用的 Entra app。需要先設 `FA_CONNECTOR_ARM_CLIENT_ID`。見[「告警與 SRE」](#enable-sre) |
 | `FA_TIMEZONE` | `UTC` | Hosted 的 `TZ` |
 | `FA_HOSTED_IDLE_TIMEOUT_SECONDS` | `3600` | 120–3600 |
 | `FA_API_SUBNET_NAT_EGRESS` | `false` | 同 `prepare_environment.py` |
-| `FA_NETWORK_MODE` | `public` | `public`：維持現狀。`private`：Foundry Hosted Agent 注入這個環境 VNet 的 subnet、Foundry 帳號關閉公網（[ADR-0010](../../docs/adr/0010-azd-private-network-option.md)）。**只能在建立環境時選，之後不能切換**；`private` 的現況與限制見[「網路模式」](#network-mode) |
-| `FA_VNET_RESOURCE_ID` | 空 | 只用於 `private`：改用你自己的既有 VNet（完整資源 ID），FA 不建 VNet、subnet、NSG、NAT。見[「帶入既有 VNet」](#byo-vnet) |
+| `FA_NETWORK_MODE` | 終端機：第一次會問（預設 `public`）；否則 `public` | `public`：維持現狀。`private`：Foundry Hosted Agent 注入這個環境 VNet 的 subnet、Foundry 帳號關閉公網（[ADR-0010](../../docs/adr/0010-azd-private-network-option.md)）。**只能在建立環境時選，之後不能切換**；`private` 的現況與限制見[「網路模式」](#network-mode) |
+| `FA_VNET_RESOURCE_ID` | 空（終端機選了 `private` 會問） | 只用於 `private`：改用你自己的既有 VNet（完整資源 ID），FA 不建 VNet、subnet、NSG、NAT。見[「帶入既有 VNet」](#byo-vnet) |
 | `FA_API_SUBNET_NAME`／`FA_AGENT_SUBNET_NAME`／`FA_PRIVATE_ENDPOINT_SUBNET_NAME` | `snet-api`／`snet-agents`／`snet-private-endpoints` | 只在設了 `FA_VNET_RESOURCE_ID` 時可改：你 VNet 裡的三個 subnet |
 | `FA_DNS_MODE` | `azd` | 只在設了 `FA_VNET_RESOURCE_ID` 時可改成 `existing`：DNS 由你管，FA 不建 private DNS zone |
 | `FA_DEPLOY_UPGRADE_SNAPSHOTS` | `false` | `true`：另建「升級時保留助理 VM 工作檔快照」（ADR-0009 phase 5，一般用不到）專用的儲存帳號（`stsnap<token>`、私有端點、30 天刪除規則、帳號刪除鎖、API 身分在該 container 的備份讀寫自訂角色，不含刪除），API 取得 `FA_UPGRADE_SNAPSHOT_CONTAINER_URL`；與 `no-auto-gc` 備份帳號分開。打開會多建一個儲存帳號並指派角色，會產生費用；預設關，不需要就維持 `false` |
@@ -219,7 +223,21 @@ gpt-6 系列（`gpt-6-luna`、`gpt-6.1-sol`）quota 是 0，要改選 `gpt-5.4-m
 **`private` 的核心流程已在 2026-10-24 雲端驗收**（[紀錄](../../docs/progress.md#private-e2e-1024)）：新環境 `azd up`、[部署期間的暫時窗口](#private-deploy-window)開關、「前 10 分鐘」、長期記憶（Cosmos DB，[ADR-0011](../../docs/adr/0011-private-mode-cosmos-memory.md)）的寫入、新對話回想、更正與 Team note 都通過，[`private` 的刪除](#private-down)第一次停在傳播延遲、重跑完成且無殘留（競態由 #974 處理）（[ADR-0010](../../docs/adr/0010-azd-private-network-option.md) 第 3 階段）。同日兩輪乾淨重跑也通過（[紀錄](../../docs/progress.md#private-reruns-1024)）：azd 建的 VNet 與[帶入既有 VNet](#byo-vnet)（`FA_DNS_MODE=azd`）都跑完 `azd up`、前 10 分鐘、記憶與「＋」Agent 的記憶，涵蓋 #972、#975、#976、#978 的事先批准與 #974 的刪除重送；#973（記憶 log 匯出）有部署，沒有特別測。**使用上**：azd 建的 VNet 已於 2026-10-24 驗收（含 `azd down`）；帶入既有 VNet 搭配 `FA_DNS_MODE=azd` 的核心流程與 `azd down` 已驗收（拆除後客戶 VNet 三個 subnet 都在、兩個委派 subnet 的委派仍在，不留 FA 的 service association link 或 private endpoint），只測過一種網路拓撲（見[帶入既有 VNet](#byo-vnet)）；`FA_DNS_MODE=existing` 還沒在雲端測過。
 
 - `public`（預設）：資源屬性和加入這個選項之前相同；preprovision 多一次只讀檢查，且只接受 `public`／`private`；`tests/infra/test_network_mode.py` 把每個資源的屬性（含 dev 與 stage 共用的 Foundry 帳號）釘死在舊版。
-- `private`：第一次 `azd up` 前執行 `azd env set FA_NETWORK_MODE private`。
+- `private`：第一次 `azd up` 時在終端機選，或事先執行 `azd env set FA_NETWORK_MODE private`。
+
+**第一次 `azd up` 會問什麼。** 沒設 `FA_NETWORK_MODE`、Foundry 帳號還不存在、而且有終端機時，preprovision 依序問（輸入編號，直接按 Enter 用方括號裡的那一項）：
+
+1. 網路模式：預設 `public`，選了就不再問網路。**建立後不能切換。**
+2. 選 `private` 才問 VNet：預設由 azd 新建，或選同訂閱、同區域的既有 VNet。不合格的 VNet 也會列出來並寫明原因；其他區域的只顯示數量。沒寫原因不代表完全沒問題：VNet 已連的同名 `privatelink.*` zone 不會檢查（見下方 DNS）。
+3. 選既有 VNet 才問三個 subnet（agent、API、private endpoint）：已先挑好合格的，預設名稱優先，其次挑最大的。預選只看[「帶入既有 VNet」](#byo-vnet)表裡的規則，按 Enter 前請確認那個 subnet 真的是要給 FA 用的。Azure 保留的 subnet（例如 `GatewaySubnet`）不能選。
+
+選了不合格的項目就停下，什麼都不存。答案在檢查通過、確認 Team 主人之後才寫進 azd 環境，之後的 `azd up` 不再問。下面幾種情況不問：
+
+- 事先設了 `FA_NETWORK_MODE`：照設定走。設成 `private` 而沒設 `FA_VNET_RESOURCE_ID` 就是由 azd 新建 VNet，不會問。
+- Foundry 帳號已存在（舊環境）：模式已經定了。
+- 沒有終端機：用 `public`。從終端機跑自動化（例如 `azd up --no-prompt`）仍會問，請先設 `FA_NETWORK_MODE`。
+
+DNS 不會問：VNet 用自訂 DNS 伺服器時，先 `azd env set FA_DNS_MODE existing` 再跑 `azd up`，它才會變成可選。還沒 provision 就想重選，執行 `azd env set FA_NETWORK_MODE ""`；選過既有 VNet 的話，`FA_VNET_RESOURCE_ID` 與三個 subnet 名稱也要一起清空。這些問題目前只有離線測試，還沒用真的 `azd up` 跑過。
 
 `private` 比較適合有高資安、金融監理（金管）或其他法遵要求的企業用戶（Foundry 的資料面（模型與 agent endpoint）不經公網、要自己控管網路出入）；它提供網路隔離的基礎元件，是否合規仍取決於組織自己的控管與評估。一般使用或試用請維持預設的 `public`。
 
@@ -228,7 +246,7 @@ gpt-6 系列（`gpt-6-luna`、`gpt-6.1-sol`）quota 是 0，要改選 `gpt-5.4-m
 - VNet 多一段 192.168.97.0/24 的 `snet-agents`：委派給 `Microsoft.App/environments`，只給 Foundry Hosted Agent 用；有自己的 NSG（只有預設規則，要限制出站時自己加規則）；
 - NAT Gateway 與它的固定公網 IP：`snet-api` 和 `snet-agents` 都經它出站（不論 `FA_API_SUBNET_NAT_EGRESS`）；
 - Foundry 帳號：Hosted Agent 注入 `snet-agents`；關閉公網（`publicNetworkAccess: Disabled`，`networkAcls` 為 `Deny`＋`AzureServices`）；private endpoint 放在 `snet-private-endpoints`；三個 private DNS zone（`privatelink.cognitiveservices.azure.com`、`privatelink.openai.azure.com`、`privatelink.services.ai.azure.com`）連到 VNet；
-- project capability host `caphostproj`（2026-10-28 起；Basic、不帶 BYO connection）：WebIQ 等 Foundry 外的 MCP、OpenAPI、A2A 工具經 VNet 呼叫時官方要求要有它，只有帳號層級的不夠（[toolbox network isolation](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/tools/toolbox-network-isolation)）。帳號層級的由平台隨注入自動建（ADR-0010 第 0 階段實測），FA 不另建。官方範本寫注入帳號上建 capability host 可能要約 30–35 分鐘，所以第一次 `private` provision 可能多這麼久，不要以為卡住而中斷（未實測）。這版之前建的 `private` 環境，下一次 `azd provision` 會補建。還沒在雲端測過。**建立失敗（`Failed`）時重跑 `azd provision` 修不好**：官方寫「Updating capability hosts is not supported」，只能刪掉重建（[Capability hosts](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/capability-hosts)）。這時 preprovision 會停下、什麼都不改，並印出完整指令；由你自己決定刪除（hook 不自動刪）：`az rest --method delete --url "/subscriptions/<訂閱>/resourceGroups/<RG>/providers/Microsoft.CognitiveServices/accounts/<帳號>/projects/<project>/capabilityHosts/caphostproj?api-version=2025-06-01"`，再用同一個 URL `--method get` 讀回直到 404，然後重跑 `azd provision`。官方清理工具把刪除回 409 解讀為它可能處於失敗狀態（[文件]，未實測），遇到時先讀回狀態再決定是否再刪一次；
+- project capability host `caphostproj`（2026-10-28 起；Basic、不帶 BYO connection）：WebIQ 等 Foundry 外的 MCP、OpenAPI、A2A 工具經 VNet 呼叫時官方要求要有它，只有帳號層級的不夠（[toolbox network isolation](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/tools/toolbox-network-isolation)）。帳號層級的由平台隨注入自動建（ADR-0010 第 0 階段實測），FA 不另建。官方範本寫可能要約 30–35 分鐘；2026-10-28 實測建立 48.7 秒（[紀錄](../../docs/progress.md#startup-private-1028)）。這版之前建的 `private` 環境，下一次 `azd provision` 會補建。新環境建立與拆除已在雲端跑過（[紀錄](../../docs/progress.md#arm-private-1216)）；替舊環境補建還沒測過。**建立失敗（`Failed`）時重跑 `azd provision` 修不好**：官方寫「Updating capability hosts is not supported」，只能刪掉重建（[Capability hosts](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/capability-hosts)）。這時 preprovision 會停下、什麼都不改，並印出完整指令；由你自己決定刪除（hook 不自動刪）：`az rest --method delete --url "/subscriptions/<訂閱>/resourceGroups/<RG>/providers/Microsoft.CognitiveServices/accounts/<帳號>/projects/<project>/capabilityHosts/caphostproj?api-version=2025-06-01"`，再用同一個 URL `--method get` 讀回直到 404，然後重跑 `azd provision`。官方清理工具把刪除回 409 解讀為它可能處於失敗狀態（[文件]，未實測），遇到時先讀回狀態再決定是否再刪一次；
 - 記憶開啟時（預設）：Cosmos DB for NoSQL serverless 帳號 `cosmos-<token>`（`EnableNoSQLVectorSearch`、關閉金鑰驗證與公網），`Sql` private endpoint 放在 `snet-private-endpoints`，private DNS zone `privatelink.documents.azure.com` 連到 VNet；資料庫 `fa-memory`、container `memories`（partition key `/scope`，1536 維 cosine `quantizedFlat`）；只有 API 身分有一個自訂資料角色（5 個 dataActions，不能刪除），範圍是這個 container（[ADR-0011](../../docs/adr/0011-private-mode-cosmos-memory.md) 第 5 節）。每個 Agent 身分除了 project 的 Foundry User／OpenAI User，另給 Foundry 帳號範圍的 Cognitive Services OpenAI User（embedding 走帳號根路徑；隨 RG 刪除）：seed Agent 由 postdeploy 指派；用「＋」新增的 Agent 由 API 指派，為此 API 身分在帳號上另有一筆受限 RBAC Admin，只能把這一個角色指派給 service principal、不能刪除（`FA_ENABLE_AGENT_ONBOARDING=false` 時不建，[ADR-0006](../../docs/adr/0006-team-trust-boundary-grokbot-mode.md)）。API 只在 Bicep 輸出 `FA_AGENT_ONBOARDING_ACCOUNT_ROLE=true`（provision 真的建了這筆委派）時才送 account 那筆指派（`FA_ONBOARDING_ACCOUNT_ROLE`）。這版之前建立的 `private` 環境要先重跑 `azd provision`；沒重跑、只跑 `azd deploy` 時，deploy 會印警告，「＋」照樣完成（只有兩個 project 角色），但新 Agent 的記憶不能用（抽取會略過、什麼都不寫）。重跑後新增的 Agent 才有這個角色，之前新增的要手動補。不建 Memory Store。Cosmos 是 `private` 部署裡最慢的一段（探針第一次約 11 分鐘）。記憶抽取用 `FA_MEMORY_CHAT_MODEL`（沒設時是預設模型）：預設模型較大時，建議在第一次 `azd up` 前把 `FA_MEMORY_CHAT_MODEL` 設成 `FA_MODELS` 裡的小模型（例如 `gpt-5.4-mini` 或 `gpt-4.1-mini`），抽取的延遲與費用較低。
 
 azd 先單獨部署 VNet 再建 Foundry 帳號，所以傳給 `foundation.bicep` 的 `createNetwork` 是 `false`。在 `private` 環境手動單獨重跑 `foundation.bicep` 時必須傳 `networkMode=private`，否則 VNet 會被更新成沒有 `snet-agents`（見 [deploy/README.md](../README.md)「先嘗試原地 reconcile」）。
@@ -240,14 +258,17 @@ azd 先單獨部署 VNet 再建 Foundry 帳號，所以傳給 `foundation.bicep`
 - Hosted Agent 到 FA API 的 Team 資料仍走公網（TLS＋Entra），因為 API 的入口是公網；工作台與 API 也留在公網＋Entra。全內網是之後另案的 `isolated`。
 - 沒有出站過濾：agent 經 NAT 出站，來源 IP 固定，但目的地不限（WebIQ 等 MCP 要連外部）。
 - 不能用 Foundry Memory Store；`private` 的長期記憶由 FA 自建（Cosmos DB serverless，ADR-0011）。記憶經 FA API 轉送（Hosted 不直連 Cosmos），所以 Hosted 到 API 這一段同樣走公網 TLS＋Entra。preprovision 依網路模式寫入 `FA_MEMORY_BACKEND`（`private` 且開記憶是 `cosmos`，其他是 `foundry`），不要自己設；之後兩種後端不能互換、也沒有遷移。
-- 不支援 Work IQ，也不支援入口網站的 Teams 一鍵發布。部署時 API 會取得 `FA_NETWORK_MODE=private`；若手動開了 Connectors（`FA_TEAM_CONNECTORS_ENABLED`，azd 預設沒開），加入或重新啟用 Microsoft Teams（Work IQ）會回 422 `TEAM_CONNECTOR_PRIVATE_NETWORK`，只能停用。
+- 不支援 Work IQ，也不支援入口網站的 Teams 一鍵發布（要接 Teams 用 [`FA_ENABLE_TEAMS`](#teams)，走 REST API）。部署時 API 會取得 `FA_NETWORK_MODE=private`；Connectors（`FA_TEAM_CONNECTORS_ENABLED`）預設沒開，設了 `FA_CONNECTOR_*_CLIENT_ID` 才開。開了之後，加入或重新啟用 Microsoft Teams（Work IQ）或 GitHub 會回 422 `TEAM_CONNECTOR_PRIVATE_NETWORK`，只能停用。Azure Resource Manager（ARM MCP，公開預覽）可以用，流量從你的 agent subnet 出去。
+  - **放行**：NSG 至少要放行到 service tag `AzureFrontDoor.Frontend` 的 TCP 443。擋掉時讀取工具約一分鐘後失敗，Application Insights 有 `NATIVE_TOOLBOX_FAILED`（`rpc_code=-32602`）。用防火牆時照主機名稱 `mcp.management.azure.com` 放行；防火牆這條路和完整的放行清單都沒測過。
+  - **前提**：要有上面的 `caphostproj`（[文件]，見該項連結），2026-10-28 之前建的 `private` 環境先重跑 `azd provision`。
+  - **驗證範圍**：只在一個拋棄式環境測過，那次是改部署程式才開了 Connectors（[紀錄](../../docs/progress.md#arm-private-1216)）。同意的帳號是訂閱 Owner，沒測過只限一個資源群組的帳號；18 個工具只用到其中一部分。
 - 主人不能再從公網用 Foundry 入口網站看 Agent 與資料，要在 VNet 內或經 VPN。
 - 刪除很慢而且要照順序（10-24 的三次測試中從開始拆除算起約 50～60 分鐘；刪帳號遇到「project 還列著」的傳播延遲時，hook 會自動等一段時間再送一次），由 `predown` 處理，見[「刪除」](#private-down)。
 
 <a id="private-deploy-window"></a>
 #### 部署期間的暫時窗口（`private`）
 
-Foundry 帳號關閉公網後，postdeploy 從你的電腦呼叫 Foundry 資料面的步驟會被擋（403 "Public access is disabled"）。這些步驟只有三個：WebIQ connection 與 toolbox（`FA_ENABLE_WEBIQ=true` 時）、Memory Store（只有 `public` 有；`private` 的記憶是 Cosmos DB，不需要窗口）、第一次部署建 Hosted Agent 版本。其餘步驟走 ARM、VNet 裡的 Container Apps Job，或 FA API 的公網入口，不受影響。所以只在這幾步要跑時，postdeploy 才暫時開一個只允許你這台電腦的窗口（ADR-0010 第 0 階段實測可行）：
+Foundry 帳號關閉公網後，postdeploy 從你的電腦呼叫 Foundry 資料面的步驟會被擋（403 "Public access is disabled"）。這些步驟只有四個：WebIQ connection 與 toolbox（`FA_ENABLE_WEBIQ=true` 時）、Memory Store（只有 `public` 有；`private` 的記憶是 Cosmos DB，不需要窗口）、第一次部署建 Hosted Agent 版本、[接上 Teams](#teams)（`FA_ENABLE_TEAMS=1` 時）。其餘步驟走 ARM、VNet 裡的 Container Apps Job，或 FA API 的公網入口，不受影響。所以只在這幾步要跑時，postdeploy 才暫時開一個只允許你這台電腦的窗口（ADR-0010 第 0 階段實測可行）：
 
 0. 一開始先讀 Foundry 帳號：它不是注入 VNet 的帳號（`FA_NETWORK_MODE=private` 設錯在 `public` 環境）就停下，和 preprovision 同一句說明，什麼都不寫。
 1. 在建 image 之前就決定要不要開窗口，要的話向 `https://api.ipify.org` 讀你這台電腦目前的公網 IPv4。讀不到或不是公網 IPv4（含 multicast）就停下，什麼都不寫。
@@ -260,7 +281,7 @@ Foundry 帳號關閉公網後，postdeploy 從你的電腦呼叫 Foundry 資料�
 - **共用 NAT 的 IP 會把窗口開得更寬。** 公司、校園或 VPN 的出口 IP 是很多人共用的，窗口開著的這段時間，同一出口的所有人都連得到這個帳號的資料面（仍要 Entra 身分與 Foundry 角色）。在意的話，換一個只有你自己用的網路再部署。
 - 窗口開多久：只在這幾步執行時開著，通常幾分鐘；第一次部署建 Hosted Agent 版本時，每個版本等它啟用最多約 10 分鐘。
 - WebIQ 第一次設定會在窗口打開時問金鑰；問的這段時間窗口一直開著，請盡快輸入。
-- **開了 WebIQ（`FA_ENABLE_WEBIQ=true`）時，之後每次 `private` 升級都會開一次窗口**：connection 與 toolbox 要從資料面讀回確認（toolbox 沒有 ARM 讀法）。沒開 WebIQ 的升級不讀 IP、不開窗口。
+- **開了 WebIQ（`FA_ENABLE_WEBIQ=true`）時，之後每次 `private` 升級都會開一次窗口**：connection 與 toolbox 要從資料面讀回確認（toolbox 沒有 ARM 讀法）。開了 `FA_ENABLE_TEAMS=1` 也一樣，每次都要讀回 relay 的狀態。兩個都沒開的升級不讀 IP、不開窗口。
 - `public` 不做以上任何一步。
 
 **只能在建立環境時選。** Foundry 的網路注入只能在建立帳號時設定，之後不能加也不能移除。preprovision 會用 Bicep 的命名規則（訂閱、環境名稱、區域）算出這個環境的 Foundry 帳號名稱並讀它：帳號已存在而模式不符，就停下、什麼都不寫；帳號不存在（新環境）就略過。要換模式請另建新環境。
@@ -273,7 +294,7 @@ Foundry 帳號關閉公網後，postdeploy 從你的電腦呼叫 Foundry 資料�
 <a id="byo-vnet"></a>
 #### 帶入既有 VNet（`FA_VNET_RESOURCE_ID`，`private` 才有）
 
-預設的 `private` 每個環境都建一樣位址的 `vnet-<env>`（192.168.96.0/24、192.168.97.0/24），接到公司的 hub 會重疊。已經有自己的網路時，改用你的 VNet（[ADR-0010 第 2b 階段設計](../../docs/adr/0010-azd-private-network-option.md#第-2b-階段設計帶入既有-vnet2026-10-24)）。**2026-10-24 已在 Azure 驗收 `FA_DNS_MODE=azd` 的核心流程與 `azd down`（[紀錄](../../docs/progress.md#private-reruns-1024)）；`FA_DNS_MODE=existing` 還沒在雲端測過。** 那次只測過一種拓撲：客戶 VNet 事先建在同一訂閱、同一區域的另一個 RG；兩個委派 subnet 都掛 NAT gateway；沒有 hub、防火牆、route table 或自訂 DNS；`FA_DNS_MODE=azd`。其他拓撲（例如經 hub 防火牆出站、Virtual WAN）還沒在雲端跑過。
+預設的 `private` 每個環境都建一樣位址的 `vnet-<env>`（192.168.96.0/24、192.168.97.0/24），接到公司的 hub 會重疊。已經有自己的網路時，改用你的 VNet：第一次 `azd up` 時在終端機選，或照下面的指令事先設好（[ADR-0010 第 2b 階段設計](../../docs/adr/0010-azd-private-network-option.md#第-2b-階段設計帶入既有-vnet2026-10-24)）。**2026-10-24 已在 Azure 驗收 `FA_DNS_MODE=azd` 的核心流程與 `azd down`（[紀錄](../../docs/progress.md#private-reruns-1024)）；`FA_DNS_MODE=existing` 還沒在雲端測過。** 那次只測過一種拓撲：客戶 VNet 事先建在同一訂閱、同一區域的另一個 RG；兩個委派 subnet 都掛 NAT gateway；沒有 hub、防火牆、route table 或自訂 DNS；`FA_DNS_MODE=azd`。其他拓撲（例如經 hub 防火牆出站、Virtual WAN）還沒在雲端跑過。
 
 ```bash
 azd env set FA_NETWORK_MODE private
@@ -296,7 +317,7 @@ azd up
 | agent subnet | 委派給 `Microsoft.App/environments`，至少 /27（建議 /24，每個 Hosted session 一個 IP），RFC 1918 位址，名稱不超過 63 bytes，只給這個環境的 Foundry 帳號用（已經有 service association link 就停下；重跑時帳號必須就是注入在這個 subnet）。帳號建立後注入不能改，所以之後清掉 `FA_VNET_RESOURCE_ID` 也會在寫入前停下 |
 | PE subnet | 沒有委派，至少 /28（FA 最多約 10 個 private endpoint IP） |
 | 三個 subnet | 互不相同；API 與 agent subnet 不能和保留位址重疊：Container Apps workload profiles 保留的 169.254.0.0/16、172.30.0.0/16、172.31.0.0/16、192.0.2.0/24、100.100.0.0/17、100.100.128.0/19、100.100.160.0/19、100.100.192.0/19（[Container Apps 自訂 VNet](https://learn.microsoft.com/en-us/azure/container-apps/custom-virtual-networks?tabs=workload-profiles-env)），加上 Foundry 另列的 100.100.224.0/19、0.0.0.0/8、127.0.0.0/8（[virtual-networks，Limitations](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/virtual-networks)） |
-| 出站 | 由你提供：API 與 agent subnet 要能連到公網（FA API、Entra ID、ACR、App Insights、外部 MCP），例如 subnet 上的 NAT Gateway，或 route table 到防火牆。防火牆要放行 `control-<region>.identity.azure.net`、`<region>.login.microsoft.com`、`login.microsoftonline.com`（或 `AzureActiveDirectory` service tag），NSG 也要允許這些出站。subnet 上沒有 NAT 或 route table 時只會警告（Virtual WAN 可以不掛 route table 就把流量送到 hub）。`FA_API_SUBNET_NAT_EGRESS=true` 不能和這個選項一起用 |
+| 出站 | 由你提供：API 與 agent subnet 要能連到公網（FA API、Entra ID、ACR、App Insights、外部 MCP），例如 subnet 上的 NAT Gateway，或 route table 到防火牆。防火牆要放行 `control-<region>.identity.azure.net`、`<region>.login.microsoft.com`、`login.microsoftonline.com`（或 `AzureActiveDirectory` service tag），NSG 也要允許這些出站。實測過的完整清單見[客戶上線手冊的出站放行清單](../../docs/customer-onboarding.md#private-egress)。subnet 上沒有 NAT 或 route table 時只會警告（Virtual WAN 可以不掛 route table 就把流量送到 hub）。`FA_API_SUBNET_NAT_EGRESS=true` 不能和這個選項一起用 |
 | 權限 | 部署者在這個 VNet 上要能 join subnet 與連結 DNS（一般是 VNet 上的 Network Contributor） |
 
 FA 不會改你的 VNet：不建、不改 subnet、NSG、NAT、route table。落在你 VNet 上的只有 Azure 自動產生的 Container Apps 與 Foundry 的 service association link、private endpoint 的網卡，以及 `FA_DNS_MODE=azd` 時 DNS zone 對 VNet 的連結（zone 在 `rg-<env>`）。訂閱的治理 Policy 可能自動替你的 subnet 掛 NSG（推論：10-24 驗收時客戶 RG 出現三個不是 FA 建的 NSG，當時有 Policy 評估在跑；預設規則沒有擋到流量），NSG 規則要允許上表的出站。10-24 那一次帶入既有 VNet 時，Foundry 帳號與 project 各花約 20 分鐘（azd 建的 VNet 約 4–6 分鐘）；這只是一次觀察，原因未知，不代表每次都會這樣。
@@ -389,17 +410,79 @@ Responses 通道、伺服器提供的全部能力（桌面、技能、Shell、�
 | `fa-<name>-a`、`fa-<name>-b` | 兩位助理（kind `assistant`），聊天、交辦都在這兩位 | 看得到，就是左側的助理清單 |
 | `fa-<name>-c`、`fa-<name>-d` | 伺服器設定固定要 4 個 target，這兩個只為補滿（kind `executor`，描述寫明「never invoked」）；不會被呼叫，也沒有在 Team 登錄 | 不在助理清單，只列在「支援明細」的「目錄中未列出的助理」 |
 
+設了 [`FA_ENABLE_TEAMS=1`](#teams) 會多一個 `fa-<name>-teams-relay-a`：只在 Teams 和助理 A 之間傳話，不在助理清單；閒置 300 秒後釋放。
+
 - **費用**：Hosted Agent 的運算依 active session 的 CPU 與記憶體計費（[官方說明](https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/hosted-agents)，
   見 [ADR-0005](../../docs/adr/0005-long-running-conversation-worker.md)）。c、d 從不被呼叫，首次 session 準備也只做 a、b（`prepare_native_sessions.py`），所以 c、d 不會有 session；
   a、b 的 session 在最後一個請求後閒置 `FA_HOSTED_IDLE_TIMEOUT_SECONDS`（預設 3600 秒）才釋放。實際帳單沒有另外量過。
 - **啟動時 c、d 的 `AGENT_SCOPE_MISSING` 是預期的**：它們沒有 Team 登錄，sync 會以這個原因略過（`skipped`），
   助理目錄也把它們標成 `unavailable`。只有 a 或 b 出現這個錯誤才需要處理。
 
+<a id="teams"></a>
+## 接上 Teams（`FA_ENABLE_TEAMS=1`）
+
+**這個開關只做過離線測試（假的 Foundry 與 Teams），還沒在 Azure 跑過。** 它自動做的是 2026-12-15 在一個 `private` 測試環境用腳本手動做過的步驟；`public` 的路徑只照官方文件寫。
+
+第一次 `azd up` 前設定，或裝好之後設定再 `azd deploy`：
+
+```bash
+azd env set FA_ENABLE_TEAMS 1
+```
+
+第一次接上時要用 **Team 主人的帳號**登入 `az`，而且這個帳號在 project 有 Foundry User：發布範圍是「Just you」（`Shared`），商店裡只有執行發布的帳號看得到這個 app。帳號不對，在建 image 之前就停下。
+
+`azd deploy` 依序做這些事，每一步都先讀現況，已經做好的就略過：
+
+1. 建 `src/fa-teams-relay` 的 image。原始碼沒變就不重建。
+2. 建一個 Hosted Agent `fa-<name>-teams-relay-a`，等它啟用。它只替助理 A 傳話；助理 B 沒有接 Teams。
+3. 只有 `private`：開啟限制來源 IP 的公開 Activity 路由（`enable_m365_public_endpoint`）。PATCH 會整個換掉 `protocol_configuration` 和 `authorization_schemes`，所以先讀回，再連同原本的內容一起送出。第 2 到 5 步都在[部署窗口](#private-deploy-window)裡做。
+4. 發布到 Teams，只給主人，不需要 Microsoft 365 管理員核准。已發布過就不再發布。
+5. 讀回兩種協定與授權方式，記下 relay 的身分。
+6. 把 `FA_TEAMS_RELAY_ENABLED`、`FA_TEAMS_RELAY_AGENTS`、`FA_TEAMS_NOTIFY_RELAYS`、卡片與結果通知、`FA_WORKBENCH_URL` 寫進 API 設定，每次部署都會套用。
+
+**最後一步只有主人能做**：在 Teams 的代理程式商店，從 **Your agents** 加入 `FA <name> A`，傳一句話給它，例如「嗨」。主人還沒傳過訊息之前，助理沒有地址可以主動送卡片和通知。
+
+停下來的時候：
+
+- 沒有權限（`Forbidden`）：請 project 的管理員給你 Foundry User，等幾分鐘再執行訊息裡的指令，會從停下的地方接續。
+- relay 版本啟動失敗：照訊息修好原因再重跑，會建新的版本，不必刪失敗的那個（這一段還沒在 Azure 上驗證）。
+- relay 對整個 tenant 開放（`BotServiceTenant`，例如有人改發布給全組織）：FA 只接主人，所以停下、不改 relay。照[官方的 PATCH 做法](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/publish-copilot-virtual-network)把它換成 `BotServiceRbac`（要連同其他協定與授權方式一起送；`private` 要從連得到 private endpoint 的電腦做）再重跑。已核准給全組織的 app，由 Microsoft 365 管理員另外收回。
+- 想先不接 Teams 把部署跑完：`azd env set FA_ENABLE_TEAMS 0` 再重跑。
+
+要關閉：`azd env set FA_ENABLE_TEAMS 0` 再 `azd deploy`。設定名稱會留著，值改成關，之後不能再用它跟助理聊天。關閉不會動 Foundry 和 Teams 那一側，這些會留著：relay Agent、它的 Bot Service 授權（`BotServiceRbac`）、`private` 的公開 Activity 路由（`enable_m365_public_endpoint`），以及 Teams 裡的 app。
+
+限制：
+
+- `private` 有防火牆時，agent subnet 要能連到 FA API 和 `smba.trafficmanager.net`（送回 Teams 的回覆）。
+- `azd down` 會刪掉 relay Agent，不會移除 Teams 裡的 app；官方文件沒找到取消發布的 API，請主人在 Teams 自己移除。
+- 來賓帳號沒有測過。
+
+依據（2026-12-22 查證）：[用 REST API 發布與 `private` 的路由](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/publish-copilot-virtual-network)、[發布範圍](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/publish-copilot)、[agent endpoint 的 PATCH](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/configure-agent)、[發布的錯誤](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/troubleshoot-publish-copilot)、[建立 Hosted Agent 版本](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/deploy-hosted-agent)。
+
 <a id="resume"></a>
 ## 中斷後接續
 
 - 每個寫入都有 intent 檔（`.azure/<name>/fa/`，不進 Git）。停下來時先照訊息讀回，再
   `azd hooks run postprovision` 或 `azd hooks run postdeploy` 接續；不要刪 intent 重來。
+- **停在「version N failed to provision」（Hosted Agent 版本建失敗）**：最先查 agent subnet 的出站防火牆有沒有擋住主機。
+  2026-12-15 遇到的是存放 ACR image layer 的 blob 主機被擋，平台只回 `ProvisioningError`：「Agent version provisioning failed. Please retry.」。
+  從防火牆 log 找出被擋的主機並放行後，重跑訊息裡的指令即可：
+  - 該 Agent 的版本全部確認是 `failed` 時，每次重跑只會再建一個新版本（例如版本 2）；失敗的版本留著，不用刪，也不要動 intent 檔。
+    再失敗會再停下並說明原因。中間更新過 repo 或重 build 過映像也可以直接重跑，新版本會用新的內容。
+  - 只要有一個版本不是 `failed`，或上一次建立的結果不明，就不會再建；內容又改過時會停在 `original seed intent differs`，
+    還在 `creating` 就等有結果再重跑；結果不明照下面 `version not settled` 處理。已有啟用的版本時，這個流程不會換掉它，要先查清楚再決定；
+    切回原本的 commit 會重 build，不保證映像相同。
+  - 停在 `endpoint does not offer invocations`（例如失敗時用的是還沒有這個重跑流程的舊程式）：把訊息裡的
+    `endpoint-<agent>-intent.json` 移到別的資料夾，再重跑。重跑會先讀現況，已開就不會再送。
+  - 停在 `version not settled` 表示等約 10 分鐘還沒有結果（或不知道有沒有建成）：稍後重跑，只會讀回，不會重送。一直停在 `creating` 也先查防火牆。
+  - 重跑後仍是 `version not settled`，可能是寫完 intent、還沒送出建立就中斷（內容又改過時顯示 `original seed intent differs`）。先讀回版本（`private` 環境要在 VNet 內執行）：
+    `az rest --method GET --resource https://ai.azure.com --url "<project endpoint>/agents/<agent>/versions?api-version=v1"`。
+    確認沒有新版本，才把**一個** intent 檔從 `.azure/<name>/fa/seed/` 移到別的資料夾，再重跑：
+    - 一個版本都沒有（`data` 是空的，或 404）：移 `seed-<agent>-intent.json`。
+    - 最新版本是 N 且為 `failed`：移 `seed-<agent>-after-N-intent.json`；沒有這個檔就移 `seed-<agent>-intent.json`。
+
+    有比 N 新的版本，或正在 `creating`，就不要移，等它有結果再重跑。
+  - 這個重跑流程只有離線測試，還沒有在 Azure 上跑過。
 - **在新的終端機接續**：先設同一個 `AZURE_CONFIG_DIR`（[第一次部署](#first-deploy)那行；沒設會用到別的 az 登入），
   再 `cd` 到 repo 根目錄（azd 從目前目錄找 `azure.yaml` 與 `.azure/<name>`），然後才 `azd hooks run postdeploy`：
   ```bash
@@ -414,6 +497,33 @@ Responses 通道、伺服器提供的全部能力（桌面、技能、Shell、�
 - `azd provision --preview` 可以先看 what-if（重跑既有環境前先看 what-if，確認不會拿掉 Bicep 沒宣告的現場資源（例如 tenant 治理自動化掛上的 NSG）；見 [deploy/README.md](../README.md#new-environment-standard-flow) 第 5 步）。
 - 首次安裝時 Agent 不做 follow（從沒準備過的 Agent 沒有舊環境可跟）。若中斷後**改了程式**才接續，已準備好的 Agent 會停在舊版，直到下一次 `azd deploy` 之後它在回合結束時於背景換上新版；資料不受影響。
 - WebIQ 腳本（`deploy/stage/new_webiq_connection.py`）不自己設登入目錄，執行前在同一個 shell 設好 `AZURE_CONFIG_DIR`。
+
+<a id="enable-sre"></a>
+## 告警與 SRE（選用）
+
+**只做過離線測試（假的 Graph 與 az），還沒在 Azure 上跑過。**
+
+```bash
+azd env set FA_CONNECTOR_ARM_CLIENT_ID <Azure 連接器的 Entra app client ID>
+azd env set FA_ENABLE_SRE 1
+azd deploy        # 新環境用 azd up
+```
+
+`azd deploy` 一開始會先做 Entra 設定，再部署：
+
+- 建一個只當 audience 的應用程式 `fa-alert-<env>-<雜湊>`，沒有密碼，也不要求 API 權限。
+- 加 app role `ActionGroupsSecureWebhook`，指派給 Microsoft 的「AZNS AAD Webhook」服務主體。這是 [Azure Monitor secure webhook 的官方步驟](https://learn.microsoft.com/azure/azure-monitor/alerts/action-groups#configure-authentication-for-secure-webhook)（頁面 2026-07-29 版），官方要求 Application Administrator。
+- 把這個服務主體設為應用程式的 owner。官方頁面寫它必須有 owner 角色，但官方腳本沒做；實測少了這步，建 action group 會失敗（[ADR-0018](../../docs/adr/0018-alert-ingress-push.md)）。owner 能改這個應用程式，所以它和 FA API 的應用程式分開。
+
+登入的人權限不夠時，部署會停下，並寫出 `.azure/<env>/fa/alert-app-admin.ps1`。把這一個檔案交給 Entra 管理員執行（不需要 repo 或 azd），再跑 `azd hooks run postdeploy` 接續。重跑只補缺的部分。FA API 的身分不會拿到指派 app role 的權限。
+
+部署完會列出還要人做的事：同意帳號與它的角色、告警綁定、action group、告警規則。告警綁定由主人在工作台助理 A 的 ⚙ 設定「告警」分頁建立。綁在助理 A，因為只有它會接 Teams。
+
+SRE 的批准卡和結果要靠 Teams 送給主人。沒開 `FA_ENABLE_TEAMS` 時只提醒，不會擋；主人不會收到通知，修復後 30 分鐘的觀察也不會執行，但卡片仍可在工作台決定。
+
+由管理員建立應用程式時，建 action group 的人要不要也是它的 owner，還沒驗證。
+
+**開了之後不要改回關**：API 上已有的設定名稱不在 profile 裡時，`azd deploy` 會停下（和 connector 的 client ID 相同）。要停收告警，請停用告警綁定或 action group。`azd down` 會一併刪除這個應用程式，30 天內可還原；「AZNS AAD Webhook」服務主體是整個租用戶共用的，不會刪。
 
 ## 之後更新
 
@@ -440,6 +550,37 @@ Responses 通道、伺服器提供的全部能力（桌面、技能、Shell、�
 `FA_DEPLOY_CLIENT_ID` → `deploy_client_id`（只有 `meta` 要；筆電跑 `check`，不設）；`FA_FEED_APP`＋`FA_FEED_PUBLIC_KEY`（一起設）→ `feed_app`、`feed_environment`，
 並宣告 API secret `fa-feed-mcp-signing-key`（`FA_FEED_SIGNING_SECRET` 可改名；這個 secret 要先存在 API app 上，否則 `ci_deploy.py api` 會停下）。`runtime/` 每次整份換成 azd 已部署的那份（不合併、不重產）：`api` 步驟要求部署中的
 `BEHAVIOR_SERVER_CONFIG_JSON` 和它一模一樣。
+
+<a id="onboarding-check"></a>
+## 檢查 Teams 與告警有沒有接好
+
+`azd up` 只帶到工作台。接上 Teams 和 Azure 告警的步驟做完後（或做到一半卡住時），跑這支唯讀檢查。它逐項讀回，不改任何東西：
+
+```bash
+python deploy/azd/onboarding_check.py                                    # 目前選的 azd 環境
+python deploy/azd/onboarding_check.py --config deploy/stage/stage.json   # 或指定部署 profile
+```
+
+每一項印一行，後面附下一步：
+
+- `通過`：讀回的內容是對的。
+- `沒過`：讀到了，但做錯或還沒做。
+- `讀不到`：這個帳號或這台機器看不到，**不代表做對了**。照那一行寫的人或位置再跑一次。
+
+15 項全部 `通過`，結束碼才是 0。只接 Teams、還沒接告警時，告警那幾項不會通過，這是正常的。
+
+- 用 Team 主人的帳號 `az login` 讀得到最多：告警綁定只有主人讀得到，告警規則那一項也要拿綁定的 scopes 來比。
+- Hosted 版本看的是流量實際指到的那一版（`version_selector`），不只看最新版。relay 那一版還要設好
+  `FA_TEAMS_RELAY_NOTIFY_CALLER`（API 身分的 object ID）與 `FA_TEAMS_RELAY_SEND_REFERENCE=1`。
+- 每個啟用的綁定各自要有一條啟用、會送 Resolved、而且在綁定 scopes 裡的規則；綁定的助理也要在 `FA_TEAMS_NOTIFY_RELAYS`。
+  log 規則查詢的資源不在 scopes 裡，或依資源 ID 欄位拆分時，是 `讀不到`：告警時送的資源可能不同，要觸發一次才知道。
+- 「主人在 Teams 說過話」讀的是資料表。資料表的網路規則擋住你的電腦時會是 `讀不到`，要在放行的網路裡跑，並有 Storage Table Data Reader。
+- private 模式的 Foundry 也擋公網。relay 與 Hosted 版本那幾項，要在連得到 private endpoint 的機器上跑。
+- 告警規則只看 metric、log、Activity Log 三種。健康模型、Prometheus、Smart Detector 的告警，以及會壓掉通知的 alert processing rule，要自己核對。
+- 它不送測試告警，也不送 Teams 訊息。全部通過之後，仍要用一次真的告警驗收。
+
+2026-12-22 對 dev 和 stage 跑過（`--config`）。azd 環境與 private 模式只有離線測試。
+
 ## 刪除
 
 ```bash
@@ -451,7 +592,7 @@ azd down --purge
   （沒有終端機就停下，請你設這個值；見下一點）；azd 自己也會問一次 `y/N`。鎖已經不在（例如上次 down 中途停下）
   就不問環境名稱，只剩 azd 的 `y/N`（`private` 一律會問，見[下一節](#private-down)）。`predown` 移除鎖是在 azd 的 `y/N` 之前，所以移除後會印出原樣放回去的
   `az lock create --name … --lock-type CanNotDelete --resource <備份帳號 ID>`；在 `y/N` 答 N 時照著跑一次。
-- 確認前 `predown` 先唯讀列出 RG 以外會刪的東西：兩個 Entra app 與備份自訂角色。備份角色用 RG 算出的固定 ID 讀
+- 確認前 `predown` 先唯讀列出 RG 以外會刪的東西：Entra app（API、Portal；開過 `FA_ENABLE_SRE` 時加上告警 app）與備份自訂角色。備份角色用 RG 算出的固定 ID 讀
   （`guid(<RG id>, 'fa-m1-backup-data-read-write-v1')`，和 `backup-role.bicep` 相同），不比對名稱，所以不會碰到
   別的同名環境的角色；讀不到時印 `could not be read`，`azd down` 照常繼續。
 - `postdown` 對備份角色印其中一行：`<角色名稱> (<GUID>): deleted`、`<GUID>: already gone`；azd 環境記的
@@ -461,7 +602,7 @@ azd down --purge
   沒有終端機時用 `FA_CONFIRM_DELETE=<環境名稱>`。資源群組裡有別人加的鎖就停下，不替你移除。
 - `--purge` 同時清除 soft-delete 的 Foundry account：不清的話它仍占模型 quota（同訂閱同區域共用），
   同名環境也無法重建。
-- `postdown` hook 接著刪 RG 外、這個環境自己建的東西：Entra API／Portal app（30 天內可還原）與訂閱層自訂備份角色；
+- `postdown` hook 接著刪 RG 外、這個環境自己建的東西：Entra API／Portal app 與開過 SRE 時的告警 app（30 天內可還原）與訂閱層自訂備份角色；
   本機 `.azure/<name>/fa` 改名為 `fa-down-<時間>` 保留紀錄，hook 寫入的值清掉。同名環境能否馬上從頭再裝**尚未驗證**：
   soft-delete 的 Entra app 在 30 天內仍保有 identifierUris／uniqueName，可能與重建衝突；要換新環境名稱最保險。
 

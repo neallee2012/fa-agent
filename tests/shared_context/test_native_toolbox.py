@@ -16,8 +16,8 @@ import pytest
 from shared_context import native_toolbox
 from shared_context.behavior_agent_template import TemplateCapabilityOption
 from shared_context.behavior_capabilities import (
-    TOOLBOX_NOT_RUN, TOOLBOX_OUTCOME_UNKNOWN, CapabilityCapture, CapabilityGrant, McpToolResult, available_grants,
-    enabled_toolboxes, load_runtime_capabilities,
+    CONNECT_ONLY_ON_THE_CARD, TOOLBOX_NOT_RUN, TOOLBOX_OUTCOME_UNKNOWN, CapabilityCapture, CapabilityGrant, McpToolResult,
+    available_grants, enabled_toolboxes, load_runtime_capabilities,
 )
 from shared_context.behavior_capability_prompt import addendum, session_needs
 from shared_context.behavior_sdk_state import NativeCheckpointScope
@@ -225,13 +225,15 @@ def test_one_sdk_call_is_sent_once_and_an_unknown_or_refused_outcome_is_never_re
     cases = [(lambda body: httpx.Response(503), TOOLBOX_OUTCOME_UNKNOWN),
              (lambda body: httpx.Response(403), TOOLBOX_NOT_RUN),
              (lambda body: httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"],
-                                                     "error": {"code": -32602, "message": "bad"}}), TOOLBOX_NOT_RUN),
+                                                     "error": {"code": -32602, "message": "bad"}}), TOOLBOX_OUTCOME_UNKNOWN),
+             (lambda body: httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"],
+                                                     "error": {"code": -32601, "message": "bad"}}), TOOLBOX_NOT_RUN),
              (lambda body: httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"],
                                                      "error": {"code": -32603, "message": "x"}}), TOOLBOX_OUTCOME_UNKNOWN),
              (lambda body: httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"],
                                                      "error": {"code": [-32602], "message": "x"}}), TOOLBOX_OUTCOME_UNKNOWN),
              (lambda body: httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"],
-                                                     "error": {"code": -32602.0, "message": "x"}}), TOOLBOX_OUTCOME_UNKNOWN)]
+                                                     "error": {"code": -32601.0, "message": "x"}}), TOOLBOX_OUTCOME_UNKNOWN)]
     for index, (reply, code) in enumerate(cases):
         toolbox.reply = reply
         sent = len(toolbox.calls)
@@ -682,18 +684,14 @@ def test_without_hitl_an_unconnected_toolbox_only_says_so_and_the_other_toolbox_
         tools = bind(toolbox, context(grants=(OTHER_GRANT, GRANT)))
         assert set(tools) == {"Other-web", "WebIQ-web", "WebIQ-browse"}
         assert tools["WebIQ-web"][0].description == (
-            "Not connected for this assistant: WebIQ. Calling it only reports that. Do not use the VM browser, "
-            "Playwright or the desktop to sign in to this service or to reach it another way; the owner connects it "
-            "only from the Connect card in the workbench, in a conversation with this Agent.")
+            "Not connected for this assistant: WebIQ. Calling it only reports that. " + CONNECT_ONLY_ON_THE_CARD)
         found = json.loads(call(tools["Other-web"][0], {"search_query": "fa"}, "other-call").text)
         with pytest.raises(ToolFailure) as failed:
             call(tools["WebIQ-web"][0], {}, "unconnected-call")
     assert found["text"] == "found\ncited" and [item["name"] for item in toolbox.calls] == ["Other___web"]
     assert failed.value.public_code == "NATIVE_CONNECTOR_NOT_CONNECTED"
     assert failed.value.public_message.startswith("This service is not connected for this assistant yet")
-    assert failed.value.public_message.endswith("Do not use the VM browser, Playwright or the desktop to sign in to "
-                                                "this service or to reach it another way; the owner connects it only "
-                                                "from the Connect card in the workbench, in a conversation with this Agent.")
+    assert failed.value.public_message.endswith(CONNECT_ONLY_ON_THE_CARD)
     assert CONSENT_URL not in failed.value.public_message and CONSENT_URL not in caplog.text
     assert f"method={method} stage=rpc_error code=NATIVE_CAPABILITY_REFUSED reason=rpc_code=-32006;need=consent" in (
         caplog.text)
@@ -713,17 +711,17 @@ def test_without_hitl_a_call_without_consent_is_not_connected_once_and_never_res
     assert "code=NATIVE_CONNECTOR_NOT_CONNECTED" in caplog.text
 
 
-def test_a_revoked_connection_is_told_apart_from_a_bad_request_by_its_text_and_never_retried():
+def test_a_revoked_connection_is_told_apart_from_another_failure_by_its_text_and_never_retried():
     toolbox = Toolbox()
     web = bind(toolbox, context())["WebIQ-web"][0]
     toolbox.reply = rpc_error(-32602, REVOKED)
     with pytest.raises(ToolFailure) as revoked:
         call(web, {"search_query": "fa"}, "revoked-call")
     toolbox.reply = rpc_error(-32602, "Invalid params")
-    with pytest.raises(ToolFailure) as invalid:
-        call(web, {"search_query": "fa"}, "invalid-call")
-    assert (revoked.value.public_code, invalid.value.public_code) == (
-        "NATIVE_CONNECTOR_RECONNECT_REQUIRED", "NATIVE_TOOLBOX_NOT_RUN")
+    with pytest.raises(ToolFailure) as other:
+        call(web, {"search_query": "fa"}, "other-call")
+    assert (revoked.value.public_code, other.value.public_code) == (
+        "NATIVE_CONNECTOR_RECONNECT_REQUIRED", "NATIVE_TOOLBOX_OUTCOME_UNKNOWN")
     assert revoked.value.public_message.startswith("This assistant's connection to this service no longer works")
     assert "Do not use the VM browser, Playwright or the desktop to sign in" in revoked.value.public_message
     assert len(toolbox.calls) == 2

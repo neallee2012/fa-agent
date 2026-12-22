@@ -32,6 +32,21 @@ FA 是單一組織、多 Team 的代管 AI 助理平台（Foundry Hosted Agents�
 
 Harness 管理的 instructions、hooks、settings 與 skills 維持唯讀；更新走既有 harness 流程，不執行 skill 自帶 updater。
 
+## 規則與執行者
+
+被糾正時，先修錯，再在這裡加一列。規則已在表上卻沒有東西擋，就在同一個變更裡改成檢查。錯誤不可能再發生時刪掉那一列。
+
+| 規則 | 由誰擋 |
+|---|---|
+| CURRENT-STATE 篇幅與條數上限；頁首不寫 commit、`origin/main` 或 stage 目前版本；AGENTS.md 不寫部署狀態 | `scripts/check_agent_docs.py`（agent-docs） |
+| 實測紀錄寫 progress.md，不在 ADR 新增實測標題 | `scripts/check_adr_run_records.py`（agent-docs） |
+| 公開副本不含私有值 | `scripts/public_export/verify_changed.py`（public-export-changed） |
+| 未定義名稱、語法錯誤、無效 noqa；告警路徑五個模組不用 `re` | `ruff.toml`（ruff） |
+| 改到舊測試，舊版要在新程式上通過，或加 `existing-test-change` 標籤；CI 排除清單的測試要存在 | `scripts/changed_existing_tests.py`、`scripts/check_ci_quarantine.py`（ruff） |
+| 自行合併前，`gh pr checks` 列出的檢查全數通過 | 沒有程式擋：私有 repo 要 GitHub Pro 才能設 branch protection／required checks |
+| 修正用通用原則，不加個案規則 | 判斷題，review 看 |
+| 報告與文件裡的數字、時間對得上已記錄的證據 | 判斷題，review 看 |
+
 ## 溝通
 
 對使用者及 agent 團隊使用白話繁體中文，先說結果、影響與必要下一步。原始 Azure 錯誤、API 欄位、hash、路徑及程式識別名稱保持原樣；報告只放必要且去敏的證據，不附憑證、私人對話或私有推理內容。

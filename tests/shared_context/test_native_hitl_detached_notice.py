@@ -17,10 +17,10 @@ from shared_context.native_hitl_wire import (
     CARD_NOTICE_ENV, DETACHED_ENV, NATIVE_HITL_FAILURE_GUIDANCE, NativeHitlPendingQuery,
 )
 from shared_context.native_teams_relay import EXPIRED, TEXT, RelayReply
-from test_m3_auth import jwk_client, signing_key  # noqa: F401  fixtures
-from test_native_card_notice_send import card as background_card, notify, sent_bodies, stored  # noqa: F401  fixture
-from test_native_hitl import error, hitl, post, read  # noqa: F401  fixture
-from test_native_hitl_attention import attention, pending  # noqa: F401  fixture
+from test_m3_auth import jwk_client, signing_key  # fixtures
+from test_native_card_notice_send import card as background_card, notify, sent_bodies, stored  # fixture
+from test_native_hitl import error, hitl, post, read  # fixture
+from test_native_hitl_attention import attention, pending  # fixture
 from test_native_hitl_detached import detached, end, raise_card
 from test_native_hitl_h2 import permit
 from test_native_routine_hitl import routine_gate

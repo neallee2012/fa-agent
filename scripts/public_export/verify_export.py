@@ -19,7 +19,8 @@ result the same way and writes --text-out only on success.
      conversation IDs, GitHub numeric owner / repo IDs and azd generated resource names (SWEEPS: teams-link,
      teams-id, github-id, generated-name) are in
      residual_allow (review.json lists scrubbed account hosts by full, anchored name, so a replaced suffix does
-     not let the rest of a real name through)
+     not let the rest of a real name through); so is every <owner>/<repo> of an owner in repo_owners
+     (owner-repo), which catches a private repo no rule replaces yet
 Output ends up in CI logs, so it names file:line and never a full value. [2] prints no character of an original
 value at all: the rule ID, the GUID's placeholder or the position of a prefix / verify_absent string. [3] and
 [4] print at most a 4-character prefix of the token or residual they flag.
@@ -305,8 +306,30 @@ def sweep(kind: str, line: str) -> list[re.Match]:
     return found
 
 
+def owner_repo_sweep(mapping: dict) -> re.Pattern | None:
+    """<owner>/<repo> for every owner in mapping["repo_owners"]; None unless it is a non-empty list of names.
+
+    The owners are real names, so they live in review.json, never in this exported file. A repo of theirs that no
+    rule replaces (a private repo nobody wrote a rule for yet) survives scrubbing, and only this sweep sees it. When a
+    literal rule replaces the bare owner name, the repo part still survives after the replacement text, so that text
+    counts as the owner too."""
+    owners = mapping.get("repo_owners")
+    if not isinstance(owners, list) or not owners or not all(isinstance(o, str) and o.strip() for o in owners):
+        return None
+    lowered = {o.strip().lower() for o in owners}
+    aliases = [r["replace"] for r in mapping.get("rules", [])
+               if r.get("type") == "literal" and str(r.get("find", "")).lower() in lowered and r.get("replace")]
+    names = "|".join(re.escape(o) for o in sorted({o.strip() for o in owners} | set(aliases), key=len, reverse=True))
+    return re.compile(rf"(?i)(?<![A-Za-z0-9._-])(?:{names})/[A-Za-z0-9._-]*[A-Za-z0-9_-]")
+
+
 def check_residual(files: dict[str, str], mapping: dict) -> bool:
     allow = [(re.compile(a["pattern"]), a["why"]) for a in mapping.get("residual_allow", [])]
+    owner_repo = owner_repo_sweep(mapping)
+    if owner_repo is None:
+        print("[4] residual sweep: FAIL, mapping.json has no valid repo_owners (in review.json, a non-empty list of "
+              "the GitHub owners whose repos may be private; rerun discover.py)")
+        return False
     hits: dict[tuple[str, str], list[str]] = defaultdict(list)
     for rel, text in files.items():
         for ln, line in enumerate(text.splitlines(), 1):
@@ -315,6 +338,8 @@ def check_residual(files: dict[str, str], mapping: dict) -> bool:
             for kind in SWEEPS:
                 for m in sweep(kind, line):
                     hits[(kind, m.group(1) if kind == "subscription-id" else m.group(0))].append(f"{rel}:{ln}")
+            for m in owner_repo.finditer(line):
+                hits[("owner-repo", m.group(0))].append(f"{rel}:{ln}")
     unreviewed, allowed = [], Counter()
     for (kind, val), where in sorted(hits.items()):
         if kind == "guid":

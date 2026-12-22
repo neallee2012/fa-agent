@@ -378,7 +378,7 @@ _TEMPLATE = "/work-policy/v1/agent-template"
 _ID = r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}"
 _ROUTINE_DEFINITIONS = re.compile(r"/native-routines/v1/agents/" + _ID + "/definitions(/" + _ID + "(/delete)?)?")
 _PARSED_PREFIXES = ("/team-skills/v1/", "/team-models/v1/", "/team-mcp/v1/", "/team-connectors/v1/",
-                    "/native-groups/v1/", "/native-hitl/v1/", "/work-policy/v1/")
+                    "/native-groups/v1/", "/native-hitl/v1/", "/work-policy/v1/", "/alerts/v1/agents/")
 _IF_MATCH_PREFIXES = ("/team-skills/v1/", "/team-models/v1/")
 _DELEGATION_READ = re.compile(r"/work-policy/v1/conversations/[^/]+/turns/[1-9][0-9]*/delegation")
 _NATIVE_NOT_DISPATCHED_PATHS = frozenset({
@@ -561,6 +561,9 @@ def _raise_service_error(path, status, code):
     if path.startswith(("/team-mcp/v1/", "/team-connectors/v1/")):
         from .team_connectors import API_ERRORS
         _raise_listed(code, API_ERRORS, client_status, status)
+    if path.startswith("/alerts/v1/agents/"):
+        from .alert_bindings import ALERT_BINDING_ERRORS
+        _raise_listed(code, ALERT_BINDING_ERRORS, client_status, status)
     if path.startswith("/native-groups/v1/"):
         from shared_context.native_group_wire import NATIVE_GROUP_ERRORS
         _raise_listed(code, NATIVE_GROUP_ERRORS, status, status)

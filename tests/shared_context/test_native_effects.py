@@ -200,4 +200,94 @@ def test_observation_loss_only_reads_original_progress_and_never_dispatches(loca
             assert retained.status == "pending" and retained.token == original.record.token
 
         client.portal.call(check)
-    assert len(written) == 1 and len(sdk.calls) == 1
+    # The repeated "saved" observation tries its stale ETag once; the store refuses it, so the equal claim keeps the
+    # first write's ETag and nothing is written twice.
+    assert len(written) == (2 if applied == "saved" else 1) and len(sdk.calls) == 1
+
+
+def test_confirmed_writes_send_no_readback_and_an_unchanged_observation_sends_nothing(local_env, monkeypatch):
+    from azure.ai.agentserver.core.storage import FoundryStateStore
+    from shared_context.native_effects import NativeEffects
+
+    sdk = OfflineSdk()
+    runtime = NativeTurnRuntime(IDENTITY, sdk)
+    sent = []
+    for name in ("create_item", "set_item", "get_item"):
+        async def counted(store, key, *args, _name=name, _original=getattr(FoundryStateStore, name), **kwargs):
+            if key.startswith("fx:"):
+                sent.append(_name)
+            return await _original(store, key, *args, **kwargs)
+
+        monkeypatch.setattr(FoundryStateStore, name, counted)
+    with TestClient(create_host(SimpleNamespace(identity=IDENTITY), native_runtime=runtime)) as client:
+        harness = Harness(runtime, sdk, client)
+        assert harness.invoke(submit()).status_code == 202
+        receipt = harness.wait("rid-1", "completed")
+
+        async def check():
+            effects = NativeEffects(runtime, receipt)
+            sent.clear()
+            running = await effects.observe(await effects.reserve("original", {"body": "same"}), {"stage": "running"})
+            assert await effects.observe(running, {"stage": "running"}) is running
+            final = await effects.finish(running, {"text": "original result"})
+            assert sent == ["create_item", "set_item", "set_item"]
+            assert await effects.read("original", {"body": "same"}) == final
+
+        client.portal.call(check)
+
+
+@pytest.mark.parametrize("supplied", ["built", "edited"])
+def test_a_claim_built_or_edited_outside_the_store_is_refused_before_writing(local_env, supplied):
+    from shared_context.native_effects import NativeEffectClaim, NativeEffects
+
+    sdk = OfflineSdk()
+    runtime = NativeTurnRuntime(IDENTITY, sdk)
+    with TestClient(create_host(SimpleNamespace(identity=IDENTITY), native_runtime=runtime)) as client:
+        harness = Harness(runtime, sdk, client)
+        assert harness.invoke(submit()).status_code == 202
+        receipt = harness.wait("rid-1", "completed")
+
+        async def check():
+            effects = NativeEffects(runtime, receipt)
+            running = await effects.observe(await effects.reserve("original", {"body": "same"}), {"stage": "running"})
+            if supplied == "built":
+                claim = NativeEffectClaim(running.record.model_copy(update={"token": "foreign"}), running.etag, True)
+            else:
+                running.record.progress["stage"] = "forged"
+                claim = running
+            with pytest.raises(Problem) as refused:
+                await effects.finish(claim, {"text": "not the original holder"})
+            assert refused.value.body["error"]["code"] == "NATIVE_EFFECT_CONFLICT"
+            stored = await effects.read("original", {"body": "same"})
+            assert stored.status == "pending" and stored.progress == {"stage": "running"}
+
+        client.portal.call(check)
+
+
+def test_a_write_acknowledged_without_an_etag_is_read_back_not_refused(local_env, monkeypatch):
+    from azure.ai.agentserver.core.storage import FoundryStateStore
+    from shared_context.native_effects import NativeEffects
+
+    sdk = OfflineSdk()
+    runtime = NativeTurnRuntime(IDENTITY, sdk)
+    for name in ("create_item", "set_item"):
+        async def unlabelled(store, key, *args, _original=getattr(FoundryStateStore, name), **kwargs):
+            reference = await _original(store, key, *args, **kwargs)
+            return SimpleNamespace(key=key, etag=None) if key.startswith("fx:") else reference
+
+        monkeypatch.setattr(FoundryStateStore, name, unlabelled)
+    with TestClient(create_host(SimpleNamespace(identity=IDENTITY), native_runtime=runtime)) as client:
+        harness = Harness(runtime, sdk, client)
+        assert harness.invoke(submit()).status_code == 202
+        receipt = harness.wait("rid-1", "completed")
+
+        async def check():
+            effects = NativeEffects(runtime, receipt)
+            reserved = await effects.reserve("original", {"body": "same"})
+            assert reserved.fresh and reserved.etag
+            running = await effects.observe(reserved, {"stage": "running"})
+            assert running.etag and running.etag != reserved.etag
+            final = await effects.finish(running, {"text": "original result"})
+            assert final.status == "done" and await effects.read("original", {"body": "same"}) == final
+
+        client.portal.call(check)

@@ -5,8 +5,8 @@ Usage:  python discover.py --src <checkout> [--review review.json] [--mapping ma
                            [--accept-synthetic [GUID_OR_PREFIX ...]]
 
 review.json: keep_guids {guid: reason}, extra_scrub_guids [guid], truncated_prefixes {values: [...]},
-role_context_regex, synthetic_guid_sha256 [sha256], rules, gitleaks_known_false_positives, residual_allow (the
-last four are copied as-is). Writes mapping.json (see scrub_export.py) and candidates.txt (every GUID with its
+role_context_regex, synthetic_guid_sha256 [sha256], rules, gitleaks_known_false_positives, residual_allow, repo_owners
+(the last five are copied as-is). Writes mapping.json (see scrub_export.py) and candidates.txt (every GUID with its
 decision and up to four contexts, for review; git-ignored, never exported).
 
 GUIDs are scrubbed when they occur outside tests/ and are neither kept nor synthetic; test-only GUIDs are
@@ -123,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     mapping["rules"] = review["rules"]
     mapping["gitleaks_known_false_positives"] = review["gitleaks_known_false_positives"]
     mapping["residual_allow"] = review["residual_allow"]
+    mapping["repo_owners"] = review.get("repo_owners", [])
 
     # GUIDs the scrubbed export would still hold besides placeholders and keep_guids: synthetic / test values
     # (and any a prefix scrub produces). verify passes them only once their sha256 is in review.json.

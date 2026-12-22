@@ -13,7 +13,7 @@ from shared_context import native_responses
 from shared_context.behavior_assistant_wire import PROFILE
 from shared_context.behavior_foundry_probe import PROBE_AGENT_ID, PROBE_AGENT_NAME, PROBE_PROJECT_ENDPOINT
 from shared_context.errors import Problem
-from shared_context.native_sdk import NativeSdkExecutor
+from shared_context.native_sdk import NativeSdkExecutor, PINNED_RELEASE_TEXT
 from shared_context.native_turns import NativeTurnRuntime
 from shared_context.responses_probe import PROFILE as PROBE_PROFILE
 from test_native_turns import IDENTITY, local_env
@@ -42,7 +42,7 @@ def assistant_environment(local_env, monkeypatch, tmp_path):
         "FOUNDRY_AGENT_VERSION": IDENTITY.agent_version, "FOUNDRY_AGENT_SESSION_ID": IDENTITY.session_id,
         "FOUNDRY_HOSTING_ENVIRONMENT": "OFFLINE-constructor",
         "FOUNDRY_PROJECT_ENDPOINT": "https://offline.services.ai.azure.com/api/projects/offline",
-        "AGENTSERVER_TASKS_BACKEND": "hosted",
+        "AGENTSERVER_TASKS_BACKEND": "hosted", "FA_SDK_RELEASE": PINNED_RELEASE_TEXT,  # as sync declares it
     }.items():
         monkeypatch.setenv(name, value)
 

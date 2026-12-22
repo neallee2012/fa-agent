@@ -14,10 +14,10 @@ from shared_context.errors import Problem
 from shared_context.native_result_event import ResultEvents
 from shared_context.native_teams_reach import RelayReference, TeamsReach, reach_key
 from shared_context.native_teams_relay import CHAT_PARTITION
-from test_m3_auth import HUMAN_OID, jwk_client, signing_key  # noqa: F401
+from test_m3_auth import HUMAN_OID, jwk_client, signing_key
 from test_native_card_notice_send import REFERENCE, RELAY, URL
-from test_native_hitl import hitl, post  # noqa: F401
-from test_native_hitl_attention import attention, connect, pending, question  # noqa: F401
+from test_native_hitl import hitl, post
+from test_native_hitl_attention import attention, connect, pending, question
 from test_native_hitl_questions import ask
 
 ESSENTIALS = {"alertRule": "cpu-high", "severity": "Sev3"}
@@ -95,7 +95,7 @@ def test_a_long_question_is_quoted_up_to_the_preview_length(bare):
      "沒處理的話，這一步會在台北時間 10-02 17:10 過期。"),
     (lambda c: connect(c, "native-a", c.agent, "rid-one"),
      "助理在台北時間 10-02 17:00 要你完成連線，還在等你處理；這則告警排在後面，處理完才會開始查原因。"
-     "沒處理的話，連線要求會在台北時間 10-02 17:10 過期。")])
+     "沒處理的話，連線要求會在台北時間 10-02 17:09 過期。")])
 def test_an_approval_or_connect_card_ahead_is_named_and_cleared_in_the_workbench(bare, make, said):
     make(bare)
     assert facts_of(bare) == ["告警「cpu-high」（Sev3，觸發）\n\n" + said + "\n\n請到工作台處理。"]

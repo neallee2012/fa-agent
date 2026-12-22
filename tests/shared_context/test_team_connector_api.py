@@ -528,8 +528,10 @@ def test_every_connector_url_has_the_form_foundry_reads_back():
         assert urlsplit(ref.server_url).path, ref.id
 
 
-def test_arm_adds_with_its_own_app_scope_and_asks_before_every_write(connectors):
+@pytest.mark.parametrize("mode", ["public", "private"])
+def test_arm_adds_with_its_own_app_scope_and_asks_before_every_write(connectors, mode):
     c = connectors
+    c.environ["FA_NETWORK_MODE"] = mode
     body = {"schema_version": "fa-team-connector-change-v1", "request_id": "e" * 32, "connector_id": "arm",
             "expected_version": None, "enabled": True, "read_approval": "never", "write_approval": "always",
             "client_secret": SECRET}
@@ -550,7 +552,6 @@ def test_arm_adds_with_its_own_app_scope_and_asks_before_every_write(connectors)
     assert set(entries_by_label["arm_write"]["allowed_tools"]) == {
         "create_or_update_resource_group", "create_or_update_resource", "execute_resource_action",
         "create_deployment", "cancel_deployment"}
-    assert ARM.private_network is False
 
 
 GITHUB_CLIENT_ID = "Iv23liOFFLINE0test01"  # synthetic, in a GitHub App client ID's shape
@@ -583,6 +584,14 @@ def test_github_has_only_its_twenty_read_tools_and_the_entra_connectors_keep_rea
 def test_a_provider_oauth_app_names_both_https_endpoints(endpoints):
     with pytest.raises(ValueError):
         CustomOAuth2(app_setting="FA_CONNECTOR_X_CLIENT_ID", scopes=("offline_access",), **endpoints)
+
+
+def test_private_network_mode_refuses_adding_github(connectors):
+    c = connectors
+    c.environ.update(FA_NETWORK_MODE="private", FA_CONNECTOR_GITHUB_CLIENT_ID=GITHUB_CLIENT_ID)
+    refused = post(c, github_change("b0" * 16))
+    assert refused.status_code == 422 and code(refused) == "TEAM_CONNECTOR_PRIVATE_NETWORK"
+    assert c.foundry.puts == [] and c.foundry.created == []
 
 
 def test_github_adds_one_read_entry_on_the_github_apps_own_endpoints_and_client_id(connectors):

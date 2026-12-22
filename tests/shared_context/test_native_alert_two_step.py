@@ -13,15 +13,15 @@ from shared_context.native_result_event import message_id
 from shared_context.native_result_notice import close_out_message, facts_text, teams_lines
 from test_native_alert_ingress import alert, bind, post, view_of
 from test_native_alert_result_notice import HEADING, START, texts
-from test_native_alert_watch import FACTS, answered, at, saved, suffixes, watched  # noqa: F401
+from test_native_alert_watch import FACTS, answered, at, saved, suffixes, watched
 from test_native_result_notice import WORKBENCH
-from test_native_alert_ingress import alert_api  # noqa: F401
-from test_conversation_transfer_startup import synthetic_standing_v1  # noqa: F401
-from instruction_flow_helpers import instruction_models  # noqa: F401
-from test_m3_auth import jwk_client, signing_key  # noqa: F401
-from test_native_turn_api import native_api  # noqa: F401
-from test_native_routine_api import routine_api  # noqa: F401
-from test_native_responses_api import responses_api  # noqa: F401
+from test_native_alert_ingress import alert_api
+from test_conversation_transfer_startup import synthetic_standing_v1
+from instruction_flow_helpers import instruction_models
+from test_m3_auth import jwk_client, signing_key
+from test_native_turn_api import native_api
+from test_native_routine_api import routine_api
+from test_native_responses_api import responses_api
 
 CAUSE = ("admin@contoso.com 在 2026-12-05 16:54:35（Asia/Taipei）執行 "
          "Microsoft.Compute/virtualMachines/deallocate/action")

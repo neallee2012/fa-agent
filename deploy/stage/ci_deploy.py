@@ -117,6 +117,7 @@ IMAGES = {
     "hosted": ("fa-behavior-assistant-desktop", "Dockerfile.behavior-assistant-desktop"),
     "console": ("fa-web-console", "Dockerfile.web-console"),
     "feed": ("fa-feed-mcp", "Dockerfile.feed-mcp"),
+    "relay": ("fa-teams-relay", "Dockerfile"),  # azd only (deploy/azd/teams.py); stage builds it by hand
 }
 
 
@@ -424,10 +425,11 @@ def build(kind):
         print("feed_app is not in the deployment profile; feed image skipped", file=sys.stderr)
         return
     repository, dockerfile = IMAGES[kind]
+    context = ROOT / "src" / "fa-teams-relay" if kind == "relay" else APP
     tag = f"{STAGE['registry']}/{repository}:{os.environ.get('GITHUB_SHA', 'local')[:12]}"
     run("az", "acr", "login", "--name", STAGE["registry_name"], "--subscription", STAGE["subscription_id"])
     result = subprocess.run(["docker", "build", "--progress=plain", "--platform", "linux/amd64", "-f",
-                             str(APP / dockerfile), "-t", tag, str(APP)], check=False, text=True, capture_output=True)
+                             str(context / dockerfile), "-t", tag, str(context)], check=False, text=True, capture_output=True)
     log = (result.stdout or "") + (result.stderr or "")
     if result.returncode != 0:
         sys.stderr.write(log[-8000:])

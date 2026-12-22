@@ -75,6 +75,8 @@ def install_native_hitl_routes(app, composition, *, environ=None):
         service.detached_executor.hitl = service
     from .native_routine_proposals import RoutineProposalDecisions
     proposals = RoutineProposalDecisions(service, composition, environ=environ)
+    # The Teams relay's allow writes the routine through this same object (native_teams_relay ``_choose``).
+    app.state.routine_proposals = proposals
     router = APIRouter()
     identity = _principal_dependency(composition.verifier)
     from .realtime_push import realtime_publisher

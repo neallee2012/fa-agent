@@ -14,6 +14,7 @@ import pytest
 
 from shared_context.behavior_operations import _write
 from shared_context.behavior_store import ControlChanges, ControlRequest
+from shared_context import native_toolbox
 from shared_context.m2_copilot import ToolFailure
 from shared_context.native_hitl import _Intent
 from shared_context.native_hitl_wire import (
@@ -178,6 +179,43 @@ def test_a_call_without_consent_resends_the_same_call_once_after_one_resume(hitl
     asyncio.run(check())
 
 
+def test_a_connect_card_ends_before_a_longer_human_wait_and_the_next_message_brings_a_fresh_link(hitl, tmp_path):
+    # Ten minutes of link life less the 60 s a remembered link may already be old, however long approvals may wait.
+    hitl.service.wait_seconds.update(background=1800)
+    links, seconds = [], [0.0]
+
+    def fresh_link(body):
+        links.append(f"https://consent.example.test/login?state={len(links) + 1}")
+        message = json.dumps({"errors": [{"name": "a", "error": {"code": "CONSENT_REQUIRED", "message": links[-1]}}]})
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "error": {"code": -32006, "message": message}})
+
+    toolbox = Provider("tools/list", fresh_link)
+    provider = native_toolbox.toolbox_provider(transport=toolbox.transport, clock=lambda: seconds[0])
+
+    async def check():
+        case = setup(hitl, tmp_path, "never", toolbox=toolbox, provider=provider)
+        binding = asyncio.create_task(case.bind())
+        item = (await card(case)).json()["attention"][0]
+        view = readback(hitl, item["item_id"])
+        assert view.consent.expires_at - view.consent.created_at == timedelta(seconds=540)
+        assert view.consent.command.consent.consent_urls == (links[0],)
+        hitl.now += timedelta(seconds=600)
+        seconds[0] += 600
+        assert "Not connected" in (await asyncio.wait_for(binding, 5))["WebIQ-web"].description
+        await case.gate.close()
+
+        case = setup(hitl, tmp_path, "never", toolbox=toolbox, provider=provider, rid="rid-two")
+        binding = asyncio.create_task(case.bind())
+        item = (await card(case)).json()["attention"][0]
+        assert readback(hitl, item["item_id"]).consent.command.consent.consent_urls == (links[1],)
+        assert links[1] != links[0]
+        toolbox.connected = True
+        assert click(hitl, item, request_id="owner-click-two").status_code == 200
+        assert (await binding)["WebIQ-web"].description == "Search the web"
+        await case.gate.close()
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("ending", ["decline", "expired", "turn_closed", "action_changed"])
 def test_a_card_that_cannot_resume_never_resends(hitl, tmp_path, ending):
     toolbox = Provider("tools/call")
@@ -192,7 +230,7 @@ def test_a_card_that_cannot_resume_never_resends(hitl, tmp_path, ending):
         if ending == "decline":
             assert click(hitl, item, "decline").json()["result"]["status"] == "decline"
         elif ending == "expired":
-            hitl.now += timedelta(seconds=86401)
+            hitl.now += timedelta(seconds=600)
             error(click(hitl, item), 410, "NATIVE_HITL_EXPIRED")
         elif ending == "turn_closed":
             assert post(hitl, "/end", NativeHitlEnd(request_id="end-one", turn=case.gate.turn), hitl.agent).status_code == 200
@@ -207,7 +245,7 @@ def test_a_card_that_cannot_resume_never_resends(hitl, tmp_path, ending):
         assert failed.value.public_code == "NATIVE_CONNECTOR_NOT_CONNECTED"
         assert len(toolbox.calls) == 1
         if ending == "expired":
-            hitl.now -= timedelta(seconds=86401)
+            hitl.now -= timedelta(seconds=600)
         await case.gate.close()
         # The model sees only the fixed text: no link, and no generic "authority refused".
         shown = boundary().public_tool_failure("WebIQ-web", failed.value.public_code, failed.value.public_message)
