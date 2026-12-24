@@ -12,6 +12,7 @@ The result text never goes into a log line or into the row: the row keeps only t
 import hashlib
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import Field, model_validator
 
@@ -19,6 +20,7 @@ from .behavior_operations import _parse
 from .behavior_wire import Identifier, WireModel
 from .errors import Problem
 from .native_alert_watch import LINES, TAIPEI, close_out_text, visible
+from .native_hitl_attention import approval_code
 
 # The Activity relay polls one Teams message for at most 280 s from when it received it (src/fa-teams-relay WAIT_SECONDS),
 # which is before the API first sees it, so past ``until`` that message no longer polls.
@@ -47,6 +49,10 @@ ALERT_RESULT_NOTICE_ENV = "FA_ALERT_RESULT_NOTICE"
 ALERT_FAILED = "這次處理沒有完成，請到工作台查看。"
 ALERT_BUSY = "助理當時正忙，這次告警沒有處理。"
 ALERT_WORKBENCH = "工作台："
+# Every ended scheduled turn's result (``FA_NATIVE_HITL_RESULT_NOTICE``).
+# The stop command stands in the heading, so cutting a long result never drops it.
+ROUTINE_HEADING = "排程「{message}」（{at}）的結果（停用請回覆「停用排程 {code}」）："
+ROUTINE_UNDONE = {"failed": "這一輪沒有完成，請到工作台查看。", "busy": "助理當時正忙，這一輪沒有執行。"}
 
 Shape = Literal["full", "summary"]
 # The fields each state keeps; every other optional field is absent. ``shape`` is set once the text is composed and is
@@ -164,11 +170,10 @@ def teams_lines(text):
 
 
 def alert_text(essentials, monitor_condition, reply, workbench_url):
-    """``(text, shape)``: an alert turn's result as its own Teams message. ``essentials`` is the alert's saved
-    ``trigger_data["essentials"]``; ``reply`` is the ended turn as Teams shows it (``ended_reply``), sent as it is."""
-    severity = " ".join(essentials.get("severity", "").split())
-    heading = ALERT_HEADING.format(rule=" ".join(essentials.get("alertRule", "").split()) or ALERT_UNNAMED,
-                                   details="，".join(filter(None, (severity, ALERT_CONDITION[monitor_condition]))))
+    """``(text, shape)``: an alert turn's result as its own Teams message. ``essentials``: ``alert_facts``;
+    ``reply`` is the ended turn as Teams shows it (``ended_reply``), sent as it is."""
+    rule, details = _named(essentials, monitor_condition)
+    heading = ALERT_HEADING.format(rule=rule, details=details)
     if reply.state != "done":
         body, shape = {"failed": ALERT_FAILED, "busy": ALERT_BUSY}[reply.state], "full"
     elif _size(reply.text) <= OPENING_BYTES:
@@ -178,6 +183,19 @@ def alert_text(essentials, monitor_condition, reply, workbench_url):
         body, shape = head + "\n\n" + ALERT_OPENING if head else ALERT_TOO_LONG, "summary"
     text = heading + LINES + teams_lines(body)
     return (text + "\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else text), shape
+
+
+def routine_text(occurrence, message, reply, workbench_url):
+    """``(text, shape)``: a scheduled turn's result as its own Teams message. ``message`` is the routine's instruction,
+    ``occurrence`` its scheduled run, ``reply`` the ended turn as Teams shows it (``ended_reply``)."""
+    at = occurrence.scheduled_for.astimezone(ZoneInfo(occurrence.time_zone)).strftime("%m-%d %H:%M")
+    if reply.state == "done":
+        body = teams_lines(reply.text)
+    else:
+        body = ROUTINE_UNDONE[reply.state] + ("\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else "")
+    return result_text(message, body, workbench_url,
+                       heading=ROUTINE_HEADING.format(message=opening(message), at=at,
+                                                      code=approval_code(occurrence.routine_id)) + "\n")
 
 
 FACTS_HEADING = "告警「{rule}」（{details}）"
@@ -204,7 +222,7 @@ FACTS_RESOURCE_CHARS = 80
 
 def _named(essentials, condition=None):
     """``(rule, details)`` of an alert's saved essentials, as its result heading names them, escaped."""
-    rule = visible(" ".join(str(essentials.get("alertRule", "")).split())[:200]) or ALERT_UNNAMED
+    rule = visible(" ".join(str(essentials.get("alertRule", "")).split())) or ALERT_UNNAMED
     severity = visible(" ".join(str(essentials.get("severity", "")).split())[:32])
     return rule, "，".join(filter(None, (severity, ALERT_CONDITION.get(condition, ""))))
 

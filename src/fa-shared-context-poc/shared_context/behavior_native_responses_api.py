@@ -200,9 +200,9 @@ def submit_native_turn(composition, client, command, capture, *, before_send=Non
     if command.conversation_id is not None and original is None and conversation is None:
         raise Problem(409, "NATIVE_CONVERSATION_MISSING", "the original conversation is required before admitting a follow-up")
     if original is None:
-        from .behavior_native_capture import start_pinned
+        from .behavior_native_capture import readable_by, start_pinned
         # ADR-0009 2d-i: no receipt holds this capture yet, so it names the image of the SID it goes to now.
-        capture = start_pinned(capture, composition.runtime, client.target)
+        capture = readable_by(start_pinned(capture, composition.runtime, client.target), composition.runtime, client.target)
     profile = turn_profile(capture, original=original, conversation=conversation)
     read_only = original is not None and original.status != "accepted"
     platform = (platform_client(composition, client)

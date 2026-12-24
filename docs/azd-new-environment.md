@@ -139,7 +139,7 @@ ACR、CAE、API UAMI（名稱／client ID／principal ID）、Table／備份 sto
   `conversation_defaults` 算出（Responses、全部能力、已批准技能），不從其他 Agent 匯出；只做一次，之後不覆蓋主人的調整。
 - **私人／Team 記憶**：`new_memory_store.py` 建 `poc-team-memory`（選項同 dev／stage，chat 模型用 `FA_DEFAULT_MODEL`），旗標隨 Agent 第一版發布。
 - **Team MCP 含金鑰 connection**：API 身分 project 範圍 Contributor（`infra/azd/api-project-contributor.bicep`）。
-- **`azd down --purge`＋`postdown`**：連 RG 外的 Entra app 與自訂角色一起清，quota 釋放。確認是 `predown` 的環境名稱（備份鎖還在、
+- **`azd down --purge`＋`postdown`**：連 RG 外的 Entra app、Agent 的 Entra 身分與自訂角色一起清，quota 釋放。確認是 `predown` 的環境名稱（備份鎖還在、
   沒設 `FA_CONFIRM_DELETE` 時）和 azd 自己的 `y/N`，2026-10-15 實測約 33 分鐘；見 [README 刪除](../deploy/azd/README.md#刪除)。
 
 仍然手動或選用：

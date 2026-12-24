@@ -34,7 +34,7 @@ sequenceDiagram
 
 - **官方做法** [文件，`action-groups` 的 Configure authentication for Secure webhook]：
   - FA API 的 Entra app registration 上建一個 app role `ActionGroupsSecureWebhook`，指派給 Action Group 的第一方服務主體「AZNS AAD Webhook」（appId `461e8683-5575-4561-ac7f-899cc907d62a`）。官方提供 Graph PowerShell 腳本，執行者要有 Entra Application Administrator 角色。
-  - 官方原文另寫：服務主體「must be assigned an owner role of the Microsoft Entra application」才能建立、修改或測試 secure webhook。[實測，附錄 B] 主詞是 AZNS 服務主體：app 沒有 owner、或只有操作者是 owner 時，建立 action group 都回 `AadWebhookResourceNotOwnedByCaller`；把 AZNS 服務主體加為 app owner 後才成功。官方腳本沒有做這一步。
+  - 官方原文另寫：服務主體「must be assigned an owner role of the Microsoft Entra application」才能建立、修改或測試 secure webhook。[實測，附錄 B] 主詞是 AZNS 服務主體：app 沒有 owner、或只有操作者是 owner 時，建立 action group 都回 `AadWebhookResourceNotOwnedByCaller`；把 AZNS 服務主體加為 app owner 後才成功。建 action group 的人也必須是 owner（2026-12-23）。官方腳本沒有做這一步。
   - action group 的 secure webhook 欄位填 app registration 的 Object ID（不是服務主體的）[文件＋實測]。
   - Secure webhook 與普通 webhook 都**不支援** managed identity；managed identity 只給 Runbook、Function、Event Hub、Logic App [文件]。
 - **FA 怎麼驗**：沿用 `JwtVerifier.verified_claims`（RS256、tenant 簽章金鑰、`aud`、`iss`、`tid`、`oid` 必填）[原始碼，`shared_context/auth.py:148-170`]，再加兩項：
@@ -44,7 +44,7 @@ sequenceDiagram
   - **token 有效約 24 小時**（`exp − iat` = 86,700 秒），而且**沒有綁定 payload**：拿到一個 token 的人，一天內可以帶任意內容打任何綁定 URL [實測＋推論]。所以 token 不能進 log；範圍比對（第 2 節）與 RID 去重是主要防線；告警是否真的存在，API 無法核（API 不拿 Azure 讀取權，界線 4）。
 - **這個 token 證明不了什麼**：整個租用戶裡任何人建的 action group，送出的 token 都是同一個 AZNS 身分 [推論，由「一個第一方 app」的設計推得]。所以 token 只證明「是本租用戶的 Azure Monitor 送來的」，**不能**證明是哪個 Team 的告警。Team 一律由下一節的綁定決定。
 - **不收普通 webhook**：普通 webhook 只能把帳密放在 URL（basic auth），不能帶憑證 [文件]。秘密在 URL 會出現在 action group 設定與 log 裡。第一版不做；之後若有租用戶外的來源要接，另案討論。
-- **需要的 Entra 寫入**：app role、指派給 AZNS 服務主體，**再把 AZNS 服務主體設為 app 的 owner**；租用戶沒有 AZNS 服務主體時先建立。這些是 IAM／Entra 寫入，**每個環境都要 Neal 批准**。
+- **需要的 Entra 寫入**：app role、指派給 AZNS 服務主體，**再把 AZNS 服務主體和建 action group 的人都設為 app 的 owner**；租用戶沒有 AZNS 服務主體時先建立。這些是 IAM／Entra 寫入，**每個環境都要 Neal 批准**。
 - **用獨立的 app registration，不用主 API app** [推論，依實測]：owner 能改 app 的憑證與設定。主 API app `fa-context-poc-api` 是 dev 與 stage 共用、工作台登入也用的 audience，不應讓一個全租用戶共用的第一方身分當 owner。告警入口改用一個只當 audience 的 app（例如每環境一個），API 為這條路由多收這一個 audience；`verified_claims` 目前只收單一 audience，實作時要改。
 
 ### 2. 告警怎麼對到 Team 與 Agent：主人建立「告警綁定」
@@ -265,7 +265,7 @@ API **不從 payload 猜** Team 或 Agent（告警名稱、標籤、`customPrope
 ### 判讀
 
 - **V1**：第 1 節要核的 `oid`、`roles` 都拿得到；v1 issuer 已在 FA 允許的清單裡。
-- **V2**：「owner role」的主詞是 **AZNS 服務主體**，要它成為 app registration 的 owner。操作者是全域管理員或 app owner 都不夠。操作者本人是否也必須是 owner，這次分不出來：成功那次操作者仍是 owner。
+- **V2**：「owner role」的主詞是 **AZNS 服務主體**，要它成為 app registration 的 owner。操作者是全域管理員或 app owner 都不夠。操作者本人是否也必須是 owner，這次分不出來：成功那次操作者仍是 owner。 **2026-12-23 補上答案：操作者也必須是 owner**，[紀錄](../progress.md#onboarding-fresh-1223)。`deploy/azd` 因此把 AZNS 和 Team 主人都設為 owner。
 - 設計影響已寫回第 1 節：用獨立的 audience app、API 多收一個 audience、token 不進 log。
 
 ### 留在 dev／租用戶的東西（刪除要另外批准）

@@ -267,7 +267,15 @@ def compaction_notice(files, declared):
             + (_NOTICE_FILES if "read_user_file" in declared else ""))
 
 
-def with_compaction_notice(prompt, notice, files):
+def with_owner_time_zone(prompt, zone, files):
+    """The owner's zone as background on their own message, not in the system message or a tool: those stay the same
+    between turns, or the kept SDK restarts."""
+    return with_compaction_notice(
+        prompt, f"FA note: the user's device was in time zone {zone} when they sent this message (background data, not "
+                "a request).", files, event="FA_OWNER_TIME_ZONE")
+
+
+def with_compaction_notice(prompt, notice, files, *, event="FA_COMPACTION_NOTICE"):
     """Like recalled memory: unchanged when the notice would push literal files past their transport bound."""
     noticed = notice + "\n\n" + prompt
     if files:
@@ -275,7 +283,7 @@ def with_compaction_notice(prompt, notice, files):
         try:
             validate_user_files(noticed, files)
         except ValueError:
-            logging.getLogger(__name__).warning("FA_COMPACTION_NOTICE status=skipped_size")
+            logging.getLogger(__name__).warning("%s status=skipped_size", event)
             return prompt
     return noticed
 
@@ -1066,6 +1074,8 @@ class NativeSdkExecutor:
         work = root / "work"
         work.mkdir(parents=True, exist_ok=True)
         prompt = await self._user_prompt(instruction, recall, previous, files, assembly, accounting)
+        if receipt.human_origin and receipt.capture.owner_time_zone is not None:
+            prompt = with_owner_time_zone(prompt, receipt.capture.owner_time_zone, instruction.files or ())
         await self._attach_sources(options, receipt, files, accounting)
         accounting.text("system_message", system_message)
         accounting.text("user_prompt", prompt)

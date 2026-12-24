@@ -295,6 +295,18 @@ class NativeRoutineDefinition(NativeRoutineChange):
         return material_digest(self)
 
 
+def routine_disable_change(definition):
+    """The owner's disable of the exact version they saw. The request ID comes from that version, so the workbench and
+    Teams write one new version between them however often either resends it."""
+    from .behavior_native_turn_wire import material_digest
+    version_id = definition.request_id
+    data = definition.model_dump(mode="json", include=set(NativeRoutineChange.model_fields))
+    return NativeRoutineChange.model_validate_json(json.dumps({
+        **data, "request_id": material_digest({
+            "kind": "fa-console-routine-disable-v1", "routine_id": definition.routine_id, "version_id": version_id}),
+        "expected_version_id": version_id, "enabled": False}))
+
+
 class NativeRoutineView(WireModel):
     definition: NativeRoutineDefinition
     definition_sha256: Digest

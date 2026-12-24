@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import contextvars
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -23,8 +24,8 @@ from shared_context.behavior_delivery import _Payload
 from shared_context.behavior_inbox import INBOX_CHANNEL_ID, INBOX_VERSION
 # This bridge decodes the ADR-0009 phase 2c notice kinds; the API adds them (and clears the slot) only when told.
 from shared_context.behavior_native_turn_wire import (
-    NOTICE_KINDS_HEADER, NOTICE_KINDS_VERSION, ROLLBACK_NOTICE_HEADER, ROLLBACK_NOTICE_VERSION, UPGRADE_VETOED_HEADER,
-    UPGRADE_VETOED_VERSION, UPGRADE_WAITING_HEADER, UPGRADE_WAITING_VERSION)
+    NOTICE_KINDS_HEADER, NOTICE_KINDS_VERSION, OWNER_TIME_ZONE_HEADER, ROLLBACK_NOTICE_HEADER, ROLLBACK_NOTICE_VERSION,
+    UPGRADE_VETOED_HEADER, UPGRADE_VETOED_VERSION, UPGRADE_WAITING_HEADER, UPGRADE_WAITING_VERSION)
 from shared_context.behavior_operations import control_key
 
 
@@ -428,11 +429,17 @@ def _check_origin(url, origin, path):
            and path.startswith("/") and not path.startswith("//") and "?" not in path and "#" not in path)
 
 
+# The page's own time zone for the browser request being handled (``bridge.note_time_zone``); the API checks it.
+request_time_zone: contextvars.ContextVar[str | None] = contextvars.ContextVar("fa_console_time_zone", default=None)
+
+
 def _request_headers(token, if_match):
+    zone = request_time_zone.get()
     return {"Authorization": "Bearer "+token, "Content-Type": "application/json",
             "Accept-Encoding": "identity", NOTICE_KINDS_HEADER: NOTICE_KINDS_VERSION,
             UPGRADE_WAITING_HEADER: UPGRADE_WAITING_VERSION,
             ROLLBACK_NOTICE_HEADER: ROLLBACK_NOTICE_VERSION, UPGRADE_VETOED_HEADER: UPGRADE_VETOED_VERSION,
+            **({} if zone is None else {OWNER_TIME_ZONE_HEADER: zone}),
             **({} if if_match is None else {"If-Match": if_match})}
 
 

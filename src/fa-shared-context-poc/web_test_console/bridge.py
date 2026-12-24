@@ -7,6 +7,7 @@ from __future__ import annotations
 from contextlib import asynccontextmanager, closing, contextmanager
 from dataclasses import dataclass
 import json
+import re
 from pathlib import Path
 import secrets
 import sqlite3
@@ -16,9 +17,11 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from shared_context.behavior_native_turn_wire import OWNER_TIME_ZONE_HEADER
+
 from .adapter import (
     CliTokenProvider, ConsoleConfig, SteadyConsoleConfig, ConsoleError, PullAdapter, TokenVault,
-    canonical, now_utc, require, sha, strict_json,
+    canonical, now_utc, request_time_zone, require, sha, strict_json,
 )
 from .standing import StandingConsoleConfig
 from .pull_continuation import PullContinuationSidecar
@@ -1170,6 +1173,12 @@ def check_browser_request(request, boundary):
                 "LOCAL_REQUEST_DENIED" if remote is None else "REMOTE_SESSION_CHANGED", 403)
 
 
+def note_time_zone(headers):
+    """Keep the page's time zone for this request's API calls; anything but one plain name is left out, never refused."""
+    values = headers.getlist(OWNER_TIME_ZONE_HEADER)
+    request_time_zone.set(values[0] if len(values) == 1 and re.fullmatch(r"[A-Za-z0-9_+/\-]{1,64}", values[0]) else None)
+
+
 def check_write_request(request, boundary):
     # The one non-JSON write: a raw file upload (ADR-0013), a PUT with an octet-stream body.
     upload = request.method == "PUT" and is_file_upload(request.url.path)
@@ -1217,6 +1226,7 @@ async def require_empty_body(request):
 
 async def admit_request(request, boundary, console, onboarding):
     check_browser_request(request, boundary)
+    note_time_zone(request.headers)
     if request.method != "GET":
         check_write_request(request, boundary)
         if not takes_input(request.url.path, console, onboarding):

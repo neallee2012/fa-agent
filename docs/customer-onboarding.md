@@ -2,9 +2,9 @@
 
 照這份手冊做完，你的訂閱裡會有一套 FA（Foundry Agents，代管 AI 助理平台）。Azure Monitor 告警觸發時，助理會自己查原因，把結果送到你的 Teams。需要改 Azure 資源時，助理會先送一張批准卡等你按。
 
-> **先看這三點（2026-12-22）**
+> **先看這三點（2026-12-24）**
 >
-> - 這條流程**還沒有人在一個全新環境從頭到尾走過一次**。各段驗過的範圍見[還沒有驗過的事](#never-run)。
+> - 這條流程在一個 `public` 全新環境跑到告警結案一次（2026-12-23～24）。**限縮權限的同意帳號和 `private` 還沒有驗過。**各段驗過的範圍見[還沒有驗過的事](#never-run)。
 > - `azd` 會建好 Teams 和告警需要的 FA 設定。人要做的是 ARM 的 Entra app、Teams 的第一則訊息、連線同意、skill、告警綁定和 Azure 的告警規則。
 > - 環境建好後，不跑告警也會計費，估算見 [README](../README.md) 的「費用」。每個開始處理的告警會跑助理回合，另有模型費用。先只接一條測試用的告警規則。
 
@@ -128,7 +128,7 @@ az role assignment list --assignee "<同意帳號的 UPN>" --all --include-group
 
 **誰**：Team 主人，用部署時的同一個帳號。
 
-1. 在 Teams 開「Apps」，到「Your agents」加入 `FA <環境名稱> A`。
+1. 在 Teams 左側按「…」（檢視更多應用程式），從清單打開 `FA <環境名稱> A`。清單裡沒有時，到「Apps」的「Your agents」加入。
 2. 在**個人聊天**傳一句「你好」。
 3. 出現登入卡時，完成登入，再傳一次。
 
@@ -156,10 +156,13 @@ az role assignment list --assignee "<同意帳號的 UPN>" --all --include-group
    ```
 
 3. 主人在**工作台**和助理 A 開新對話，傳「列出 `<資源群組>` 裡的資源」。對話會出現「需要連線」卡。
-4. 開卡上的連結，用步驟 2 的**同意帳號**登入。瀏覽器已登入主人帳號時，用無痕視窗。卡片 9 分鐘內有效，過期就再傳一次訊息拿新的卡。
+4. 卡上可能有兩個按鈕（1/2、2/2）。在按鈕上按右鍵，選**在無痕視窗開啟**，每一個都用步驟 2 的**同意帳號**登入。用平常的視窗開，瀏覽器可能直接沿用主人帳號，助理就會拿到主人的全部權限，畫面也不會提醒。卡片 9 分鐘內有效，過期就再傳一次訊息拿新的卡。
 5. 回到對話，按「我連好了，繼續」。
 
-**讀回**：助理列出的資源和 `az resource list -g <資源群組> --subscription $sub -o table` 一致。
+**讀回**：兩件事都要對。
+
+- 助理列出的資源和 `az resource list -g <資源群組> --subscription $sub -o table` 一致。
+- 確認連到的是同意帳號。請 Entra 管理員到 Entra 的「登入記錄」，用 ARM app 的 client ID 篩選，使用者要是同意帳號。工作台不會顯示連到哪個帳號。不是同意帳號時，先不要往下做：助理會一直有那個帳號的權限。先在「Connectors」停用 Azure，再請 Entra 管理員撤銷 ARM app 的權限，因為停用不會撤銷授權。撤銷後換帳號重連的步驟還沒有驗過。
 
 **跳過會怎樣**：告警回合和 Teams 回合**都不會出「需要連線」卡**。沒有先在工作台同意，告警來的時候助理就沒有 ARM 工具，只能根據告警內容回覆。同意是每位助理各自的。Teams 只接助理 A，所以要在助理 A 上做。
 
@@ -218,12 +221,26 @@ az role assignment list --assignee "<同意帳號的 UPN>" --all --include-group
 
 **誰**：訂閱 Owner，或在該資源群組有 Contributor 的人。
 
-1. 主人執行 `azd env get-value FA_ALERT_APP_OBJECT_ID`，把印出的值交給你。
+1. 主人執行 `azd env get-value FA_ALERT_APP_OBJECT_ID`，把印出的值交給你。你不是 Team 主人時，要先成為告警 app 的擁有者，否則 Azure 不讓你建：
+
+   ```powershell
+   # 你執行這一行，把印出的值交給主人
+   az ad signed-in-user show --query id -o tsv
+   # 主人執行這一行
+   az ad app owner add --id (azd env get-value FA_ALERT_APP_OBJECT_ID) --owner-object-id "<上一行印出的值>"
+   ```
+
+   你裝的是 `v2026.12.22-75` 時，主人還不是擁有者，跑第二行會失敗，主人自己要建時也一樣。改由主人把第 1 項的值交給 Entra 管理員，請管理員執行下面這行。之後的版本會自動加入主人。
+
+   ```powershell
+   az ad app owner add --id "<FA_ALERT_APP_OBJECT_ID 的值>" --owner-object-id "<要建 action group 的人的 Object ID>"
+   ```
+
 2. Azure 入口網站 →「Monitor」→「Alerts」→「Action groups」→ 新增。動作類型選「Secure Webhook」：
    - **Object ID**：第 1 項的值。
    - **URI**：步驟 7 複製的 webhook 網址。
    - **common alert schema**：選 **Yes**。
-3. 建一條測試用的 metric 規則，指到一台可以停機的測試 VM。規則和 VM 都要在步驟 7 填的資源群組裡：
+3. 建一條測試用的 metric 規則，指到一台可以停機的測試 VM。規則和 VM 都要在步驟 7 填的資源群組裡。要新建 VM 時，先用 `az vm list-skus -l <區域> --size Standard_D2 -o table` 看你的訂閱能用哪些大小。VM 開機至少 5 分鐘後再建規則：剛開機的第一分鐘，實測這個指標是 0.5，規則可能誤觸發，並開一個付費回合。
 
    ```powershell
    az monitor metrics alert create --subscription $sub -g "<資源群組>" -n fa-first-alert `
@@ -274,14 +291,33 @@ python deploy/azd/onboarding_check.py
 **讀回**：三件事都看到，才算完成。
 
 - Teams 收到以「告警「fa-first-alert」」開頭的結果，內容有證據。
-- 按「允許」後，`az vm get-instance-view --ids "<VM resource ID>" --query "instanceView.statuses[1].displayStatus" -o tsv` 印出 `VM running`。以這個結果為準，不要只看助理的回報。
+- 按「允許」後，等一兩分鐘，`az vm get-instance-view --ids "<VM resource ID>" --query "instanceView.statuses[1].displayStatus" -o tsv` 印出 `VM running`。以這個結果為準。助理送出啟動後不一定等得到結果，可能回報「還沒確認恢復」。
 - 規則解除後，Teams 收到結案通知。
 
 **跳過會怎樣**：正式告警第一次來時，你才會發現哪一步沒做對。
 
 一個綁定一次只處理一則告警。前一則還沒結束時，新的告警會記下來，但不會另開一個回合。
 
-**測完以後**：不再測時，停用 `fa-first-alert` 規則和步驟 7 的綁定。整套不用時，先讀 [azd 說明的刪除段落](../deploy/azd/README.md#刪除)再刪環境。告警規則、action group、測試 VM 和同意帳號不在 `azd` 的環境裡，要另外刪。
+**測完以後**：不再測時，停用 `fa-first-alert` 規則和步驟 7 的綁定。整套不用時，先讀 [azd 說明的刪除段落](../deploy/azd/README.md#刪除)再刪環境。這些不在 `azd` 的環境裡，要另外刪：
+
+- 告警規則、action group 和測試 VM。
+- 步驟 2 建的 ARM Entra app 和同意帳號，以及同意帳號的角色指派。
+- Teams 裡的 `FA <環境名稱> A`，由主人解除安裝。
+- Agent 的 Entra 身分：`public` 環境用 `v2026.12.22-75` 拆除會留下它們，照刪除段落的指令手動刪。之後的版本會自動刪。
+
+<a id="teams-routines"></a>
+## 之後：只用 Teams 管理排程
+
+`FA_ENABLE_TEAMS` 開著時，主人不開工作台也能請助理定期做事。`v2026.12.22-75` 可以在 Teams 建立和批准；每一輪都送結果，以及在 Teams 停用，要之後的版本才有。只有助理 A 接了 Teams，其他助理的排程請在工作台管理。
+
+| 要做什麼 | 在個人聊天怎麼做 |
+|---|---|
+| 建立 | 用一句話請助理排程，寫明時間和時區，例如「每天 09:00（台北時間）檢查 `<資源群組>` 的 VM 狀態」 |
+| 批准 | 核對批准卡上的時間、時區和內容，再按「允許」。沒按就不會建立 |
+| 看結果 | 每一輪結束後，結果會送到這個聊天。沒收到時，到工作台的對話選單看「排程」；送不出去的通知只重試幾次 |
+| 停用 | 傳「停用排程」列出生效中的排程和代碼，再傳「停用排程 <代碼>」 |
+
+每一輪都是一個付費回合。升級到會送結果的版本後，**既有的排程也會開始把結果送到主人的 Teams**，不需要的先停用。
 
 <a id="private-egress"></a>
 ## `private` 的出站放行清單
@@ -350,7 +386,7 @@ az containerapp logs show -g "rg-<環境名稱>" -n (azd env get-value FA_API_AP
 | 管理員已執行 `alert-app-admin.ps1`，部署仍停在同一處 | 主人的帳號讀不到應用程式設定 | 請管理員給主人 Directory Readers，再重跑 |
 | Teams 傳訊息後完全沒反應 | relay 送不出回覆，或 FA API 拒絕 relay | `private` 先查 `smba.trafficmanager.net`，再跑步驟 9 |
 | Teams 能聊天，但收不到告警結果或批准卡 | 主人沒在個人聊天傳過訊息 | 做步驟 4 第 2 項，再跑步驟 9 |
-| 建 action group 出現 `AadWebhookResourceNotOwnedByCaller` | Azure Monitor 不是告警 app 的擁有者 | 看步驟 9 的「告警 app 的 owner」。`沒過` 時重跑 `azd deploy`，它會補上。`通過` 時改用入口網站建立；作者曾遇到 `az` 指令仍回這個錯誤 |
+| 建 action group 出現 `AadWebhookResourceNotOwnedByCaller` | 你或 Azure Monitor 不是告警 app 的擁有者。入口網站的 Object ID 選單也只列出你擁有的 app | 先由主人重跑 `azd deploy`，它會補上 Azure Monitor；`v2026.12.22-75` 之後的版本也會補上主人。建的人還不是擁有者時，做步驟 8 第 1 項。兩者都已是擁有者，`az` 仍回這個錯誤時，改用入口網站建立 |
 | 告警觸發了，助理沒有動 | FA 拒絕了通知 | 在 API log 找 `FA_ALERT_SOURCE_DENIED reason=`：`missing` 是網址錯，`inactive` 是綁定停用，`sender` 是告警 app 的角色不對，`agent` 是綁定的助理已不能用。沒有這行時，查規則和資源是否在綁定的範圍裡 |
 | 助理查了原因，但沒有出批准卡 | 指示沒有允許這個變更、助理判斷停機是刻意的，或同意帳號只有 Reader | 改步驟 7 的指示，或步驟 2 的角色 |
 | 助理的 ⚙ 裡看得到「告警」，但顯示「這個環境還沒開放告警入口」 | `FA_ENABLE_SRE` 沒有部署 | 做步驟 3 |
@@ -360,19 +396,21 @@ az containerapp logs show -g "rg-<環境名稱>" -n (azd env get-value FA_API_AP
 <a id="never-run"></a>
 ## 還沒有驗過的事
 
-**整條流程沒有在全新環境從頭到尾跑過。** 下面三樣只有離線測試，沒有在 Azure 上當成一條流程跑過：
+**2026-12-23～24 用公開版 `v2026.12.22-75` 在一個 `public` 的全新環境走完步驟 3 到 10，到告警結案**（[紀錄](progress.md#onboarding-fresh-1223)）。第一次 `azd up` 之前就設好三個值。步驟 8 第一次失敗，手動補上告警 app 的擁有者後才通過，之後的版本由 `azd` 自動補。步驟 5 登入的是部署的管理員，所以只限資源群組權限的同意帳號還沒有驗過；無痕視窗和核對登入記錄是事後補的，還沒有照著做過。下面兩樣只有離線測試：
 
-- `FA_ENABLE_TEAMS`、`FA_ENABLE_SRE` 和 `FA_CONNECTOR_ARM_CLIENT_ID`，包括在第一次 `azd up` 之前就設好。
-- `alert-app-admin.ps1`。由管理員建告警 app 時，建 action group 的人要不要也是它的擁有者，還不知道。
+- `alert-app-admin.ps1`。
 - 助理版本失敗後重跑、自動建下一個版本。
 
 工作台的「告警」分頁在作者的 dev 環境用過（2026-12-22）：建立綁定、停用綁定都成功，Azure 的測試通知也送得到畫面上的 webhook 網址。那則通知帶的是假資源，FA 照設計回 403。
 
-安裝檢查在作者的 dev 和 stage 環境唯讀跑過。azd 環境和 `private` 只有離線測試。
+安裝檢查在作者的 dev 和 stage 環境唯讀跑過，2026-12-23 也在 `public` 的 azd 環境跑過。`private` 只有離線測試。
+
+「只用 Teams 管理排程」的四步，2026-12-23 在作者的 dev 環境走通一次（[紀錄](progress.md#routine-teams-dev-1223)），沒有在 `azd` 裝的環境跑過。結果通知只收過一次成功的；沒做完、助理太忙、出過批准卡的那幾種，只有離線測試。
+
+拆除時自動刪除 Agent 的 Entra 身分，只有離線測試；2026-12-24 那次是手動刪的。
 
 這些也沒有在客戶環境跑過：
 
-- 告警到結案的整段流程。它只在作者的 stage 環境跑過（[紀錄](adr/0028-sre-as-application.md#step2b-stage-1214)）。
 - Azure Monitor 的告警送進 `private` 環境。
 - 在 `private` 使用只限資源群組權限的同意帳號。測過的是訂閱 Owner 帳號。
 - ARM connector 經過防火牆出站。測過的只有 NSG。
@@ -383,9 +421,9 @@ az containerapp logs show -g "rg-<環境名稱>" -n (azd env get-value FA_API_AP
 
 ## Verified against
 
-- 程式基準：`origin/main` `c249c709`。
-- 已讀程式：`deploy/azd/fa_azd.py`（`preprovision`、`deploy`、`upgrade`、`window_ip`）、`teams.py`、`sre.py`、`alert-app-admin.ps1`、`profile.py`（`build`）、`onboarding_check.py`、`deploy/stage/seed_agents.py`；`infra/shared-context/foundation.bicep`；`src/fa-shared-context-poc/` 的 `shared_context/native_alerts.py`、`behavior_native_capture.py`、`native_hitl_wire.py`，以及 `web_test_console/index.html`、`alert_bindings.py`。
-- 實際驗證：連結、錨點與 PowerShell 語法。步驟 5 查 redirect URI 的兩行，2026-12-22 在作者的 dev 環境唯讀跑過。沒有執行本頁任何會寫入 Azure 或 Entra 的指令。
+- 程式基準：`origin/main` `30e0f711`（2026-12-24 重核 `c249c709` 之後的差異：告警 app 擁有者、拆除、Teams 排程；其他段落沿用 `c249c709` 的核對）。
+- 已讀程式：`deploy/azd/fa_azd.py`（`preprovision`、`deploy`、`upgrade`、`window_ip`）、`teams.py`、`sre.py`、`alert-app-admin.ps1`、`profile.py`（`build`）、`onboarding_check.py`、`deploy/stage/seed_agents.py`；`infra/shared-context/foundation.bicep`；`src/fa-shared-context-poc/` 的 `shared_context/native_alerts.py`、`behavior_native_capture.py`、`native_hitl_wire.py`、`native_teams_relay.py`（`_stop_routine`）、`native_result_notice.py`（`routine_text`），以及 `web_test_console/index.html`、`alert_bindings.py`。
+- 實際驗證：連結、錨點與 PowerShell 語法。步驟 5 查 redirect URI 的兩行，2026-12-22 在作者的 dev 環境唯讀跑過。2026-12-23～24 照本頁在全新環境跑過，範圍見[還沒有驗過的事](#never-run)。
 - 證據與限制：`private` 的實測來自 2026-12-15 與 12-16 的測試環境，兩個都已拆除。12-15 的原始紀錄沒有放進 repo。步驟 7 關於測試 VM 的指示，依據是 dev 的實測（[ADR-0028](adr/0028-sre-as-application.md)）。
 - 官方來源（2026-12-22 查閱，括號是頁面更新日）：
   - [1] [Foundry 虛擬網路](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/virtual-networks)（2026-12-16）

@@ -1,10 +1,11 @@
-"""An owner's allow on a routine approval card writes that card's one definition (daily or interval) before the
-decision is recorded.
+"""An owner's allow on a routine approval card writes that card's one definition (daily or interval) in the same
+transaction as the decision.
 
 The assistant only drafts (``propose_routine`` raises the existing approval card); nothing it says and no chat reply
 counts as approval. The write happens only in the owner's own ``/decisions`` request, as that owner, from the card's
 saved draft. Its IDs come from the card, so a resent decision reads the same definition back instead of writing a
-second one, and a decision is recorded only after the definition is saved.
+second one. Both are saved or neither is: an allow that loses its card (a deny, the deadline, the turn's end) leaves no
+schedule.
 """
 
 from .errors import Problem
@@ -21,18 +22,19 @@ class RoutineProposalDecisions:
         return (routine_proposals_enabled(self.environ) and routine_clock_enabled(self.environ)
                 and configured_native_turns())
 
-    def before(self, principal, command):
-        """Runs in the owner's decision request before it is recorded; other cards and choices pass unchanged."""
+    def publication(self, principal, command):
+        """The definition write ``(read set, changes)`` that ``NativeHitlService.submit`` adds to this decision's
+        transaction, or None: other cards and choices, and an already saved definition, add nothing."""
         if command.choice != "allow_once" or self.hitl.category(command.pending_id) != "routine":
-            return
+            return None
         view = self.hitl.read(principal, command.pending_id)
         if view.decision is not None:
             # The first recorded decision replays, or refuses a different one, without another write.
-            return
+            return None
         if not self.enabled():
             raise Problem(409, "NATIVE_ROUTINE_PROPOSALS_DISABLED",
                           "routine proposals need native routines, the API clock and native turns")
-        # The decision's own checks, made before the write so a refused decision leaves no schedule behind.
+        # The decision's own checks, made first so a refused decision reads as itself, not as a routine error.
         if view.approval.pending_digest != command.pending_digest:
             raise Problem(409, "NATIVE_HITL_ACTION_CHANGED", "the decision must bind the original complete pending action")
         if view.status != "pending":
@@ -49,5 +51,7 @@ class RoutineProposalDecisions:
         from .behavior_native_turn_api import configured_native_turns
         from .native_routines import NativeRoutineService
         action = view.pending.command.action
-        NativeRoutineService(self.composition, enabled=configured_native_turns()).publish(
+        # Every Agent of the Team shares one Table partition and guard, so one transaction can hold both writes.
+        _, request, changes = NativeRoutineService(self.composition, enabled=configured_native_turns()).publication(
             principal, action.call.agent_id, routine_proposal_change(action, view.pending.pending_id))
+        return None if request is None else (request.read_set, changes)

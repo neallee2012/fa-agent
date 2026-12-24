@@ -14,6 +14,7 @@ from test_native_alert_ingress import (
 from test_native_alert_result_notice import notified, texts
 from test_native_alert_watch import at, saved, seed
 from shared_context.native_alert_watch import WINDOW_ENV
+from shared_context.native_result_notice import close_out_message
 from test_conversation_transfer_startup import synthetic_standing_v1
 from instruction_flow_helpers import instruction_models
 from test_m3_auth import jwk_client, signing_key
@@ -218,6 +219,16 @@ def test_a_refusal_before_sending_closes_a_generic_event_like_an_alert(generic):
     assert alert_turns(case) == {}
     current = view(case, binding_id)
     assert current["in_flight"] is None and current["unopened"][-1]["reason"] == "refused"
+    assert current["unopened"][-1]["alert_rule"] == "INC-1"
+
+
+@pytest.mark.parametrize("fields,name", [({"correlation_id": "INC-7"}, "INC-7"), ({}, "ticket-1")])
+def test_the_result_message_names_a_generic_event_by_its_correlation_id_or_id(generic, fields, name):
+    case = notified(generic)
+    rid = send(case, bind_senders(case), event(**fields)).json()["request_id"]
+    case.remote.completed(rid)
+    case.clock.tick()
+    assert texts(case)[-1].startswith(f"告警「{name}」（觸發）處理結果：")
 
 
 def test_trigger_data_stays_within_the_bound_whatever_the_event_sizes():
@@ -236,6 +247,19 @@ def test_trigger_data_stays_within_the_bound_whatever_the_event_sizes():
         data = event_trigger_data(source, received, unopened)
         assert _size(data) <= TRIGGER_DATA_BYTES and store_stable(data)
         assert data["event"]["id"] == worst
+
+
+def test_a_generic_events_watch_keeps_its_name_for_the_close_out_and_no_rule_to_match(watched_generic):
+    from types import SimpleNamespace
+
+    case = watched_generic
+    binding_id = bind_senders(case)
+    rid = send(case, binding_id, event(correlation_id="INC-1")).json()["request_id"]
+    alerts = case.clock.alerts
+    watch = alerts._cards_raised(alerts._intent(rid), SimpleNamespace(agent_id=view(case, binding_id)["binding"]["agent_id"]),
+                                 ("a" * 64,))
+    assert watch.alert_rule == "" and close_out_message(watch.model_copy(update={"state": "expired"}), "").startswith(
+        "告警「INC-1」\n\n狀態：")
 
 
 # With the watch and the Teams result on (ADR-0023): opened, fixed, resolved, then reopened as a new event.

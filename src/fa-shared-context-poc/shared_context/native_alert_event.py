@@ -43,7 +43,7 @@ def event_trigger_data(event, received_at, unopened):
 def event_delivery(event, received_at):
     """A new event, named by its ``id``; it happened when FA received it."""
     return AlertDelivery(
-        alert_id=event.id, condition="Fired", fired_at=received_at, title=_clip(event.correlation_id or ""), rule="",
+        alert_id=event.id, condition="Fired", fired_at=received_at, title=_clip(event.correlation_id or event.id), rule="",
         payload_sha256=material_digest({"event": event.model_dump(mode="json")}),
         trigger_data=lambda unopened: event_trigger_data(event, received_at, unopened), retry_when_busy=True)
 

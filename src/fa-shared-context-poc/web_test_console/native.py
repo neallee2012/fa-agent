@@ -836,9 +836,11 @@ class NativeInstructionControl:
             # Rows the previous head wrote have no routine_id in their intent; their finished receipt still names it.
             receipt = saved.get("native_receipt")
             routine_id = routine.get("routine_id") or (receipt and receipt["routine"]["occurrence"]["routine_id"])
+            # An alert turn is a routine run too; only its receipt says which (an unfinished row reads as a routine's).
+            alert = bool(receipt and receipt["routine"].get("alert"))
             runs[value["thread_id"]] = {
                 "routine_id": routine_id, "scheduled_for": routine["scheduled_for"], "local_time": local,
-                "label": f"排程 {local}：{value['label']}"}
+                "label": f"{'告警' if alert else '排程'} {local}：{value['label']}", **({"alert": True} if alert else {})}
         return runs
 
     def threads(self, selected=None, values=None):
@@ -866,8 +868,10 @@ class NativeInstructionControl:
             kept = [{key: run[key] for key in ("thread_id", "scheduled_for", "local_time")}
                     for index, run in enumerate(ordered)
                     if index >= len(ordered) - ROUTINE_THREADS or run["thread_id"] == selected]
-            listed.append({"thread_id": latest["thread_id"], "label": f"排程：{latest['label']}", "routine": {
-                "routine_id": routine["routine_id"], "label": latest["label"], "runs": kept}})
+            alert = "alert" in runs[latest["thread_id"]]
+            listed.append({"thread_id": latest["thread_id"], "label": f"{'告警' if alert else '排程'}：{latest['label']}",
+                           "routine": {"routine_id": routine["routine_id"], "label": latest["label"], "runs": kept,
+                                       **({"alert": True} if alert else {})}})
         listed.sort(key=lambda entry: datetime.fromisoformat(entry["routine"]["runs"][-1]["scheduled_for"]), reverse=True)
         return [value for value in values if value["thread_id"] not in runs] + listed
 

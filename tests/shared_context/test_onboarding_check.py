@@ -291,7 +291,8 @@ BROKEN = {
     "告警 app 的 app role": [
         lambda a: edit(a, ASSIGNED, value=[{"principalId": "someone", "appRoleId": ROLE}]),
         lambda a: a.answers[APPS]["value"][0].update(appRoles=[])],
-    "告警 app 的 owner": [lambda a: edit(a, OWNERS, value=[{"id": "someone"}])],
+    "告警 app 的 owner": [lambda a: edit(a, OWNERS, value=[{"id": "someone"}]),
+                      lambda a: edit(a, OWNERS, value=[{"id": AZNS}])],
     "action group 指到綁定": [
         lambda a: a.receiver(objectId=APP_SP), lambda a: a.receiver(useAadAuth=False),
         lambda a: a.receiver(tenantId=RELAY),

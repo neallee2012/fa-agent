@@ -79,6 +79,19 @@ def pinned_to(capture, build):
     return capture.model_copy(update={"sdk_start_code_sha256": build})
 
 
+def readable_by(capture, runtime, target):
+    """``capture`` without the owner's time zone unless ``target``'s version runs this API's own build: an older image
+    refuses a field it does not know. Only ``submit_native_turn`` calls it, for an RID no receipt holds; an unknown
+    build counts as older. So the field starts by itself once the Agent is updated. This covers what is sent, not what
+    is already stored: an image older than the field cannot read a turn saved with it (README#owner-time-zone)."""
+    if capture.owner_time_zone is None:
+        return capture
+    from .behavior_agent_versions import deployed_build, hosted_build
+    if hosted_build(runtime, target) == deployed_build(runtime):
+        return capture
+    return capture.model_copy(update={"owner_time_zone": None})
+
+
 def _approved_refs(authority, policy, template):
     """The Team's current approved version of each skill ``template`` selects (a missing one is left out)."""
     binding = policy.template
@@ -179,6 +192,7 @@ def resolve_continuation_capture(control, authority, principal, original, comman
     return NativeTurnCapture.model_validate_json(resolved.model_copy(update={
         "capabilities": capabilities, "attached_text": original.capture.attached_text,
         "connectors": resolved.connectors.model_copy(update={"grants": kept}) if kept else None,
+        "owner_time_zone": original.capture.owner_time_zone,
     }).model_dump_json())
 
 

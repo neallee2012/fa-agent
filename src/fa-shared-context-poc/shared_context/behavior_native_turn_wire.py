@@ -38,7 +38,7 @@ from .native_progress_wire import NativeProgressRead, NativeProgressSnapshot, Na
 from .native_assembly import NativeAssembly
 from .native_files_wire import FILES_ERRORS, MAX_FILE_ENTRIES, NativeFileEntry, NativeFilesManifest, NativeSessionFiles
 from .native_continuation_wire import CONTINUATION_ERRORS, NativeContinuation, NativeContinuationRead, NativeContinuationReady
-from .native_routine_wire import NATIVE_ROUTINE_ERRORS, NativeRoutineDispatch, NativeRoutineOrigin
+from .native_routine_wire import NATIVE_ROUTINE_ERRORS, NativeDailySchedule, NativeRoutineDispatch, NativeRoutineOrigin
 from .team_connector_wire import ConnectorCapture
 
 NATIVE_TURN_HEADER = "x-client-fa-state-profile"
@@ -59,6 +59,24 @@ def before_dispatch(refusal: Problem, reason: str, actual_version: str | None) -
     refusal.body["error"].update(not_dispatched=True, reason=reason,
                                  **({} if actual_version is None else {"actual_version": actual_version}))
     return refusal
+
+
+# The owner's device time zone, sent with a message by the workbench and the Teams relay. A header, not a body field: an
+# API that does not know it ignores it, so either side can deploy first and a resent body keeps its digest.
+OWNER_TIME_ZONE_HEADER = "X-FA-Time-Zone"
+OWNER_TIME_ZONE_PATTERN = r"^(UTC|[A-Z][A-Za-z0-9_+\-]*(/[A-Za-z0-9_+\-]+)+)$"
+
+
+def owner_time_zone(values) -> str | None:
+    """The one IANA name in ``values`` (a request's header values); None when absent, repeated or not a known zone.
+
+    Never an error: the message counts, and a turn without it uses the Agent's deployed zone as before."""
+    if len(values) != 1 or len(values[0]) > 64 or re.fullmatch(OWNER_TIME_ZONE_PATTERN, values[0]) is None:
+        return None
+    try:
+        return NativeDailySchedule.known_zone(values[0])
+    except (ValueError, OSError):
+        return None
 
 
 # The Teams relay's request ids start with this (native_teams_relay): a human turn nobody can press a card in.
@@ -193,6 +211,9 @@ class NativeTurnCapture(WireModel):
     sdk_start_code_sha256: Digest | None = Field(default=None, exclude_if=lambda value: value is None)
     team_memory: TeamMemoryCapture | None = Field(default=None, exclude_if=lambda value: value is None)
     connectors: ConnectorCapture | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Where the owner's device was when they sent this message (``owner_time_zone``): background data, not a setting.
+    owner_time_zone: Annotated[str, Field(max_length=64, pattern=OWNER_TIME_ZONE_PATTERN)] | None = Field(
+        default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def captured_selection(self):

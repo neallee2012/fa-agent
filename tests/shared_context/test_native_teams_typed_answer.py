@@ -390,3 +390,11 @@ def test_a_held_message_never_records_the_asking_turn_for_a_later_reply(own):
     scope = SimpleNamespace(tenant_id=TENANT, team_id=c.agent.team, human_oid=HUMAN_OID)
     pending = native_teams_relay._pending(c.records, scope, RELAY, "native-a", lambda: c.now.timestamp())
     assert rid("act-0") not in {entry["rid"] for entry in pending.entries()}
+
+
+def test_stopping_a_routine_is_never_taken_as_the_answer_to_an_open_question(chat, monkeypatch):
+    c = chat
+    monkeypatch.setattr("shared_context.native_routines.NativeRoutineService.list",
+                        lambda self, principal, agent_id, after=None: SimpleNamespace(definitions=(), next_after=None))
+    assert c.post("act-1", "停用排程") == RelayReply(state="done", text="這位助理沒有生效中的排程。")
+    assert saved(c) is None and c.submitted == []

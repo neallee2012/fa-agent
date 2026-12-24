@@ -18,7 +18,7 @@ from shared_context.behavior_native_turn_wire import NativeContinuationSubmit, N
 from shared_context.behavior_team_registry import resolve_agent_scope
 from shared_context.native_card_notice import WORKBENCH_URL_ENV
 from shared_context.native_continuation_wire import NativeContinuation, NativeContinuationView
-from shared_context.native_hitl_wire import CARD_NOTICE_ENV, RESULT_NOTICE_ENV
+from shared_context.native_hitl_wire import CARD_NOTICE_ENV, RESULT_NOTICE_ENV, NativeHitlTurn
 from shared_context.native_result_event import ALERT_RESULT_NOTICE_ENV, install_alert_result_notice
 from shared_context.native_result_notice import OPENING_BYTES, ResultNotices, _cut, _size, alert_text, teams_lines
 from shared_context.native_teams_reach import RelayReference, TeamsReach, reach_key
@@ -282,6 +282,20 @@ def test_a_result_the_card_path_already_sent_is_not_sent_again(alerts):
     case.remote.completed(rid)
     case.clock.tick()
     assert case.calls == [] and in_flight(case, binding_id) is None
+
+
+def test_an_alert_turn_whose_card_hosted_reported_is_not_worded_as_a_schedule(alerts):
+    """An alert turn also carries a routine origin (its binding's)."""
+    case = alerts
+    _, rid = fired(case)
+    receipt = case.remote.records[rid]
+    assert receipt.routine is not None
+    events = case.clock.alerts.result_notice
+    _, attempt = case.notices.claim(rid, case.at(), (case.agent_id, RELAY))
+    _, owner = events.turns(case.agent_id)
+    events.deliver(owner, NativeHitlTurn(agent_id=case.agent_id, conversation_id=receipt.conversation_id,
+                                         request_id=rid), attempt)
+    assert len(case.calls) == 1 and texts(case)[0].startswith("先前批准的背景工作已完成（「")
 
 
 def test_a_teams_allow_holding_the_result_keeps_the_binding_until_its_reply_is_acknowledged(alerts):

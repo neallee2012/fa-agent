@@ -1008,7 +1008,7 @@ metadata-only GET、原active／HITL／question及Files未知阻擋不變，沒�
 
 - 助理只能「提出」：Hosted 的 SDK 自訂工具 `propose_routine(local_time, time_zone, content)`，只在真人回合、旗標與 HITL 都開時註冊。
 - 寫入只發生在主人的 `/native-hitl/v1/decisions` 請求：HITL 類別 `routine` 一律出卡、沒有 Auto Review 或 Team 規則、沒有「以後允許這類」；
-  API 先以主人身分寫該卡草稿的每日 definition（ID 由卡片決定，重送讀回同一份），成功後才記決定。模型輸出或對話回覆都不算批准（AGENTS 第 6 條）。
+  API 以主人身分把該卡草稿的 definition（ID 由卡片決定，重送讀回同一份）和決定放在同一次寫入，一起成功或都不寫。模型輸出或對話回覆都不算批准（AGENTS 第 6 條）。
 - 批准排程不是批准每次的操作：每次執行的工具呼叫照一般 HITL。停用在工作台「助理清單右側的 ⚙ → 排程」（2026-10-08 前是「設定 → 排程」），寫停用的新版本並核目前版本；不做編輯、刪除或重新啟用。
 - 旗標 `FA_NATIVE_ROUTINE_PROPOSALS` 自 2026-12-04 起預設開啟（要關請顯式設 `0`）；API 另需排程時鐘 `FA_NATIVE_ROUTINE_CLOCK=api`（仍預設關），Hosted 接排程回合另需 `FA_NATIVE_HITL_ENABLED=1`。
   細節與證據見 [README](../src/fa-shared-context-poc/README.md#native-routine-proposals)、[工作台 README](../src/fa-shared-context-poc/web_test_console/README.md#routine-from-chat)。

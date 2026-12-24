@@ -17,13 +17,13 @@ from .errors import Problem
 from .native_background import BackgroundLoop
 from .native_routine_auth import NativeRoutineApiClock
 from .native_routine_wire import NativeRoutineTrigger
+from .native_routines import FINAL
 
 TICK_SECONDS = 60
 # Wake just after each minute boundary so an HH:MM occurrence is sent within about one tick.
 TICK_OFFSET_SECONDS = 2
 # Stop starting new occurrences after this; the rest are due again on the next tick.
 TICK_BUDGET_SECONDS = 45
-_SETTLED = frozenset({"completed", "unknown", "busy_refused"})
 _LOG = logging.getLogger(__name__)
 
 
@@ -106,6 +106,9 @@ class NativeRoutineClock(BackgroundLoop):
                 self.executor.tick(self._note, deadline, self.monotonic)
             except Exception as error:
                 self._note(("detached",), _code(error), "FA_DETACHED_EXECUTOR_CLOCK_INDEX code=%s", _code(error))
+        if not self._stopping:
+            # Last and outside the budget: a slow relay delays the next tick, never what this one still had to do.
+            self.service.send_owed(self._note, self.monotonic)
         return counts
 
     def _visit(self, agent_id, deadline, counts):
@@ -142,7 +145,7 @@ class NativeRoutineClock(BackgroundLoop):
                     continue
                 counts["triggered"] += 1
                 self._note(key, receipt.status, "FA_NATIVE_ROUTINE_CLOCK_DISPATCH agent=%s rid=%s status=%s",
-                           agent_id[:8], receipt.request_id[:8], receipt.status, settled=receipt.status in _SETTLED)
+                           agent_id[:8], receipt.request_id[:8], receipt.status, settled=receipt.status in FINAL)
             if (page.next_after is None or after is not None and page.next_after <= after
                     or self._stopping or self.monotonic() >= deadline):
                 return

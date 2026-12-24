@@ -254,6 +254,8 @@ class NativeHitlService:
         self.open_cards_settled = False  # native_hitl_attention: whether discovery may read only open-card rows
         # ADR-0028 step 2 (FA_NATIVE_HITL_DETACHED_EXECUTOR): opens the executor turn of an allowed detached card.
         self.detached_executor = None
+        # RoutineProposalDecisions (native_hitl_api): the definition an owner's allow on a routine card saves with it.
+        self.routine_proposals = None
 
     def _now(self):
         return _utc(self.clock())
@@ -442,10 +444,11 @@ class NativeHitlService:
             read_set=tuple(dict.fromkeys(reads)),
         )
 
-    def _transact(self, principal, command, request, decide):
-        """A detached create also reads the card its index row names now, as behavior_delivery_pending does."""
+    def _transact(self, principal, command, request, decide, also=()):
+        """A detached create also reads the card its index row names now, as behavior_delivery_pending does.
+        ``also``: the keys a routine card's definition write reads; the saved request keeps its own read set."""
         if not isinstance(command, NativeHitlPendingCreate) or command.wait != "detached":
-            return self.store.transact(request, decide)
+            return self.store.transact(request, decide, **({"extra_read_set": also} if also else {}))
         dkey = self._detached_key(principal, command.action)
         observed = self.store.read_snapshot((dkey,))
         extra = () if observed[dkey] is None else self._card_keys(
@@ -540,9 +543,14 @@ class NativeHitlService:
         self._authorize(principal, owner=owner, write=True, approve=isinstance(command, _APPROVE))
         key = self._intent_key(principal, command)
 
+        also, routine = (), None
+
         def apply(rows):
             original = self._original(principal, command, rows[key])
-            return self._changes(principal, original, rows)
+            changes = self._changes(principal, original, rows)
+            # A routine card's definition and its allow are one write, so an allow that loses leaves no schedule.
+            return changes if routine is None else changes.model_copy(update={
+                "writes": (*changes.writes, *routine(rows).writes)})
 
         existing = self.store.read_record(key)
         if existing is not None:
@@ -553,6 +561,8 @@ class NativeHitlService:
             # returned as is. A decision recorded since meets the ordinary Close rule: a deny refuses it (409), an
             # allow becomes the close's status with the decision record kept, as a fresh close of an unrun allow does.
             return self._transact(principal, command, original.request, apply)
+        if self.routine_proposals is not None and isinstance(command, NativeHitlDecision):
+            also, routine = self.routine_proposals.publication(principal, command) or (also, routine)
         request = self._request(principal, command)
         now = self._now()
         intent = _Intent(
@@ -566,17 +576,19 @@ class NativeHitlService:
         def reserve_changes(rows):
             nonlocal fresh
             self._changes(principal, intent, rows)
+            if routine is not None:
+                routine(rows)
             fresh = True
             return ControlChanges(writes=material_writes(key, intent),
                                   result={"intent_id": key, "purpose": "reconcile-original-not-execution-permission"})
 
-        self._transact(principal, command, reserve, reserve_changes)
+        self._transact(principal, command, reserve, reserve_changes, also)
         if not fresh:
             if not isinstance(command, _REAPPLY):
                 return self.reconcile(principal, command)
             # Another call saved this intent first: re-run under the request it saved, never one recomputed here.
             request = self._original(principal, command, self.store.read_record(key)).request
-        value = self._transact(principal, command, request, apply)
+        value = self._transact(principal, command, request, apply, also)
         # The one point every owner decision (workbench and Teams) passes; the clock resends what a crash here drops.
         if (self.detached_executor is not None and isinstance(command, NativeHitlDecision)
                 and value.payload["result"].get("status") == "allow"):

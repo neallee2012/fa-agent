@@ -457,9 +457,10 @@ def alert_role(facts: Facts) -> str:
 
 def alert_owner(facts: Facts) -> str:
     app, azns = needs(ALERT_SETTINGS, lambda: (facts.alert_app, facts.azns))
-    owners = facts.graph(f"applications/{app['id']}/owners", select="id")
-    return verdict([] if azns in {owner["id"] for owner in owners} else ["AZNS 不是告警 app 的 owner"],
-                   "AZNS 是告警 app 的 owner")
+    owners = {owner["id"] for owner in facts.graph(f"applications/{app['id']}/owners", select="id")}
+    return verdict([text for bad, text in ((azns not in owners, "AZNS 不是告警 app 的 owner"),
+                                           (not owners - {azns}, "沒有人是告警 app 的 owner，誰都建不了 action group"))
+                    if bad], "AZNS 是告警 app 的 owner，另外也有人是；建 action group 的人要在其中")
 
 
 def action_group(facts: Facts) -> str:
@@ -594,7 +595,7 @@ CHECKS = (
     Check(ALERT_SETTINGS, alert_settings, f"{SRE}其他環境改好 FA_ALERT_* 後重新部署",
           f"{READER}；Entra 的部分{ENTRA}"),
     Check("告警 app 的 app role", alert_role, f"{SRE}其他環境請 Entra 管理員把 {WEBHOOK_ROLE} 指派給 AZNS AAD Webhook", ENTRA),
-    Check("告警 app 的 owner", alert_owner, f"{SRE}其他環境請 Entra 管理員把 AZNS AAD Webhook 服務主體加為這個 app 的 owner", ENTRA),
+    Check("告警 app 的 owner", alert_owner, f"{SRE}其他環境請 Entra 管理員把 AZNS AAD Webhook 服務主體和建 action group 的人都加為這個 app 的 owner", ENTRA),
     Check(ACTION_GROUP, action_group, "改 action group 的 secure webhook；網址在工作台助理設定的「告警」分頁複製", READER),
     Check(BINDING, binding, "請主人在工作台助理設定的「告警」分頁建立或啟用綁定，再把 webhook 網址填進 action group；助理要接好 Teams", OWNER),
     Check("告警規則會送 Resolved", alert_rules, "停用的規則要啟用；不送 Resolved 的改用會自動解除的 metric 或 log 規則（Activity Log 規則永遠不送）；"

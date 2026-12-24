@@ -20,6 +20,7 @@ from shared_context.native_hitl_wire import (
 from shared_context.m2_copilot import ToolFailure
 from shared_context.native_routine_proposal_tool import propose_routine_tool
 from shared_context.native_routine_wire import NativeRoutineProposalResult, next_daily_run, routine_proposal_change
+from shared_context.native_routines import NativeRoutineService
 from test_conversation_transfer_startup import synthetic_standing_v1
 from instruction_flow_helpers import instruction_models
 from test_m3_auth import jwk_client, signing_key
@@ -149,7 +150,7 @@ def test_owner_allow_writes_only_the_card_draft_once_and_the_api_clock_runs_it(p
     assert routine_receives(case) == count and len(case.remote.records) == turns
 
 
-def test_a_lost_decision_after_the_saved_definition_resends_to_the_same_single_definition(proposals, monkeypatch):
+def test_a_lost_decision_saves_no_definition_and_its_resend_writes_the_single_one(proposals, monkeypatch):
     case = proposals
     pending = proposed(case)
     original, attempts = case.hitl.submit, []
@@ -163,13 +164,95 @@ def test_a_lost_decision_after_the_saved_definition_resends_to_the_same_single_d
     monkeypatch.setattr(case.hitl, "submit", lost_once)
     first_try = decide(case, pending)
     assert first_try.status_code == 503, first_try.text
-    saved = definitions(case)
-    assert len(saved) == 1, "the definition is saved before the decision"
+    assert definitions(case) == [], "the definition is saved only with the decision"
     assert card(case, pending)["status"] == "pending"
     again = decide(case, pending)
     assert again.status_code == 200, again.text
     assert again.json()["result"]["status"] == "allow"
-    assert definitions(case) == saved and attempts == ["owner-decision", "owner-decision"]
+    saved = definitions(case)
+    assert len(saved) == 1 and attempts == ["owner-decision", "owner-decision"]
+    assert decide(case, pending).status_code == 200
+    assert definitions(case) == saved
+
+
+def before_decision_write(monkeypatch, service, step, rival):
+    """Run ``rival`` once, just before the owner's allow saves its intent (step 1) or its decision (step 2)."""
+    original, seen = service._transact, []
+
+    def transact(principal, command, *args, **kwargs):
+        if getattr(command, "choice", None) == "allow_once":
+            seen.append(command.request_id)
+            if len(seen) == step:
+                rival()
+        return original(principal, command, *args, **kwargs)
+
+    monkeypatch.setattr(service, "_transact", transact)
+    return seen
+
+
+@pytest.mark.parametrize("step", [1, 2])
+@pytest.mark.parametrize("rival", ["deny", "turn_closed", "expired"])
+def test_an_allow_that_loses_its_card_leaves_no_schedule(proposals, monkeypatch, rival, step):
+    """The gap named in #1548: the allow passed every check, then something else took the card before it was recorded."""
+    case = proposals
+    pending = proposed(case)
+
+    def take():
+        if rival == "deny":
+            won = decide(case, pending, "deny", request_id="owner-deny")
+            assert won.status_code == 200 and won.json()["result"]["status"] == "deny", won.text
+        elif rival == "turn_closed":
+            call = routine_action(case).call
+            closed = case.client.post(HITL + "/end", headers=case.agent_headers, json=NativeHitlEnd(
+                request_id="end-human-seed", turn=NativeHitlTurn(
+                    agent_id=call.agent_id, conversation_id=call.conversation_id, request_id=call.request_id),
+            ).model_dump(mode="json"))
+            assert closed.status_code == 200, closed.text
+        else:
+            case.c.h.time += timedelta(days=2)
+
+    seen = before_decision_write(monkeypatch, case.hitl, step, take)
+    lost = decide(case, pending)
+    assert len(seen) == step, "the allow reached the write the rival won"
+    assert (lost.status_code, lost.json()["error"]["code"]) == {
+        "deny": (409, "NATIVE_HITL_STATE_CONFLICT"), "turn_closed": (409, "NATIVE_HITL_TURN_CLOSED"),
+        "expired": (410, "NATIVE_HITL_EXPIRED")}[rival]
+    assert definitions(case) == [], "nobody approved this schedule"
+    assert card(case, pending)["status"] == ("deny" if rival == "deny" else "pending")
+    decide(case, pending)
+    assert definitions(case) == [], "a resend of the lost allow writes none either"
+
+
+def test_an_allow_whose_decision_write_is_lost_leaves_no_schedule_and_a_new_decision_id_completes_it(proposals, monkeypatch):
+    """The intent is saved and the decision is not: as for every card, that ID is only read back, never re-applied."""
+    case = proposals
+    pending = proposed(case)
+
+    def lose():
+        raise Problem(503, "BEHAVIOR_COMMIT_UNKNOWN", "OFFLINE lost decision write")
+
+    before_decision_write(monkeypatch, case.hitl, 2, lose)
+    for _ in range(2):
+        lost = decide(case, pending)
+        assert lost.status_code == 503 and lost.json()["error"]["code"] == "BEHAVIOR_COMMIT_UNKNOWN", lost.text
+        assert definitions(case) == [] and card(case, pending)["status"] == "pending"
+    assert decide(case, pending, request_id="owner-second-id").status_code == 200
+    assert len(definitions(case)) == 1 and card(case, pending)["status"] == "allow"
+
+
+def test_two_allows_of_one_card_leave_the_winners_single_schedule(proposals, monkeypatch):
+    case = proposals
+    pending = proposed(case)
+    won = []
+    seen = before_decision_write(monkeypatch, case.hitl, 2, lambda: won.append(
+        decide(case, pending, request_id="owner-other-tab")))
+    lost = decide(case, pending)
+    assert won[0].status_code == 200, won[0].text
+    assert lost.status_code == 409 and lost.json()["error"]["code"] == "NATIVE_HITL_STATE_CONFLICT", lost.text
+    assert seen[0] == "owner-decision" and "owner-other-tab" in seen
+    [saved] = definitions(case)
+    assert saved["definition"]["enabled"] is True
+    assert card(case, pending)["decision"]["request_id"] == "owner-other-tab"
 
 
 @pytest.mark.parametrize("outcome", ["deny", "expired", "allow_rule", "changed_digest", "extra_content",
@@ -268,8 +351,9 @@ def test_hosted_asks_the_owner_for_every_schedule_and_runs_the_tool_only_after_t
         def __init__(self, composition, *, enabled):
             pass
 
-        def publish(self, principal, agent_id, command):
+        def publication(self, principal, agent_id, command):
             published.append((principal.oid, agent_id, command))
+            return None, None, None
 
     monkeypatch.setattr("shared_context.native_routine_proposals.routine_proposals_enabled", lambda environ=None: True)
     monkeypatch.setattr("shared_context.native_routine_proposals.routine_clock_enabled", lambda environ=None: True)
@@ -479,6 +563,10 @@ def test_console_card_decision_then_settings_lists_and_disables_the_schedule_onc
     assert disabled.status_code == 200, disabled.text
     off = disabled.json()["routine"]["definition"]
     assert off["enabled"] is False and off["expected_version_id"] == routine["request_id"]
+    # Also the ID an older workbench sends, and the one a Teams disable of the same version writes.
+    assert off["request_id"] == material_digest({
+        "kind": "fa-console-routine-disable-v1", "routine_id": routine["routine_id"],
+        "version_id": routine["request_id"]})
     assert (off["routine_id"], off["content"], off["schedule"]) == (routine["routine_id"], routine["content"], routine["schedule"])
     writes = len([call for call in c.calls if call[:2] == ("POST", f"/native-routines/v1/agents/{routine['agent_id']}/definitions")])
     assert ui_post(c, path).json() == disabled.json(), "a resend finds it already off"
@@ -565,7 +653,9 @@ def test_console_deletes_an_active_schedule_once_and_it_leaves_the_list(routine_
     assert ui_post(c, path, {"x": 1}).status_code == 403
 
 
-def test_a_resent_card_decision_does_not_revive_a_deleted_schedule(proposals, monkeypatch):
+@pytest.mark.parametrize("lost", ["reply", "older_api_decision"])
+def test_a_resent_card_decision_does_not_revive_a_deleted_schedule(proposals, monkeypatch, lost):
+    """``older_api_decision``: an API before this change saved the definition first and then lost the decision."""
     case = proposals
     pending = proposed(case)
     original = case.hitl.submit
@@ -573,6 +663,12 @@ def test_a_resent_card_decision_does_not_revive_a_deleted_schedule(proposals, mo
     def lost_once(principal, command):
         if not lost_once.done:
             lost_once.done = True
+            if lost == "reply":
+                original(principal, command)
+            else:
+                NativeRoutineService(case.composition, enabled=True).publish(
+                    principal, case.foundry.target.agent_id,
+                    routine_proposal_change(routine_action(case), pending["pending_id"]))
             raise Problem(503, "BEHAVIOR_COMMIT_UNKNOWN", "OFFLINE lost decision write")
         return original(principal, command)
 

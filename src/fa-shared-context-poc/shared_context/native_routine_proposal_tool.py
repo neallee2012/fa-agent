@@ -26,7 +26,10 @@ DESCRIPTION = (
 
 def propose_routine_tool(clock=None, *, default_time_zone=None):
     clock = clock or (lambda: datetime.now(timezone.utc))
-    description = DESCRIPTION
+    # The same words every turn: a description that changed with the message would restart the kept SDK.
+    description = DESCRIPTION + (
+        " When an FA note on the user's messages gives their device's time zone, the latest one is the zone they name, "
+        "unless they say another.")
     if default_time_zone is not None:
         try:
             NativeDailySchedule.known_zone(default_time_zone)

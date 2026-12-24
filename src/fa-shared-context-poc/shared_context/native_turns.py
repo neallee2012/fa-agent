@@ -227,8 +227,9 @@ def _input_rid(ctx):
 def _conversation_capture(capture, *, include_model=True):
     # Resolved attachments, the current capability intersection, the Team memory scope and the approved role head
     # (CAP-06: a new role version applies from the next turn of every conversation) are per-turn. So are the Team
-    # connectors.
-    excluded = {"attached_text", "capabilities", "sdk_start_code_sha256", "team_memory", "role_prompt", "connectors"}
+    # connectors, and where the owner's device was when they sent the message.
+    excluded = {"attached_text", "capabilities", "sdk_start_code_sha256", "team_memory", "role_prompt", "connectors",
+                "owner_time_zone"}
     # The model choice and the facts derived from it.
     return capture.model_dump(mode="json", exclude=excluded if include_model else excluded | {
         "model", "model_capacity", "reasoning_summary"})

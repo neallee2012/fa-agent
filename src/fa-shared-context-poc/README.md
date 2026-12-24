@@ -70,6 +70,7 @@
 - **送出**：回 202 之後的 background task 重讀回合，用和 `/decisions` 相同的讀法與 `result_text` 組字（`ended_reply`，未完成的回合送「這一輪沒有完成，請到工作台查看。」），經第四片的 `NotifyRelayClient` 呼叫 `FA_TEAMS_NOTIFY_RELAYS` 的 relay，body `{"kind": "result", "reference", "text"}`。map 裡這位 Agent 的 relay 不是列記的 `relay_oid`、或沒有主人的 `TeamsReach`，標 `gave_up`（`no_reference`），不取 token、不呼叫。relay 回 `sent` 才 CAS 成 `sent`（`via = proactive`、`shape`）；`blocked` 標 `gave_up`（`blocked`）；其他情況留給租約，Hosted 下一次回報再接手。只有仍是同一次認領、租約還剩 90 秒以上才呼叫。
 - **log**：`FA_RESULT_NOTICE agent state attempt`、`FA_RESULT_NOTICE_WOKE agent_id attempt shape state`、`FA_RESULT_NOTICE_RELAY status state`、`FA_RESULT_NOTICE_GAVE_UP`、`FA_RESULT_NOTICE_UNSETTLED code`；Hosted 是 `NATIVE_HITL_RESULT_NOTICE*`。不記結果文字與對話位址。
 - 實際驗證：`tests/shared_context/test_native_result_event.py`（真 native turn API 與 gateway、真 `/teams-relay` 路由、`CardNotice`／`ResultNotice` CAS；HITL 回答、Table、relay 的 HTTP、token 是替身；呼叫者檢查用真 HITL 服務），`tests/shared_context/test_native_result_report.py`（真 HITL 路由與排程回合的 `NativeHitlRuntime`，結果路由裝在同一個 app；替身只有 Table、已存回合的讀取、relay 的 HTTP、token 與模型）。沒有在 dev 跑過。
+- **排程回合（2026-12-22；dev 12-23 走通，stage 未部署）**：API 時鐘開著時，每一輪排程結束都送結果，不看有沒有出卡，也不靠 Hosted 回報（[ADR-0020](../../docs/adr/0020-pending-card-notify.md#routine-result-notice)）。`install_result_notice_routes` 把 `ResultEvents` 交給時鐘的 `NativeRoutineService.results`；`_finished` 記完用量後先記下這一輪，時鐘在巡查的最後呼叫 `send_owed`，30 秒內可以接著送；`routine_ended` 說不再欠了，才把這一輪從 `pending` 拿掉，否則下一分鐘重試。沒有回合在跑又連續等滿 3 小時（`HANDOFF_LIMIT`），就說沒有完成並結束。log 是 `FA_ROUTINE_RESULT_NOTICE_*`。測試：`tests/shared_context/test_native_routine_result_notice.py`（真 API 路由、時鐘與 CAS；Table、Hosted、relay 的 HTTP 與 token 是替身）。
 
 <a id="alert-result-notice"></a>
 ### 告警回合結束後送結果到 Teams（ADR-0020 補充，2026-12-05，CODE/offline，預設關閉、dev 未驗）
@@ -118,7 +119,7 @@
   - 新事件：RID 用同一個公式，`alertId` 換成 `id`、`monitorCondition` 是 `Fired`；Hosted 不用改。發生時間是 API 收到的時間。資料區塊是 `{"event": {id, correlation_id, status, received_at}, "unopened_since_last_turn", "details"}`；`details` 存成 JSON 文字（不受 State store 改 null 與數字影響），放不下時是截斷的 `detailsExcerpt`，可能不是合法 JSON，模型當不透明的不可信資料讀。同一 `id` 內容不同 409 `ALERT_CONFLICT`。
   - 綁定忙碌：回 `503 ALERT_BINDING_BUSY` 加 `Retry-After: 60`，不留任何紀錄（不進「未開回合」）；轉接方用同一個 `id` 重送，空出來後就開回合。Azure Monitor 綁定維持存成 `binding_busy`。
   - `resolved`：用 `correlation_id` 找進行中的事件（`in_flight` 的那筆，或觀察中、待批准的那筆），記成那筆事件的 Resolved（觀察照 Azure 的 Resolved 處理）；之後同一事件再來的 `resolved`，不管 `id` 或 `details`，都讀回第一筆。找不到就忽略，回 202 `ignored`，不寫任何東西。
-  - 結果通知與告警事實訊息還是用 Azure 告警的版面，規則名稱顯示「未命名規則」；Hosted 的固定說明仍寫成 Azure Monitor 告警（第 4 步改寫固定說明時一起處理）。
+  - 結果通知、告警事實訊息與結案通知用 Azure 告警的版面，規則名稱的位置放 `correlation_id`，沒有就放 `id`（`native_alert_watch.alert_facts`，2026-12-24；之前寫「未命名規則」，改版前已建立的觀察紀錄結案時仍是）；Hosted 的固定說明仍寫成 Azure Monitor 告警（第 4 步改寫固定說明時一起處理）。
 - **第一版沒做**：Resolved 進 Fired 那段對話（要等 V5 實測 `alertId` 是否相同）、Auto Review 的 `alert` 來源（現在算 `routine` 來源，Team 規則判斷一樣）、預算超限時記錄不開回合。
 
 ### Verified against（告警入口）
@@ -638,7 +639,8 @@ commit 成功後才把 `complete_for` 設成新 SID、`complete_since` 設成這
   「這一輪沒有完成，請到工作台查看。」；`accepted`／`started` 時，這個回合在 HITL 有未處理的批准卡、提問或 Connect 卡
   →`needs_approval`（沒有設定工作台網址，所以只回文字；批准卡、提問、Connect 卡各有一句，依序取第一個），否則 `running`。Teams 回合是 `human_origin`，批准照 #751 一直等。
 - **排隊（Neal 2026-12-02）。** 第一次送出前，`TeamsRelay._held` 先讀這段對話（`NativeConversationRead`）和它的 slot 持有者：持有者是目前 SID、還沒結束時，Hosted 會 `busy_refused` 人送的新回合，所以這則先不送，回 `running`＋`not_dispatched`（沒有確認收下，等到上限時 relay 顯示「暫時無法確認…」），relay 下一次輪詢再判斷。持有者 `accepted` 時：主人的回合先 `reconcile`（同 RID 補送，原本靠 Hosted 拒收新回合時順手推進，擋住後要自己推；補送回 5xx 時照樣擋住、下一次輪詢再試，4xx 才照常送出）；peer／routine 的照常送出。持有者在等主人處理時直接回 `busy`：`TEXT["busy_waiting"]` 由 `waiting_on` 填入那張卡（`_attention` 讀到的第一張）的建立／過期時間（台北時間）與它在等什麼（`WAITS_ON`：問題、批准、Connect），說明助理其他工作（包括告警）都排在後面；下一行是那張卡本身（問題與選項、批准卡的「允許 代碼」，只在自己通知裡顯示代碼的卡改說請到工作台，Connect 請到工作台），照一般最終回覆附先前回覆與通知，先前回覆略過這個持有者。沒有 CID、讀取失敗、沒有持有者、持有者已結束或是別的 SID 留下的，都照常送出（後者 Hosted 接單排隊）。Hosted 收下前一則要幾秒，這段期間 slot 還記著更早的回合，所以送出前先 `TeamsRelay._claim`：`tq-` 列（`Chat.latest`／`Chat.mark`，ETag CAS，鍵含重設世代）記這段聊天最新一則要送出的 RID 與時間；記著的是別則、時間在 `LATEST_STALE_SECONDS`（150 秒）內，且它還沒有回條（`NATIVE_RID_MISSING`／`NATIVE_SESSION_CHANGED`）或回條仍是 `accepted` 而 `dispatch.inflight_request_id` 不是它（Hosted 先寫回條、後換 slot），就回 `running`＋`not_dispatched`；其他情況改由 `_held` 判斷，這則把自己記成最新。記號已過期且已有 CID 時不讀前一則。還沒有回條的那則每次輪詢最多每 10 秒更新時間；送出遇 4xx、或 `_held` 回最終 `busy` 時，`_release` 把時間改成 0。沒有 TeamsChat 列、前一則是開新對話送出且已被收下時，沿用並補寫它的 CID（全新聊天不分岔）。三則以上同時等待時不保證順序。仍會 `busy_refused`→`busy` 的：前一則不是這段聊天送的（工作台、routine）剛好在讀完到送出之間占走 slot，或單次輪詢超過 150 秒而記號過期。
-- **批准指令（2026-10-11，Neal 核准方案 B）。** 批准卡的文字對每張開著的卡附 6 位代碼（`approval_code`＝sha256(pending_id) 取十進位後六碼），請主人回覆「允許 代碼」或「拒絕 代碼」；提問與 Connect 卡仍只回工作台文字；排程（routine）批准卡（2026-12-15 起）用白話列出排程（「排程：每天 18:43（Asia/Taipei）執行：…」，有間隔時和工作台卡片一樣寫「全天每 N 分鐘，從 HH:MM 起算」），代碼和按鈕同一般卡。relay 認出指令就打 `POST /teams-relay/v1/decisions`（`RelayDecision`：`chat_id`、`activity_id`、`user_oid`、`choice`＝`allow_once`／`deny`、`code`；欄位嚴格，別的選擇或多餘欄位回 422），指令不進模型。身分白名單與主人核對和 `/turns` 相同；由 TeamsChat 找 CID，`find_approval_ids`（`native_hitl_attention.py`，只讀掃描，含已決定的卡）依代碼找卡，再比對 agent，且卡屬於這個 CID 或屬於 `TeamsPending` 記著的回合（只限帶 `X-FA-Relay-Ack: 1` 的請求；附到新對話的代碼在那裡也能用，新對話第一則就打代碼也一樣）：沒有 CID 也沒有記著的回合、沒有符合、多於一張各有固定文字。剛好一張就以主人身分（多一個 `approve`）送既有 `NativeHitlDecision`（`allow_once`／`deny`，`request_id`＝`td-`＋sha256(pending_id|choice|規則版本|ETag) 前 40 碼）；排程卡的允許先以同一個 `NativeHitlDecision` 跑 HITL 路由放在 `app.state.routine_proposals` 的 `RoutineProposalDecisions.before`（和工作台 `/decisions` 同一套檢查，寫入卡上的定義，ID 由卡決定，重送讀回同一份），再送決定；沒有這個物件時允許回工作台文字、不記錄；`before` 的 `NATIVE_ROUTINE_*` 拒絕回固定文字並記 `FA_TEAMS_RELAY_ROUTINE_REFUSED`（API 的通用錯誤處理會把代碼遮成 `BEHAVIOR_CONFLICT`）。已存同一個選擇就直接回同一個成功，相反選擇「這個項目已處理過。」，過期「這個項目已過期。」，送出時輸給並行決定也改讀卡片已存狀態。成功後讀原回合回條，沿用 `/turns` 的狀態→文字對照；拒絕且回合還在跑回「已拒絕，這一步沒有執行。」。此路由不經 `/native-hitl/v1/decisions` 的實時推播。
+- **批准指令（2026-10-11，Neal 核准方案 B）。** 批准卡的文字對每張開著的卡附 6 位代碼（`approval_code`＝sha256(pending_id) 取十進位後六碼），請主人回覆「允許 代碼」或「拒絕 代碼」；提問與 Connect 卡仍只回工作台文字；排程（routine）批准卡（2026-12-15 起）用白話列出排程（「排程：每天 18:43（Asia/Taipei）執行：…」，有間隔時和工作台卡片一樣寫「全天每 N 分鐘，從 HH:MM 起算」），代碼和按鈕同一般卡。relay 認出指令就打 `POST /teams-relay/v1/decisions`（`RelayDecision`：`chat_id`、`activity_id`、`user_oid`、`choice`＝`allow_once`／`deny`、`code`；欄位嚴格，別的選擇或多餘欄位回 422），指令不進模型。身分白名單與主人核對和 `/turns` 相同；由 TeamsChat 找 CID，`find_approval_ids`（`native_hitl_attention.py`，只讀掃描，含已決定的卡）依代碼找卡，再比對 agent，且卡屬於這個 CID 或屬於 `TeamsPending` 記著的回合（只限帶 `X-FA-Relay-Ack: 1` 的請求；附到新對話的代碼在那裡也能用，新對話第一則就打代碼也一樣）：沒有 CID 也沒有記著的回合、沒有符合、多於一張各有固定文字。剛好一張就以主人身分（多一個 `approve`）送既有 `NativeHitlDecision`（`allow_once`／`deny`，`request_id`＝`td-`＋sha256(pending_id|choice|chat_id|activity_id|規則版本|ETag) 前 40 碼）；排程卡的允許和工作台 `/decisions` 走同一個 `NativeHitlService.submit`：它經 `RoutineProposalDecisions.publication` 做同一套檢查，把卡上的定義（ID 由卡決定，重送讀回同一份）和決定放在同一次寫入；`app.state.routine_proposals` 沒有這個物件時允許回工作台文字、不記錄；`NATIVE_ROUTINE_*` 拒絕回固定文字並記 `FA_TEAMS_RELAY_ROUTINE_REFUSED`（API 的通用錯誤處理會把代碼遮成 `BEHAVIOR_CONFLICT`）。已存同一個選擇就直接回同一個成功，相反選擇「這個項目已處理過。」，過期「這個項目已過期。」，送出時輸給並行決定也改讀卡片已存狀態。成功後讀原回合回條，沿用 `/turns` 的狀態→文字對照；拒絕且回合還在跑回「已拒絕，這一步沒有執行。」。此路由不經 `/native-hitl/v1/decisions` 的實時推播。
+- **停用排程指令（Neal 2026-12-22 同意做；dev 12-23 走通，stage 未部署）。** 只在個人聊天（帶 `X-FA-Relay-Ack: 1`）、整則訊息是「停用排程」或「停用排程 代碼」時生效；其他說法照常送給助理。`TeamsRelay.turn` 核對主人之後、讀回合與處理提問回答之前就攔下，不開回合。沒帶代碼就列出這位助理生效中的排程；代碼是 `approval_code(routine_id)`，是代號不是密碼。停用用 `routine_disable_change`，和工作台同一個 request ID，所以重送或兩邊同時停用只有一個新版本；已停用時回同一句話、不再寫。代碼不存在、撞號各有固定文字；遇到同時寫入（`BEHAVIOR_CONFLICT`）會重讀再試，最多 4 次：讀到已停用就回已停用，讀到主人沒看過的新版本就不停，一直衝突就回 503、不下結論；5xx 往外丟，讓 relay 再輪詢；讀不到排程（含這個環境關閉排程）回「現在讀不到這位助理的排程，請到工作台處理。」並記 `FA_TEAMS_RELAY_ROUTINE_UNREAD code`；其他錯誤回「這次沒有停用」並記 `FA_TEAMS_RELAY_ROUTINE_UNSTOPPED code`，成功記 `FA_TEAMS_RELAY_ROUTINE_STOPPED agent_id`。測試：`tests/shared_context/test_native_teams_routine_stop.py`。
 - **回覆附圖（ADR-0021，CODE/offline，預設關閉、dev 未驗）。** 設計見 [ADR-0021](../../docs/adr/0021-teams-reply-images.md)。
   `FA_TEAMS_RELAY_IMAGES` 沒設、空或 `0` 是關，`1` 是開，其他值啟動失敗；只在 relay 路由開著時解析。關的時候沒有新路由，每個回覆和之前一模一樣。
   開了時，`/turns` 回這則訊息**自己的**回合、回合 `completed`（`done`）且模型用 `deliver_image` 交了圖時，回覆多帶
@@ -2614,14 +2616,15 @@ Neal 原本在對話裡說「你可以用cli去建立cronjob，每天幫我檢�
    `FA_NATIVE_ROUTINES_ENABLED=1`、`FA_NATIVE_ROUTINE_PROPOSALS=1`、`FA_NATIVE_HITL_ENABLED=1` 時才有。**真人與排程回合都有同一份工具清單**
    （見下方 [10-08 修正](#native-routine-same-tools)），但只有**真人回合**的呼叫會出卡；排程觸發或其他助理的回合呼叫時，
    Hosted 在出卡前就拒絕（`NATIVE_HITL_ROUTINE_HUMAN_ONLY`，沒有卡、沒有寫入）。
-   工具說明告訴模型：使用者沒說時區時用這個 Agent 部署設定的 `TZ`（目前 `Asia/Taipei`，不寫死在程式）；沒有設定 `TZ` 才請它問使用者。
+   工具說明告訴模型：使用者沒說時區時，先用[訊息附的主人時區](#owner-time-zone)；訊息沒有附時用這個 Agent 部署設定的 `TZ`
+   （目前 `Asia/Taipei`，不寫死在程式）；沒有設定 `TZ` 才請它問使用者。
 2. 這個工具在 HITL 是新類別 `routine`，目標 `conversation:<CID>`。**一律出既有批准卡問主人**：不跑 Auto Review、不套 Team 規則；
    API 也拒絕非 default／ask 的審查、格式不對的草稿，且沒有主人放行就不給 `/authorize`。
 3. 卡片顯示「要排程：每天 HH:MM（時區）在這個對話執行：「…」」，只有「允許這次／拒絕」（`allow_rule` 422）。
    10-23～12-01 每次執行開新對話（[下方 10-23](#native-routine-fresh-conversation)）；12-01 起改回在這個對話執行，卡片與工具說明一起改回，見[下方 12-01](#native-routine-same-conversation)。
    助理說的話、使用者在對話裡打「好」都不算批准（AGENTS 第 6 條）。
-4. 主人按「允許這次」→ 同一個 `/native-hitl/v1/decisions` 請求裡，API **先**以主人身分（`Behavior.Approve`）呼叫既有
-   `NativeRoutineService.publish` 寫 definition，**再**記錄決定。內容只取卡片保存的草稿；`routine_id`／版本 ID 由卡片 `pending_id` 決定，
+4. 主人按「允許這次」→ 同一個 `/native-hitl/v1/decisions` 請求裡，API 以主人身分（`Behavior.Approve`）把 definition 和決定放在
+   **同一次寫入**（`NativeHitlService.submit` 加上 `NativeRoutineService.publication` 準備的內容），兩筆一起成功或都不寫。內容只取卡片保存的草稿；`routine_id`／版本 ID 由卡片 `pending_id` 決定，
    所以重送同一決定只讀回同一份，不會多一份。寫之前先核卡片 digest、未逾期、回合未結束、狀態仍 pending、規則版本相同，被拒的決定不留排程。
    旗標不齊（API 需 `FA_NATIVE_ROUTINES_ENABLED=1`、`FA_NATIVE_ROUTINE_CLOCK=api`、`FA_NATIVE_ROUTINE_PROPOSALS=1` 與 native turns）時，
    允許回 409 `NATIVE_ROUTINE_PROPOSALS_DISABLED`、不寫也不記決定；拒絕照常。
@@ -2631,9 +2634,15 @@ Neal 原本在對話裡說「你可以用cli去建立cronjob，每天幫我檢�
    「停用」對畫面上那個版本送停用的新版本（`expected_version_id`），停用請求 ID 由那個版本決定，回應不明再按只會發現已停用。
    不做編輯、刪除或重新啟用；要改請停用後在對話裡重講。停用也會讀一次對話（會叫醒 VM），和批准一樣。
 
-已知限制：寫入 definition 後、記錄決定前若失敗（例如那幾秒內卡片剛好逾期，或回應遺失），排程會留著而卡片沒有決定；這是主人已按下允許的結果。
-工作台照既有 HITL 規則不換 ID 重送、只核對原請求，所以**復原方式是到「助理清單右側的 ⚙ → 排程」核對**：卡片失敗時會提示，需要就留著、不需要就停用；
-要重來請在對話裡重講（新卡片、新排程 ID）。直接以同一決定請求重送 API 只會讀回同一份 definition。批准時 API 讀一次對話，會叫醒 VM（同 #728 的 P5 說明）。
+已知限制：決定沒有記成（卡片被拒絕、逾期、回合結束或寫入失敗）就不會有排程；但只是回應遺失時，兩筆可能都已存好，
+所以卡片失敗時仍提示**到「助理清單右側的 ⚙ → 排程」核對**。工作台照既有 HITL 規則不換 ID 重送、只核對原請求。
+直接以同一決定請求重送 API：決定已存就讀回原結果和同一份 definition；決定意圖還沒存就照常完成；意圖已存而決定沒存，只回 503
+`BEHAVIOR_COMMIT_UNKNOWN`、沒有排程。這時在 Teams 再傳一次指令（或直接呼叫 API 時換新的決定 ID）就能完成；工作台同一張卡、同一個選擇的 ID 固定，
+再按也只核對原請求，所以先到「排程」核對，沒有的話在對話裡重講（新卡片、新排程 ID）。
+2026-12-24 以前是先寫 definition 再記決定，被搶先時會留下沒人批准的已啟用排程（#1548 記錄的時間差）；那時留下的不會自動清掉，要在設定停用。
+同一次寫入的查核（2026-12-24）：讀 `native_hitl.py` `submit`、`native_routine_proposals.py`、`native_routines.py` `publication`、`native_teams_relay.py` `_choose`；
+離線測試 `test_native_routine_proposals.py`、`test_native_teams_relay.py`，加上 standin 正常允許一次；沒有在 dev 跑過。
+批准時 API 讀一次對話，會叫醒 VM（同 #728 的 P5 說明）。
 
 <a id="native-routine-same-tools"></a>
 **2026-10-08 修正：每個回合同一份工具清單（dev 驗證 #732 發現）：**同一段對話跑過一次排程觸發的回合後，下一個真人回合模型說
@@ -2659,7 +2668,7 @@ Neal 原本在對話裡說「你可以用cli去建立cronjob，每天幫我檢�
 
 | 接點 | 契約 |
 |---|---|
-| `POST /native-hitl/v1/decisions`（routine 卡，`allow_once`） | 先以主人身分寫該卡草稿的 definition（ID 由卡片決定，重送讀回同一份），成功後才記決定；`allow_rule` 422；旗標不齊 409 `NATIVE_ROUTINE_PROPOSALS_DISABLED` |
+| `POST /native-hitl/v1/decisions`（routine 卡，`allow_once`） | 以主人身分把該卡草稿的 definition（ID 由卡片決定，重送讀回同一份）和決定放在同一次寫入，一起成功或都不寫；`allow_rule` 422；旗標不齊 409 `NATIVE_ROUTINE_PROPOSALS_DISABLED` |
 | `GET/POST /native-routines/v1/agents/{agent_id}/definitions`；`GET .../definitions/{routine_id}` | 原owner可讀；建立／改版／停用另需`Behavior.Approve`。`request_id`是此定義版本，`expected_version_id`核目前head；重述舊ID只回舊原件，不把head倒回去 |
 | `POST .../definitions/{routine_id}/delete`（Neal 2026-11-22） | 需`Behavior.Approve`；body `{request_id, expected_version_id}`，只刪head目前那個**已停用**的每日排程（啟用中回409 `NATIVE_ROUTINE_CHANGED`）。head記`deleted_at`並在同一筆CAS移出索引，回那個停用版本；不刪列，版本與批准紀錄保留。之後清單與`due`不列，`trigger`／`check` 403 `NATIVE_ROUTINE_INACTIVE`，再發布同`routine_id` 404 `NATIVE_ROUTINE_MISSING`；同一`request_id`重送只讀回原回條 |
 | 程序內 `NativeRoutineService.due`／`trigger` | 只接受 API 自己的 `NativeRoutineApiClock`（旗標 `FA_NATIVE_ROUTINE_CLOCK=api`），沒有 HTTP 路由。只送 owner 已批准且仍啟用定義的 `routine_id`／排定時刻；不能自填owner、content、RID或grant |
@@ -6167,6 +6176,26 @@ native 每個 RID 都從該回合的 capture 重組完整 system message，以 S
 真人回合的請求含原文和 `<current_datetime>`；第二個 CID 的請求不含第一個對話的原文或回覆；Agent 訊息帶來源前綴並保留原檔。
 `tests/shared_context/test_runtime_time_zone.py`：只有 IANA 名稱或 UTC 會轉成 `TZ`。這台 Windows 機器上 runtime 用 OS 時區；
 Linux Hosted 依 `TZ` 的換算還要等 live 一回合讀回。
+
+<a id="owner-time-zone"></a>
+## 主人的時區：每則訊息附帶（2026-12-24，LOCAL，未部署）
+
+部署的 `TZ` 是環境的時區，不是主人的：azd 新環境沒設 `FA_TIMEZONE` 就是 `UTC`，排程草稿會跟著填 UTC。
+
+- **來源**：工作台送瀏覽器的 `Intl` 時區；Teams relay 送訊息的 `localTimezone`，沒有就用 `clientInfo` 的 `timezone`
+  （[官方訊息範例](https://learn.microsoft.com/microsoftteams/platform/bots/how-to/conversations/conversation-messages)）。
+- **傳法**：header `X-FA-Time-Zone`，不是 body 欄位：舊 API 會忽略，重送的 body 也不變。API 只收一個已知的 IANA 名稱，其他一律當作沒帶，不拒絕訊息。
+- **保存**：放進這一輪的 `NativeTurnCapture.owner_time_zone`。同一則訊息重送時沿用第一次的值；換時區不影響同一段對話。
+- **順序**：API 只在目標版本的 `fa_build` 等於自己的 build 時才送這個欄位（`readable_by`），所以舊助理不會收到，助理更新後自動開始。
+  代價是每次發新版後，還沒換到新版的助理會暫時收不到，退回用 `TZ`。
+- **退版**：帶了時區的回合存下後，退回這版之前的 API 或 Hosted 會讀不回那個回合和它的對話（`NATIVE_STATE_INVALID`：Hosted 409，API 讀不回 Hosted 的回應時是 502），
+  平台把助理帶回舊版時也一樣；回到新版就讀得到。
+- **交給模型**：Hosted 在主人這則訊息前加一行背景資料。不放系統訊息或工具說明，因為那兩處一變，常駐 SDK 就會重啟。
+- **沒帶時**：同一段對話之前的訊息帶過就用最近那一個，都沒有才和以前一樣用部署的 `TZ`。中斷後續跑的回合沿用原訊息的時區。
+  排程觸發、其他助理傳來的回合、在工作台開群組的第一輪，以及回合進行中追加的訊息都不帶。訊息長到接近 8192 bytes 上限、放不下這一行時也不帶，訊息照送。
+- **沒有改**：runtime 自己加的 `<current_datetime>` 仍用部署的 `TZ`，它帶有 offset。
+
+直接測項：`tests/shared_context/test_owner_time_zone.py`、`tests/fa_teams_relay/test_teams_relay_time_zone.py`。
 
 ## B1 PA-03：native 的隊友段與記憶段（LOCAL，未部署）
 

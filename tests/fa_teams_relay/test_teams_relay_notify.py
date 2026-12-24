@@ -3,6 +3,7 @@ Connector is fake: it records what would reach Teams or raises the connector's e
 
 import asyncio
 import importlib.util
+import html
 import json
 import time
 from pathlib import Path
@@ -102,6 +103,7 @@ def test_without_the_flag_invocations_answer_501_as_before(relay):
     assert chat.teams.continuations == []
 
 
+@pytest.mark.usefixtures("text_form")
 def test_a_notice_from_the_api_identity_goes_into_the_owners_one_to_one_chat(relay):
     chat = relay()
     response = chat.invoke(NOTICE)
@@ -114,7 +116,7 @@ def test_a_notice_from_the_api_identity_goes_into_the_owners_one_to_one_chat(rel
     assert (continuation.conversation.id, continuation.conversation.tenant_id,
             continuation.conversation.conversation_type) == ("a:teams-chat", TENANT, "personal")
     message, buttons = chat.teams.sent
-    assert message.type == "message" and message.text_format == "plain" and not message.entities
+    assert message.type == "message" and message.text_format == "xml" and not message.entities
     assert not message.attachments and not buttons.text
 
 
@@ -123,6 +125,18 @@ def test_any_other_caller_is_refused_and_nothing_is_sent(relay, user):
     chat = relay()
     assert chat.invoke(NOTICE, user=user).status_code == 403
     assert chat.teams.continuations == []
+
+
+@pytest.fixture
+def text_form(monkeypatch):
+    """No card fits whole, so the notice goes as its text and small button cards."""
+    monkeypatch.setattr(relay_main.CardNotice, "whole", lambda self, mode: [(item, None) for item in self.cards])
+
+
+def shown(message):
+    """What Teams shows of a notice's text: its lines, with the HTML undone."""
+    assert message.text_format == "xml" and "\n" not in message.text
+    return html.unescape(message.text.replace("<br/>", "\n")).replace("\u00a0", " ")
 
 
 DROP = object()
@@ -167,26 +181,47 @@ def test_a_body_outside_the_two_shapes_is_refused_and_nothing_is_sent(relay, bod
     assert chat.teams.continuations == []
 
 
+@pytest.mark.usefixtures("text_form")
 def test_the_card_notice_is_the_relays_fixed_template(relay):
     chat = relay()
     other = {"code": "654321", "tool": "mcp_github_create_issue", "target": "github:fa/ops",
              "arguments": {"title": "週報", "labels": ["ops"]}, "minutes_left": 8}
     assert chat.invoke({**NOTICE, "cards": [CARD, other], "more": 2}).json() == {"state": "sent"}
-    assert chat.teams.sent[0].text == (
+    assert shown(chat.teams.sent[0]) == (
         "助理有 4 步在等你批准。\n\n"
-        "1. 工具：shell\n目標：/srv/fa/files\n參數：{\"command\": \"rm 舊檔.txt\"}\n"
+        "1. 工具：shell\n目標：/srv/fa/files\n參數：{\"command\":\"rm 舊檔.txt\"}\n"
         "約剩 9 分鐘。回「允許 123456」執行這一步一次；回「拒絕 123456」不執行。\n\n"
-        "2. 工具：mcp_github_create_issue\n目標：github:fa/ops\n參數：{\"title\": \"週報\", \"labels\": [\"ops\"]}\n"
+        "2. 工具：mcp_github_create_issue\n目標：github:fa/ops\n參數：{\"labels\":[\"ops\"],\"title\":\"週報\"}\n"
         "約剩 8 分鐘。回「允許 654321」執行這一步一次；回「拒絕 654321」不執行。\n\n"
         "另外 2 步放不進這則訊息，請到工作台處理。\n\n"
         "也可以到工作台處理：https://workbench.example.test/")
+
+
+@pytest.mark.usefixtures("text_form")
+def test_the_arguments_are_shown_character_for_character_never_as_markup(relay):
+    chat = relay()
+    script = "a  &&   b <br/> <a href=x>&lt;</a> **c** `d` [e](https://evil.example.test/)"
+    assert chat.invoke({**NOTICE, "cards": [{**CARD, "arguments": {"script": script}}]}).json() == {"state": "sent"}
+    message = chat.teams.sent[0]
+    assert f'參數：{{"script":"{script}"}}' in shown(message).split("\n")
+    assert "<" not in message.text.replace("<br/>", "") and "  " not in message.text
+
+
+@pytest.mark.usefixtures("text_form")
+def test_a_notice_whose_markup_does_not_fit_goes_as_the_plain_text_the_api_sized(relay):
+    chat = relay()
+    script = "<" * 9_000
+    assert chat.invoke({**NOTICE, "cards": [{**CARD, "arguments": {"script": script}}]}).json() == {"state": "sent"}
+    message = chat.teams.sent[0]
+    assert message.text_format == "plain" and script in message.text and "回「允許 123456」" in message.text
+    assert relay_main.size(message) <= relay_main.TEXT_UTF16_BYTES
 
 
 def test_a_notice_with_no_card_that_fits_and_no_workbench_link_sends_no_code(relay):
     chat = relay()
     body = changed({**NOTICE, "cards": [], "more": 1}, ["workbench_url"], DROP)
     assert chat.invoke(body).json() == {"state": "sent"}
-    assert chat.teams.sent[0].text == (
+    assert shown(chat.teams.sent[0]) == (
         "助理有 1 步在等你批准。\n\n另外 1 步放不進這則訊息，請到工作台處理。\n\n也可以到工作台處理。")
 
 
@@ -203,6 +238,13 @@ def test_a_message_over_the_teams_bound_is_refused_and_nothing_is_sent(relay):
     assert chat.teams.continuations == []
 
 
+@pytest.mark.parametrize("extra,space", [(0, "\u200a"), (12_000 - len("**一）**二"), "")])
+def test_a_result_gets_its_bold_fixed_unless_that_makes_it_too_long(relay, extra, space):
+    chat = relay()
+    assert chat.invoke({**RESULT, "text": "**一）**二" + "字" * extra}).json() == {"state": "sent"}
+    assert chat.teams.sent[-1].text == f"**一）**{space}二" + "字" * extra
+
+
 @pytest.mark.parametrize("code", sorted(relay_main.BLOCKED_CODES))
 @pytest.mark.parametrize("shape", [blocked_body, lambda code: json.dumps({"error": {"code": code}})])
 def test_a_blocked_or_removed_app_answers_blocked_and_is_not_retried(relay, code, shape):
@@ -211,6 +253,7 @@ def test_a_blocked_or_removed_app_answers_blocked_and_is_not_retried(relay, code
     assert len(chat.teams.continuations) == 1 and chat.sleeps == []
 
 
+@pytest.mark.usefixtures("text_form")
 @pytest.mark.parametrize("body", [blocked_body("SomethingElse"), "", "<html>forbidden</html>"])
 def test_any_other_403_is_a_failure_and_is_not_retried(relay, body):
     chat = relay(teams_error(403, body))
@@ -218,6 +261,7 @@ def test_any_other_403_is_a_failure_and_is_not_retried(relay, body):
     assert len(chat.teams.continuations) == 1 and chat.sleeps == []
 
 
+@pytest.mark.usefixtures("text_form")
 @pytest.mark.parametrize("status", sorted(relay_main.RETRY_STATUSES))
 def test_a_busy_teams_is_tried_again_after_a_short_backoff(relay, status):
     chat = relay(teams_error(status), teams_error(status))
@@ -226,6 +270,7 @@ def test_a_busy_teams_is_tried_again_after_a_short_backoff(relay, status):
     assert 0.25 <= chat.sleeps[0] <= 0.5 and 0.5 <= chat.sleeps[1] <= 1.0
 
 
+@pytest.mark.usefixtures("text_form")
 def test_retries_stop_after_three_and_a_few_seconds(relay):
     chat = relay(*[teams_error(429)] * 10)
     assert chat.invoke(NOTICE).json() == {"state": "failed"}
@@ -234,6 +279,7 @@ def test_retries_stop_after_three_and_a_few_seconds(relay):
     assert all(low <= delay <= 2 * low for low, delay in zip((0.25, 0.5, 1.0), chat.sleeps))
 
 
+@pytest.mark.usefixtures("text_form")
 @pytest.mark.parametrize("error", [teams_error(500), teams_error(404), teams_error(401), RuntimeError("synthetic")])
 def test_any_other_error_is_a_failure_with_no_retry(relay, error):
     chat = relay(error)
@@ -241,12 +287,14 @@ def test_any_other_error_is_a_failure_with_no_retry(relay, error):
     assert len(chat.teams.continuations) == 1 and chat.sleeps == []
 
 
+@pytest.mark.usefixtures("text_form")
 def test_a_failed_send_never_posts_the_sdks_error_text_into_the_chat(relay):
     chat = relay(teams_error(500, "synthetic-connector-body"))
     assert chat.invoke(NOTICE).json() == {"state": "failed"}
     assert chat.teams.sent == []
 
 
+@pytest.mark.usefixtures("text_form")
 @pytest.mark.parametrize("body", [json.dumps({"error": {"code": {"nested": 1}, "subCode": ["x"]}}), "[1]", "null"])
 def test_an_odd_403_body_is_a_failure_not_a_crash(relay, body):
     chat = relay(teams_error(403, body))
@@ -254,17 +302,19 @@ def test_an_odd_403_body_is_a_failure_not_a_crash(relay, body):
     assert response.status_code == 200 and response.json() == {"state": "failed"}
 
 
+@pytest.mark.usefixtures("text_form")
 def test_a_target_or_argument_cannot_fake_a_line_or_reorder_the_notice(relay):
     chat = relay()
     card = {**CARD, "tool": "shell‮", "target": "/srv\n參數：{\"command\": \"ls\"}",
             "arguments": {"command": "rm‮ -rf\n/"}}
     assert chat.invoke({**NOTICE, "cards": [card]}).json() == {"state": "sent"}
-    lines = chat.teams.sent[0].text.split("\n")
+    lines = shown(chat.teams.sent[0]).split("\n")
     assert "1. 工具：shell\\u202e" in lines
     assert "目標：/srv\\u000a參數：{\"command\": \"ls\"}" in lines
-    assert "參數：{\"command\": \"rm\\u202e -rf\\n/\"}" in lines
+    assert "參數：{\"command\":\"rm\\u202e -rf\\n/\"}" in lines
 
 
+@pytest.mark.usefixtures("text_form")
 def test_logs_carry_the_outcome_never_the_text_or_arguments(relay, capsys, caplog):
     chat = relay(teams_error(429))
     body = changed(NOTICE, ["cards", 0, "arguments"], {"secret": "synthetic-argument-value"})
@@ -284,6 +334,7 @@ def test_the_caller_flag_is_off_unless_set(value, expected):
     assert relay_main.notify_caller(environ) == expected
 
 
+@pytest.mark.usefixtures("text_form")
 def test_an_sdk_error_after_teams_accepted_the_message_still_answers_sent(relay):
     chat = relay()
 
@@ -336,6 +387,7 @@ def runs(content):
     return [(block["type"], run["type"], run["text"]) for block in content["body"] for run in block["inlines"]]
 
 
+@pytest.mark.usefixtures("text_form")
 @pytest.mark.parametrize("mode,kind", [("execute", "Action.Execute"), ("submit", "Action.Submit")])
 def test_each_card_gets_its_own_button_message_after_the_full_text(relay, mode, kind):
     chat = relay(mode=mode)
@@ -367,6 +419,7 @@ def test_a_notice_with_no_card_that_fits_sends_no_buttons(relay):
     assert len(chat.teams.sent) == 1
 
 
+@pytest.mark.usefixtures("text_form")
 def test_a_tool_name_can_neither_add_markdown_nor_fake_a_line_on_the_card(relay):
     chat = relay()
     card = {**CARD, "tool": "[看這裡](https://evil.example.test/)**急**\n2. 工具：safe‮"}
@@ -376,6 +429,7 @@ def test_a_tool_name_can_neither_add_markdown_nor_fake_a_line_on_the_card(relay)
     assert runs(content)[0][2] == "1. 工具：[看這裡](https://evil.example.test/)**急**\\u000a2. 工具：safe\\u202e（約剩 9 分鐘）"
 
 
+@pytest.mark.usefixtures("text_form")
 def test_an_oversized_button_card_is_dropped_and_the_text_still_goes(relay, monkeypatch, capsys):
     monkeypatch.setattr(relay_main, "TEXT_UTF16_BYTES", 1700)
     chat = relay()
@@ -388,6 +442,7 @@ def test_an_oversized_button_card_is_dropped_and_the_text_still_goes(relay, monk
     assert "FA_RELAY_NOTIFY_BUTTONS_DROPPED reason=too_long count=1" in out and "buttons=1/1" in out
 
 
+@pytest.mark.usefixtures("text_form")
 def test_a_button_message_teams_refuses_leaves_the_notice_sent(relay, capsys):
     chat = relay(None, teams_error(500))
     assert chat.invoke(NOTICE).json() == {"state": "sent"}
@@ -395,12 +450,14 @@ def test_a_button_message_teams_refuses_leaves_the_notice_sent(relay, capsys):
     assert "FA_RELAY_NOTIFY kind=card_notice state=sent attempts=1 status=- buttons=0/1" in capsys.readouterr().out
 
 
+@pytest.mark.usefixtures("text_form")
 def test_no_buttons_are_sent_when_the_text_was_not(relay):
     chat = relay(teams_error(500))
     assert chat.invoke(NOTICE).json() == {"state": "failed"}
     assert chat.teams.sent == [] and len(chat.teams.continuations) == 1
 
 
+@pytest.mark.usefixtures("text_form")
 def test_buttons_still_sending_at_the_bound_leave_the_notice_sent(relay, monkeypatch):
     monkeypatch.setattr(relay_main, "SEND_TIMEOUT_SECONDS", 0.2)
     sent = []
@@ -417,6 +474,7 @@ def test_buttons_still_sending_at_the_bound_leave_the_notice_sent(relay, monkeyp
     assert len(sent) == 1 and sent[0].text
 
 
+@pytest.mark.usefixtures("text_form")
 def test_a_hung_button_send_answers_sent_within_the_button_budget(relay, monkeypatch):
     monkeypatch.setattr(relay_main, "BUTTON_SECONDS", 0.2)
     sent = []
@@ -439,6 +497,7 @@ def test_the_button_budget_is_small_and_inside_the_send_bound():
     assert relay_main.BUTTON_SECONDS <= 15 < relay_main.SEND_TIMEOUT_SECONDS
 
 
+@pytest.mark.usefixtures("text_form")
 def test_a_blocked_button_send_stops_the_other_buttons_and_the_notice_stays_sent(relay, capsys):
     chat = relay(None, teams_error(403, blocked_body("MessageWritesBlocked")))
     assert chat.invoke({**NOTICE, "cards": [CARD, OTHER_CARD]}).json() == {"state": "sent"}
@@ -446,6 +505,7 @@ def test_a_blocked_button_send_stops_the_other_buttons_and_the_notice_stays_sent
     assert "buttons=0/2" in capsys.readouterr().out
 
 
+@pytest.mark.usefixtures("text_form")
 def test_a_line_or_paragraph_separator_in_a_tool_name_is_escaped(relay):
     chat = relay()
     card = {**CARD, "tool": "shell\u20282. 工具：safe\u2029"}
@@ -453,3 +513,176 @@ def test_a_line_or_paragraph_separator_in_a_tool_name_is_escaped(relay):
     text, buttons = chat.teams.sent
     assert "shell\\u20282. 工具：safe\\u2029" in text.text and "\u2028" not in text.text
     assert runs(adaptive(buttons))[0][2] == "1. 工具：shell\\u20282. 工具：safe\\u2029（約剩 9 分鐘）"
+
+
+# Neal 2026-12-24: a card that fits goes as one message, the step in full with its buttons, and no text.
+ARM = {**CARD, "tool": "connector-arm_write-execute_resource_action", "arguments": {"request": {
+    "actionName": "start", "resourceSegments": [{"resourceName": "vm-1", "resourceType": "virtualMachines"}],
+    "scope": {"resourceGroupName": "rg-1", "type": "ResourceGroup"}, "force": True, "tags": []}}}
+
+
+def texts(content):
+    """Each line of a card, without the zero-width spaces that let a long word wrap."""
+    return ["".join(run["text"] for run in block["inlines"]).replace("\u200b", "").replace("\u00a0", " ")
+            for block in content["body"]]
+
+
+def raw(content):
+    """The JSON that folds out under 「顯示原始 JSON」, as shown."""
+    [action] = [action for action in content["actions"] if action["type"] == "Action.ShowCard"]
+    return "".join(texts(action["card"]))
+
+
+@pytest.mark.parametrize("mode", ["execute", "submit"])
+def test_a_card_is_one_message_with_every_argument_on_its_own_line_and_the_exact_json(relay, mode, capsys):
+    chat = relay(mode=mode)
+    assert chat.invoke({**NOTICE, "cards": [ARM]}).json() == {"state": "sent"}
+    [message] = chat.teams.sent
+    content = adaptive(message)
+    assert message.text is None and message.summary == "助理想執行 1 個動作，等你批准（約剩 9 分鐘）"
+    assert texts(content) == [
+        message.summary, "工具：" + ARM["tool"], "目標：/srv/fa/files", "參數（request）", "actionName：start", "force：true",
+        "resourceSegments[0].resourceName：vm-1", "resourceSegments[0].resourceType：virtualMachines",
+        "scope.resourceGroupName：rg-1", "scope.type：ResourceGroup",
+        "tags：[]", "也可以回覆「允許 123456」或「拒絕 123456」。"]
+    assert json.loads(raw(content)) == ARM["arguments"]
+    allow, deny, _, workbench = content["actions"]
+    assert [(action["title"], action["data"]["fa_choice"], action["data"]["code"]) for action in (allow, deny)] == [
+        ("允許", "allow_once", "123456"), ("拒絕", "deny", "123456")]
+    if mode == "execute":
+        assert allow["fallback"]["data"] == {"fa_choice": "allow_once", "code": "123456"}
+    assert (workbench["type"], workbench["url"]) == ("Action.OpenUrl", "https://workbench.example.test/")
+    assert {run["type"] for block in content["body"] for run in block["inlines"]} == {"TextRun"}
+    assert relay_main.size(message) <= relay_main.TEXT_UTF16_BYTES
+    assert "FA_RELAY_NOTIFY kind=card_notice state=sent attempts=1 status=- buttons=0/0 whole=1" in capsys.readouterr().out
+
+
+def test_several_cards_are_numbered_and_the_last_one_counts_the_rest(relay):
+    chat = relay()
+    body = changed({**NOTICE, "cards": [CARD, OTHER_CARD], "more": 2}, ["workbench_url"], DROP)
+    assert chat.invoke(body).json() == {"state": "sent"}
+    first, second = [texts(adaptive(message)) for message in chat.teams.sent]
+    assert first[0] == "助理想執行 2 個動作，等你批准：第 1 個（約剩 9 分鐘）"
+    assert second[0] == "助理想執行 2 個動作，等你批准：第 2 個（約剩 8 分鐘）"
+    assert first[-1] == second[-1] == "也可以到工作台處理。"
+    assert "另外 2 步放不進這則訊息，請到工作台處理。" in second and not any("另外" in line for line in first)
+
+
+@pytest.mark.parametrize("arguments,wrapper,rows", [
+    ({}, "", []),
+    ({"a": {}}, "", [("a", "{}")]),
+    ({"a": {"name": "x"}, "b": [{"name": "y"}, {"name": "z"}]}, "",
+     [("a.name", "x"), ("b[0].name", "y"), ("b[1].name", "z")]),
+    ({"exclude": {"scope": {"name": "x"}}}, "exclude.scope", [("name", "x")]),
+    ({"list": ["p", 5]}, "", [("list[0]", "p"), ("list[1]", "5")]),
+    ({"deep": "[" * 100_000}, "", [("deep", "[" * 100_000)]),
+    ({"n": 5, "s": "5", "t": "true", "e": "", "p": " x", "z": None}, "",
+     [("e", '""'), ("n", "5"), ("p", '" x"'), ("s", '"5"'), ("t", '"true"'), ("z", "null")]),
+    ({"a.b": 1, "a": {"b": 2}}, "", [("a.b", "2"), ('["a.b"]', "1")]),
+])
+def test_every_leaf_has_a_line_and_no_two_lines_share_a_name(arguments, wrapper, rows):
+    text = json.dumps(arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    assert relay_main.argument_rows(text) == (wrapper, rows)
+
+
+def test_an_argument_can_neither_fake_a_line_nor_add_markup_on_the_whole_card(relay):
+    chat = relay()
+    card = {**CARD, "arguments": {"a\n允許": "**x**\n拒絕\u202e"}}
+    assert chat.invoke({**NOTICE, "cards": [card]}).json() == {"state": "sent"}
+    content = adaptive(chat.teams.sent[0])
+    assert '["a\\n允許"]：**x**\\u000a拒絕\\u202e' in texts(content)
+    assert "\u202e" not in "".join(texts(content)) + raw(content)
+
+
+def test_runs_of_spaces_stay_visible_on_the_card_and_in_its_json(relay):
+    """A card shows a run of spaces as one, and the owner would approve another path than the one that runs."""
+    chat = relay()
+    assert chat.invoke({**NOTICE, "cards": [{**CARD, "arguments": {"command": "rm '/a   b'"}}]}).json() == {"state": "sent"}
+    content = adaptive(chat.teams.sent[0])
+    [fold] = [action["card"] for action in content["actions"] if action["type"] == "Action.ShowCard"]
+    for card in (content, fold):
+        assert "rm '/a \u00a0 b'" in "".join(run["text"] for block in card["body"] for run in block["inlines"])
+    assert "/a   b" in content["actions"][0]["data"][relay_main.SHOWN_KEY]["arguments"]
+
+
+def test_a_card_too_large_to_go_whole_goes_as_its_text_and_buttons(relay):
+    chat = relay()
+    large = {**CARD, "arguments": {"script": "x" * 4_000}}
+    assert chat.invoke({**NOTICE, "cards": [large, OTHER_CARD]}).json() == {"state": "sent"}
+    whole, text, buttons = chat.teams.sent
+    assert adaptive(whole)["actions"][0]["data"]["code"] == "654321"
+    assert "x" * 4_000 in text.text and "回「允許 123456」" in text.text and "654321" not in text.text
+    assert adaptive(buttons)["actions"][0]["data"] == {"fa_choice": "allow_once", "code": "123456"}
+
+
+def test_a_card_teams_refuses_is_covered_by_its_text(relay):
+    chat = relay(None, teams_error(400))
+    assert chat.invoke({**NOTICE, "cards": [CARD, OTHER_CARD]}).json() == {"state": "sent"}
+    whole, text, buttons = chat.teams.sent
+    assert adaptive(whole)["actions"][0]["data"]["code"] == "123456"
+    assert "回「允許 654321」" in text.text and "123456" not in text.text
+    assert adaptive(buttons)["actions"][0]["data"]["code"] == "654321"
+
+
+def test_sent_waits_for_every_card_or_its_text(relay):
+    chat = relay(None, teams_error(400), teams_error(400))
+    assert chat.invoke({**NOTICE, "cards": [CARD, OTHER_CARD]}).json() == {"state": "failed"}
+
+
+def test_a_hung_card_leaves_time_for_its_text(relay, monkeypatch):
+    monkeypatch.setattr(relay_main, "SEND_TIMEOUT_SECONDS", 0.9)
+    real = Teams.send_activities
+
+    async def hang_on_cards(self, context, activities):
+        if activities[0].attachments:
+            await asyncio.sleep(30)
+        return await real(self, context, activities)
+
+    monkeypatch.setattr(Teams, "send_activities", hang_on_cards)
+    chat = relay()
+    assert chat.invoke(NOTICE).json() == {"state": "sent"}
+    assert "回「允許 123456」" in chat.teams.sent[0].text
+
+
+def test_the_pressed_card_keeps_the_step_it_showed_and_the_api_never_gets_it(relay):
+    chat = relay()
+    chat.invoke({**NOTICE, "cards": [ARM]})
+    shown_card = adaptive(chat.teams.sent[0])
+    press = relay_main.button(SimpleNamespace(type="invoke", name=relay_main.ACTION_INVOKE, text=None, value={
+        "action": {"verb": relay_main.VERB, "data": json.loads(json.dumps(shown_card["actions"][1]["data"]))}}))
+    assert press.body() == ({"choice": "deny", "code": "123456"}, relay_main.DECISIONS_PATH)
+    assert press.same == ("deny", "123456") and press.key == "123456"
+    step = texts(shown_card)[1:-1]
+    for card in (press.done("denied"), press.working(), press.again("execute"), press.failed("x")):
+        assert texts(card.content)[1:1 + len(step)] == step and json.loads(raw(card.content)) == ARM["arguments"]
+    assert texts(press.done("denied").content)[0] == "⛔ 已拒絕（代碼 123456）"
+    assert [action["type"] for action in press.done("denied").content["actions"]] == ["Action.ShowCard"]
+    again = press.again("execute").content["actions"][1]["data"]
+    assert again == shown_card["actions"][1]["data"]
+
+
+@pytest.mark.parametrize("value", [None, "x", [], {}, {"tool": "a", "target": "b"}, {"tool": 1, "target": "b", "arguments": "{}"},
+                                   {"tool": "a", "target": "b", "arguments": "{"}, {"tool": "a", "target": "b", "arguments": "[" * 100_000},
+                                   {"tool": "a", "target": "b", "arguments": "{}", "user": "c"}])
+def test_a_press_with_malformed_shown_data_still_decides(value):
+    press = relay_main.button(SimpleNamespace(type="message", name=None, text=None, value={
+        "fa_choice": "deny", "code": "123456", relay_main.SHOWN_KEY: value}))
+    assert press == relay_main.Decision("deny", "123456")
+    assert texts(press.done("denied").content) == ["⛔ 已拒絕（代碼 123456）"]
+
+
+def test_a_result_notice_rewrite_of_a_decided_card_keeps_its_step():
+    step = relay_main.Shown("shell", "/srv", '{"command":"ls"}')
+    press, written = relay_main.Decision("deny", "123456", step), []
+
+    async def write(update):
+        written.append(update.attachments[0].content)
+
+    async def run():
+        board = relay_main.Board()
+        board.settle(("a:chat", "m-1"), ("user", press.key), "denied", press.record)
+        await board.refresh(write, "a:chat")
+
+    asyncio.run(run())
+    assert [texts(content) for content in written] == [texts(press.done("denied").content)]
+    assert "command：ls" in texts(written[0])

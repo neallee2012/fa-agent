@@ -2194,7 +2194,7 @@ def predown(ctx: Context) -> None:
         found = f"could not be read ({error})"
     print(f"FA: besides {ctx.group}, the postdown hook deletes: Entra apps {keys['console_unique_name']} and "
           f"{' and '.join([keys['api_unique_name'], *sre.made_apps(ctx)])} (if present; restorable for 30 days); "
-          f"backup custom role: {found}", flush=True)
+          f"backup custom role: {found}; and the agents' Entra identities", flush=True)
     locks = ctx.az("lock", "list", "--resource-group", ctx.group, "--subscription", ctx.need("AZURE_SUBSCRIPTION_ID"),
                    missing_ok=True) or []
     private_mode = private(ctx)
@@ -2268,6 +2268,41 @@ def predown(ctx: Context) -> None:
               f"--resource {lock['id'].rsplit('/providers/', 1)[0]}", flush=True)
 
 
+def delete_agent_identities(ctx: Context) -> None:
+    """The Entra objects Foundry made for each agent: a blueprint app and an identity, which outlive a `public`
+    account deleted with its agents still in it (2026-12-24). They are found by the account name, which another
+    resource group's environment of the same name and region shares, so a live account of that name stops this."""
+    found, problem, prefix = [], None, ""
+    try:
+        account = (ctx.get("FA_FOUNDRY_ACCOUNT") or foundry_account_name(ctx)).lower()
+        prefix = account + "-"
+        live = ctx.az("cognitiveservices", "account", "list", "--subscription", ctx.need("AZURE_SUBSCRIPTION_ID")) or []
+        if any(item["name"].lower() == account for item in live):
+            print(f"FA: agent identities {prefix}*: none deleted. Foundry account {account} still exists, so they may be "
+                  "in use by another environment of this name; do not delete them", flush=True)
+            return
+        for kind, suffix in (("applications", "-AgentIdentityBlueprint"), ("servicePrincipals", "-AgentIdentity")):
+            listed = ctx.graph("GET", f"/{kind}?$filter=startswith(displayName,'{prefix}')&$select=id,displayName"
+                               "&$top=999", None, {})["value"]
+            found += [(f"/{kind}/{item['id']}", item["displayName"]) for item in listed
+                      if item["displayName"].startswith(prefix) and item["displayName"].endswith(suffix)]
+    except (Stop, LookupError, entra.GraphForbidden) as error:  # the environment is gone; the rest still has to run
+        problem = error
+    for path, name in found:
+        try:
+            ctx.graph("DELETE", path, None, {})
+        except (Stop, entra.GraphForbidden) as error:
+            if "Request_ResourceNotFound" not in str(error):  # already gone is what this wants
+                problem = error
+            continue
+        print(f"FA: agent identity {name}: deleted", flush=True)
+    if problem:
+        print(f"FA: the agents' Entra identities may still be there ({problem}); deploy/azd/README.md says how to find "
+              "and delete them", flush=True)
+    elif not found:
+        print(f"FA: agent identities {prefix}*: none left", flush=True)
+
+
 def postdown(ctx: Context) -> None:
     """After `azd down` removed the resource group: what `azd up` made outside it. Each object is read first and
     deleted only when it is this environment's own (the uniqueNames the hooks wrote, the role ID derived from the
@@ -2284,6 +2319,7 @@ def postdown(ctx: Context) -> None:
             continue
         ctx.graph("DELETE", f"/applications/{app['id']}", None, {})
         print(f"FA: Entra app {unique}: deleted (restorable for 30 days)", flush=True)
+    delete_agent_identities(ctx)
     role_id, role = backup_role(ctx)
     recorded, keep = ctx.get("FA_BACKUP_ROLE_ID"), set()
     if recorded and recorded.lower() != role_id.lower():  # the group is not the one this role was made for

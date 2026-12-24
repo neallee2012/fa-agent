@@ -4,8 +4,8 @@ Off by default; off, nothing here changes the profile. On:
 - apply() adds the alert settings to the API and the detached approval cards to API and Hosted;
 - prepare() makes the audience-only app whose token an action group's secure webhook sends. Steps and the role an admin
   needs: https://learn.microsoft.com/azure/azure-monitor/alerts/action-groups#configure-authentication-for-secure-webhook
-  (page updated 2026-07-29). Two FA measurements differ from that page (ADR-0018 appendix B): the AZNS principal itself
-  must own the app, which the page's script does not do, and v1 tokens are enough.
+  (page updated 2026-07-29). Two FA measurements differ from that page (ADR-0018 appendix B): the AZNS principal and
+  the person creating the action group must both own the app, which the page's script does not do, and v1 tokens are enough.
 It runs as the person deploying. Without the right it writes a script for an Entra admin and stops; the API identity
 never gets a permission to assign app roles.
 """
@@ -84,7 +84,7 @@ def _role_id(app: Mapping[str, Any]) -> str | None:
                  and role.get("isEnabled") and "Application" in role.get("allowedMemberTypes", [])), None)
 
 
-def ensure(graph: entra.Graph, environment: str, unique: str) -> dict[str, str]:
+def ensure(graph: entra.Graph, environment: str, unique: str, team_owner: str) -> dict[str, str]:
     """Read each fact and write only what is missing, so a rerun by someone who may only read still passes."""
     try:
         app = graph("GET", f"/applications(uniqueName='{unique}')", None, {})
@@ -98,9 +98,12 @@ def ensure(graph: entra.Graph, environment: str, unique: str) -> dict[str, str]:
     resource = entra.ensure_service_principal(graph, app["appId"])["id"]
     azns = entra.ensure_service_principal(graph, AZNS_APP_ID)["id"]
     owners = f"/applications/{app['id']}/owners"
-    if azns not in [item["id"] for item in graph("GET", f"{owners}?$select=id", None, {})["value"]]:
-        graph("POST", f"{owners}/$ref",
-              {"@odata.id": f"https://graph.microsoft.com/v1.0/directoryObjects/{azns}"}, {})
+    owned_by = {item["id"] for item in graph("GET", f"{owners}?$select=id", None, {})["value"]}
+    # Azure Monitor refuses a secure webhook unless AZNS and the person creating the action group both own the app.
+    for principal in (azns, team_owner):
+        if principal not in owned_by:
+            graph("POST", f"{owners}/$ref",
+                  {"@odata.id": f"https://graph.microsoft.com/v1.0/directoryObjects/{principal}"}, {})
     wanted = {"principalId": azns, "resourceId": resource, "appRoleId": _role_id(app)}
     assigned = f"/servicePrincipals/{resource}/appRoleAssignedTo"
     if not any(wanted.items() <= item.items() for item in graph("GET", assigned, None, {})["value"]):
@@ -108,10 +111,11 @@ def ensure(graph: entra.Graph, environment: str, unique: str) -> dict[str, str]:
     return {"FA_ALERT_AUDIENCE": audience, "FA_ALERT_AZNS_OID": azns, "FA_ALERT_APP_OBJECT_ID": app["id"]}
 
 
-def admin_script(folder: Path, tenant: str, environment: str, unique: str) -> Path:
+def admin_script(folder: Path, tenant: str, environment: str, unique: str, team_owner: str) -> Path:
     """The whole setup as one file for an admin without this repo; it holds names only, no secret."""
     text = ADMIN_SCRIPT.read_text(encoding="utf-8")
     for mark, value in (("@@TENANT@@", tenant), ("@@UNIQUE_NAME@@", unique),
+                        ("@@TEAM_OWNER@@", team_owner),
                         ("@@APP_BODY@@", json.dumps(app_body(environment, unique), indent=2))):
         text = text.replace(mark, value)
     path = folder / ADMIN_SCRIPT.name
@@ -128,10 +132,11 @@ def prepare(ctx: Any) -> None:
     if [item["id"] for item in ctx.graph("GET", "/organization?$select=id", None, {})["value"]] != [tenant]:
         raise SystemExit("az 目前登入的租用戶和 AZURE_TENANT_ID 不同：請先 az login --tenant 到這個環境的租用戶。")
     unique = unique_name(ctx.env, ctx.need("AZURE_SUBSCRIPTION_ID"), ctx.group)
+    team_owner = ctx.need("FA_TEAM_OWNER_OID").lower()
     try:
-        found = ensure(ctx.graph, ctx.env, unique)
+        found = ensure(ctx.graph, ctx.env, unique, team_owner)
     except entra.GraphForbidden as error:
-        path = admin_script(ctx.work, tenant, ctx.env, unique)
+        path = admin_script(ctx.work, tenant, ctx.env, unique, team_owner)
         raise SystemExit(
             f"FA: 這個帳號不能完成告警用的 Entra 設定（{error}）。請把 {path} 交給 Entra 管理員（Application "
             f"Administrator）執行，做法寫在檔案開頭。執行完再跑 `{ctx.resume}` 就會接續。如果管理員已經執行成功，"
@@ -152,6 +157,8 @@ def manual_steps(ctx: Any) -> None:
 3. 主人在工作台打開助理 A 的 ⚙ 設定，在「告警」分頁建立告警綁定，複製 webhook 網址。
 4. 在 Azure 建 action group，動作選 Secure Webhook，開啟 common alert schema。
    Object ID 填 {ctx.get('FA_ALERT_APP_OBJECT_ID')}，URI 填第 3 步複製的 webhook 網址。
+   建的人要是這個 app 的 owner。Team 主人已經是；換別人建時，主人先執行：
+   az ad app owner add --id {ctx.get('FA_ALERT_APP_OBJECT_ID')} --owner-object-id <那個人的 object ID>
 5. 建告警規則並接上這個 action group。要用會自動解除的指標或記錄規則；活動記錄規則不會送出解除，事件無法自動結案。""",
           flush=True)
     if (ctx.get("FA_ENABLE_TEAMS") or "").strip().lower() not in {"1", "true"}:

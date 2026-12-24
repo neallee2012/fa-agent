@@ -951,8 +951,12 @@ function scopeKey(id,agent=selectedAgent){return agentMode?JSON.stringify([agent
 function messagePending(id){return pendingMessages.has(scopeKey(id))}
 function scopeAvailable(){return !agentMode||Boolean(!state?.agent_directory_error&&
   state?.agents?.some(agent=>agent.id===selectedAgent&&agent.enabled===true))}
+function pageTimeZone(){try{return new Intl.DateTimeFormat().resolvedOptions().timeZone||""}catch{return ""}}
 function agentFetch(path,options={},agent=selectedAgent){
   const global=path==="/api/agents"||path==="/api/authenticate"||path==="/api/authenticate/refresh";
+  // The API gives it to the assistant as background; never stored here and never a reason to refuse a message.
+  const zone=pageTimeZone();
+  if(zone&&options.method==="POST")options={...options,headers:{...(options.headers||{}),"X-FA-Time-Zone":zone}};
   if(agentMode&&!global&&agent!==null){
     const target=state?.agents?.find(value=>value.id===agent);
     if(state?.agent_directory_error||!target?.enabled)
@@ -5826,7 +5830,7 @@ function renderHitlCard(reference,label,thread,item=null,entry=null){
     interrupted:"這次等待已中止。",effect_unknown:"結果不確定：這個動作可能已經生效，也可能沒有；系統沒有重送。請先核對實際結果，再決定要不要重做。"};
   const error=hitlErrors.get("pending:"+pid)||hitlErrors.get("decision:"+pid);
   if(error)note.className="danger";
-  // An allow on a schedule card saves the schedule before the decision; if the decision then failed, settings shows it.
+  // An allow on a schedule card saves the schedule with the decision; when only the reply was lost, settings shows it.
   const routineCheck=error&&hitlErrors.has("decision:"+pid)&&view?.pending?.command?.action?.category==="routine"&&
     error.code!=="NATIVE_ROUTINE_PROPOSALS_DISABLED"?"請到「助理清單右側的 ⚙ → 排程」核對這個排程是否已建立；不需要就停用。":"";
   note.textContent=error?friendlyError(error)+routineCheck:!view?
@@ -6658,18 +6662,19 @@ function renderComposer(){
   el("conversation").replaceChildren();
   // Each routine is one entry in its own group that opens its latest run (each run is still its own conversation,
   // 2026-10-23); an earlier run opened from a reminder or its divider is listed under it while open.
-  const routineGroup=document.createElement("optgroup");routineGroup.label="排程";
+  const runGroups=["排程","告警"].map(label=>{const group=document.createElement("optgroup");group.label=label;return group});
   const openRun=routineRunOf(selectedThread);
   for(const thread of threads){
     const option=document.createElement("option");option.value=thread.thread_id;
     option.textContent=thread.sender_agent_id?`來自 ${groupName(thread.sender_agent_id)} 的交辦：${thread.label}`:thread.label;
-    (thread.routine?routineGroup:el("conversation")).append(option);
+    const group=thread.routine?runGroups[thread.routine.alert?1:0]:el("conversation");
+    group.append(option);
     if(thread.routine&&openRun?.series===thread.routine&&selectedThread!==thread.thread_id){
       const earlier=document.createElement("option");earlier.value=selectedThread;earlier.textContent=routineRunLabel(openRun);
-      routineGroup.append(earlier);
+      group.append(earlier);
     }
   }
-  if(routineGroup.children.length)el("conversation").append(routineGroup);
+  for(const group of runGroups)if(group.children.length)el("conversation").append(group);
   el("conversation").value=selectedThread||"";
   el("conversation").disabled=Boolean(opening);
   el("new-conversation").disabled=!scopeAvailable()||busy||Boolean(opening)||messageBusy||appendBusy||!composer?.can_new_conversation;
@@ -6980,6 +6985,23 @@ function processingSeconds(start,end){
 }
 // Main-screen wording only (P08): no tool correlation numbers, SDK stage names or progress bookkeeping. The full
 // event list with those details is in the support details (renderProcessing).
+// A Team skill's name is its hex ID: its title when the settings were read, else nothing (the support details keep the ID).
+function namedSkill(summary){
+  const [,id]=/^Skill name: ([0-9a-f-]{32,})$/.exec(summary)||[],title=id&&skillTitle(settingsView?.options,id);
+  return !id?summary:title===id?"":"Skill name: "+title;
+}
+const approvalRequested=event=>event?.kind==="error"&&String(event.summary).startsWith("[NATIVE_HITL_APPROVAL_REQUESTED]");
+// The card's error event names no tool, so it is taken as the next failed call's only while no other call was open.
+function raisedCard(event,start,events){
+  const index=events.indexOf(event)-1,open=new Set();
+  if(!start||!approvalRequested(events[index]))return false;
+  for(const other of events.slice(0,index)){
+    if(other.kind==="tool_started")open.add(publicToolStart(other));
+    else if(other.kind==="tool_completed")open.delete(publicToolStart(other));
+  }
+  open.delete(start.seq);
+  return !open.size;
+}
 function processingLine(event,events,active,now){
   const at=Date.parse(event.at);
   const name=processingToolNames.get(event.tool_name)||event.tool_name||"工具";
@@ -6995,11 +7017,12 @@ function processingLine(event,events,active,now){
       (startSeq!==null&&(end||active)&&seconds!==null?` ${seconds} 秒`:"")+"）";
   }else if(event.kind==="tool_completed"){
     const seconds=processingSeconds(Date.parse(start?.at),at);
-    label=`${event.status==="succeeded"?"完成":event.status==="failed"?"沒有成功":"結果不確定"}：${name}`+
+    const waits=event.status==="failed"&&raisedCard(event,start,events);
+    label=`${event.status==="succeeded"?"完成":waits?"等你批准":event.status==="failed"?"沒有成功":"結果不確定"}：${name}`+
       (seconds!==null?`（${seconds} 秒）`:"");
   }else if(event.kind==="error"){
     const refusal=providerRefusal(event.summary);
-    label=errorHeadline(publicFailureMessages.get(event.summary)||"")||
+    label=approvalRequested(event)?"這一步要你批准，已送出批准卡。":errorHeadline(publicFailureMessages.get(event.summary)||"")||
       (refusal?`模型服務拒絕了這次請求（${refusal}）`:"處理遇到問題。");
   }
   else label=processingStages.get(event.summary)||processingSummary(event.summary)||"處理步驟";
@@ -7008,8 +7031,8 @@ function processingLine(event,events,active,now){
   if(reasoning)label=event.summary==="OpenAI reasoning summary"?reasoning:label+"\n"+reasoning;
   const generic=["Configured tool call started","Tool returned a result","Tool did not return a confirmed result"];
   const detail=["tool_started","tool_completed"].includes(event.kind)&&event.summary&&!generic.includes(event.summary)?
-    "\n"+processingSummary(event.summary):"";
-  return label+detail;
+    processingSummary(namedSkill(event.summary)):"";
+  return label+(detail&&"\n"+detail);
 }
 // What the assistant is doing right now, in the words of the main screen.
 // A running native turn held by the owner's card says so instead of a generic running line (stage 2026-10-10).
@@ -7875,7 +7898,7 @@ function renderConversation(tasks){
     const turn=document.createElement("div");turn.className="turn";
     const speaker=document.createElement("p");speaker.className=task.source||task.routine||task.continuation?"speaker agent-source":"speaker user";
     speaker.textContent=task.continuation?`自動接續（第 ${task.continuation.attempt} / 2 次；不是新訊息）`:
-      task.routine?"排程觸發（不是你的新訊息）":
+      task.routine?`${runKind(task.routine)}觸發（不是你的新訊息）`:
       task.source?"Agent 訊息（不是你的原話）":"你";
     if(task.continuation)speaker.title=`原請求：${task.continuation.continuation_of}；root：${task.continuation.root_request_id}`;
     else if(task.routine)speaker.title=`${task.routine.occurrence.routine_id}；${task.routine.occurrence.approved_version}；${task.routine.occurrence.scheduled_for}`;
@@ -9323,7 +9346,8 @@ function routineRunOf(id){
   }
   return null;
 }
-function routineRunLabel({series,run}){return `排程 ${run.local_time}：${series.label}`}
+const runKind=value=>value.alert?"告警":"排程";  // An alert turn is a routine run whose trigger was an alert.
+function routineRunLabel({series,run}){return `${runKind(series)} ${run.local_time}：${series.label}`}
 const ROUTINE_EARLIER_STEP=5,routineEarlierReads=new Map();
 let routineEarlier={thread:null,count:0},routineAnchor=null,routineRenderKey=null;
 function clearRoutineEarlier(){routineEarlierReads.clear();routineEarlier={thread:null,count:0}}
@@ -9356,9 +9380,9 @@ async function readEarlierRoutineRun(run){
     render();
   }
 }
-function routineRunDivider(run){
+function routineRunDivider(run,series){
   const divider=document.createElement("p");divider.className="muted";divider.setAttribute("data-routine-divider",run.thread_id);
-  divider.textContent=`排程 ${run.local_time}`;
+  divider.textContent=`${runKind(series)} ${run.local_time}`;
   if(run.thread_id!==selectedThread){
     const open=document.createElement("button");open.textContent="打開這次執行";
     open.addEventListener("click",()=>switchThread(run.thread_id));divider.append(open);
@@ -9368,7 +9392,7 @@ function routineRunDivider(run){
 function earlierRoutineTurn(task){
   const turn=document.createElement("div");turn.className="turn";
   const speaker=document.createElement("p");speaker.className=task.instruction==null?"speaker agent-source":"speaker user";
-  speaker.textContent=task.routine?"排程觸發（不是你的新訊息）":task.continuation?"自動接續（不是新訊息）":
+  speaker.textContent=task.routine?`${runKind(task.routine)}觸發（不是你的新訊息）`:task.continuation?"自動接續（不是新訊息）":
     task.source?"Agent 訊息（不是你的原話）":"你";
   const instruction=document.createElement("p");instruction.className="user-message"+(task.instruction==null?" agent-message":"");
   instruction.textContent=task.instruction??task.agent_text??task.continuation_text??task.routine_text;
@@ -9386,7 +9410,7 @@ function routineEarlierNodes(view){
     more.addEventListener("click",showEarlierRoutineRuns);nodes.push(more);
   }
   for(const [run,read] of view.shown){
-    nodes.push(routineRunDivider(run));
+    nodes.push(routineRunDivider(run,view.series));
     if(read?.tasks)for(const task of read.tasks.filter(task=>typeof(task.instruction??task.agent_text??
       task.continuation_text??task.routine_text)==="string"))nodes.push(earlierRoutineTurn(task));
     else{
@@ -9399,7 +9423,7 @@ function routineEarlierNodes(view){
       }
     }
   }
-  routineAnchor=routineRunDivider(view.run);nodes.push(routineAnchor);
+  routineAnchor=routineRunDivider(view.run,view.series);nodes.push(routineAnchor);
   return nodes;
 }
 // A turn's public steps are read when the owner opens them (and with the turn's own /status reads).

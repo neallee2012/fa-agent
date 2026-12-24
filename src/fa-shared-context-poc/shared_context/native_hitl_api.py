@@ -75,7 +75,9 @@ def install_native_hitl_routes(app, composition, *, environ=None):
         service.detached_executor.hitl = service
     from .native_routine_proposals import RoutineProposalDecisions
     proposals = RoutineProposalDecisions(service, composition, environ=environ)
-    # The Teams relay's allow writes the routine through this same object (native_teams_relay ``_choose``).
+    # An allow on a routine card saves that card's own definition, daily or interval, with the decision (``submit``).
+    service.routine_proposals = proposals
+    # The Teams relay refuses such an allow when nothing here could write the routine (native_teams_relay ``_choose``).
     app.state.routine_proposals = proposals
     router = APIRouter()
     identity = _principal_dependency(composition.verifier)
@@ -230,8 +232,7 @@ def install_native_hitl_routes(app, composition, *, environ=None):
 
     add("/rules", NativeHitlRuleChange, owner=True)
     add("/pending", NativeHitlPendingCreate, owner=False, before=refuse_unshown, background=announce)
-    # An allow on a routine card first writes that card's own definition, daily or interval (native_routine_proposals).
-    add("/decisions", NativeHitlDecision, owner=True, before=proposals.before)
+    add("/decisions", NativeHitlDecision, owner=True)
     add("/observations", NativeHitlClose, owner=False)
     add("/authorize", NativeHitlAuthorize, owner=False)
     add("/end", NativeHitlEnd, owner=False)

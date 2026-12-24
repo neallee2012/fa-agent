@@ -9,11 +9,10 @@ its versions and approvals stay saved. Nothing here edits or re-enables a routin
 """
 
 from functools import partial
-import json
 import re
 
 from shared_context.behavior_native_turn_wire import material_digest
-from shared_context.native_routine_wire import NativeRoutineChange, NativeRoutineList, NativeRoutineView
+from shared_context.native_routine_wire import NativeRoutineList, NativeRoutineView, routine_disable_change
 
 from .adapter import ConsoleError, PullAdapter, decode, owner_token, require
 
@@ -105,11 +104,7 @@ class RoutineSettings:
             # Already off (this disable after an unknown reply, or an earlier one): nothing more to write.
             return current
         require(current.definition.request_id == version_id, "ROUTINE_SETTINGS_CHANGED", 409)
-        data = current.definition.model_dump(mode="json", include=set(NativeRoutineChange.model_fields))
-        change = NativeRoutineChange.model_validate_json(json.dumps({
-            **data, "request_id": material_digest({
-                "kind": "fa-console-routine-disable-v1", "routine_id": routine_id, "version_id": version_id}),
-            "expected_version_id": version_id, "enabled": False}))
+        change = routine_disable_change(current.definition)
         saved = _decode(NativeRoutineView, self._send("POST", "/definitions", token, change.model_dump(mode="json")))
         require(saved.definition.request_id == change.request_id and not saved.definition.enabled
                 and self._mine(saved.definition), "ROUTINE_SETTINGS_RESPONSE_INVALID", 502)

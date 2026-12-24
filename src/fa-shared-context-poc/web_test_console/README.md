@@ -16,10 +16,17 @@ Team 主人以前只能直接呼叫 `/alerts/v1` 建立告警綁定。現在助�
 - **Bridge**（`alert_bindings.py`）：`GET`／`POST /api/alert-bindings`。輸入先用 API 的 `AlertBindingChange` 驗，不合格不送。沒有 `Behavior.Approve` 只能看。`webhook_url` 是 `backend_origin` 加 API 回的 `webhook_path`；網址不是秘密，安全靠 webhook token 與範圍檢查。
 - **替身**：`standin.sh start <port> --alerts`，見 `.claude/skills/verify-workbench/features/agent-settings.md`。
 
+**告警回合在對話裡的樣子（2026-12-24）。** 告警回合和排程共用一套回條，以前都標成「排程」。
+
+- 對話選單有自己的「告警」分組；選項、分隔線與「告警觸發（不是你的新訊息）」都改用告警字樣（「排程提醒」只有排程會出現，沒改）。依據是已存回條的 `routine.alert`，所以舊的告警對話也會改過來；沒存到回條的列仍顯示排程。
+- 處理步驟：被擋下來等批准的呼叫顯示「這一步要你批准，已送出批准卡。」與「等你批准：<工具>」，不再寫「沒有成功」。錯誤事件沒帶工具名稱，所以只認緊接在後面、而且當時沒有別的工具在跑的那個失敗；幾個工具同時跑時仍寫「沒有成功」。真實回合的事件還沒看過，只有離線測試。
+- Team skill 的名稱是一串 ID。讀過助理設定時顯示標題，否則不顯示；支援資訊仍保留 ID。
+
 ### Verified against（告警分頁）
 
 - 程式基準：`origin/main` `f23d4d3f`，加上本次分支。已讀 `shared_context/native_alerts.py` 的 `publish`、`view`、`list`、`receive`，`adapter.py` 的 `_raise_service_error`，`index.html` 的 `connectorCall`、`confirmInPage`。
 - 實際驗證：離線測試（`test_native_alert_ingress.py`、`test_native_alert_cards.py`、`test_web_test_console_alert_bindings.py`、`_routes.py`、`_adapter_send.py`、`test_web_test_console_workbench.cjs`）。替身 `standin.sh start 8834 --alerts` 在內建瀏覽器走過建立、告警處理中、版本衝突、再保存、停用、375 px 寬度、結果不明與原編號重送、複製。建立時的指示用真鍵盤輸入，其他欄位有的由腳本填，按鈕多用 `.click()`。衝突由頁面另送一次變更造成，斷線由頁面攔截 `fetch` 造成，複製攔截了剪貼簿寫入。
+- 「告警回合在對話裡的樣子」另外核對：基準 `146a75c3` 加本次分支；已讀 `web_test_console/native.py`（`routine_runs`、`threads`）、`index.html`（`runKind`、`processingLine`、`namedSkill`）、`shared_context/behavior_assistant_progress.py`（`_tool_refused`）。測試是 `test_web_test_console_native.py` 與 `test_web_test_console_workbench.cjs`。替身 `standin.sh start 8797 --alerts` 看過告警分組、分隔線與觸發字樣（按鈕用 `.click()`）；處理步驟與 skill 名稱沒有在畫面上看過。
 - 限制：替身的假 Hosted 一定找得到對話，所以「找不到對話」的 404 是讀程式推論，測試用手寫的回應。真 API 部署、Entra、Azure Monitor 與 action group 都沒碰；`backend_origin` 等於 Azure 能連到的 API 網址是依設定推論，沒有實測。
 
 <a id="team-models-tab"></a>
@@ -514,13 +521,13 @@ API、bridge、權限與請求內容都沒變。設定頁還是同一頁（`#set
   理由寫明只有主人在卡上按「允許這次」才算、助理的話或對話裡的回覆都不算，並指到「助理清單右側的 ⚙ → 排程」（10-08 前是「設定 → 排程」）。沒有「以後允許這類」
   （和 Toolbox 的 always 一樣），按一下就送，不另跳確認。按完卡片變成紀錄「助理要排程：…／你允許了這次」；
   bridge 把同一份白話（`display.routine`：時間、時區、內容，各截 500 字）存在決定旁邊，重新整理後一樣顯示，不進 command。
-  決定失敗時，卡片除了原本的錯誤，另提示到「助理清單右側的 ⚙ → 排程」核對是否已建立（API 先寫排程再記決定）。
+  決定失敗時，卡片除了原本的錯誤，另提示到「助理清單右側的 ⚙ → 排程」核對是否已建立（排程和決定同一次寫入；回應遺失時兩筆可能都已存好）。
 - **排程分頁**：只有 bridge 的 `FA_NATIVE_ROUTINES_ENABLED=1` 時，`/api/state` 才帶 `routines_available=true`、顯示分頁。
   `GET /api/routines` 依序讀完 API 的 definitions 分頁（`after`，最多 50 頁），只列 `kind=routine`、這位 Agent、這位主人
   （`owner_oid`＝登入者）的排程：時間、時區、內容、啟用中／已停用、來源對話前 8 碼、批准時間。
   `POST /api/routines/{routine_id}/versions/{version_id}/disable`（body `{}`，走既有 ≤16 bytes 規則）要 `Behavior.Approve`：
   bridge 先讀目前版本，已停用就直接回那一份；仍啟用但不是畫面上那個版本回 409 `ROUTINE_SETTINGS_CHANGED`；
-  否則送同內容、`enabled=false`、`expected_version_id`＝畫面版本的新版本，請求 ID 由那個版本決定。頁面停用前先跳一次確認。
+  否則送同內容、`enabled=false`、`expected_version_id`＝畫面版本的新版本，請求 ID 由那個版本決定（`routine_disable_change`，和 Teams 的「停用排程」指令共用）。頁面停用前先跳一次確認。
   `POST /api/routines/{routine_id}/deletions/{version_id}`（Neal 2026-11-22 要求；body `{}`，同樣要 `Behavior.Approve`）：
   啟用中的先照上面停用，再對那個停用版本送 API `POST .../definitions/{routine_id}/delete`，刪除請求 ID 由停用版本決定，
   所以回應不明時再按一次會讀到已停用的那一份、送同一個刪除請求，API 只讀回原回條。啟用中與已停用的排程都有「刪除」，
@@ -1823,6 +1830,8 @@ FA不自行實作credential injection；connection分類是原薄API的選項／
   `X-FA-Notice-Kinds: 2`、不理會另外三個 header，換環境通知照常顯示並清除。另外 bridge 解回條時，
   不認識的通知（更新的 API 的新種類或新欄位）直接略過，不回 502 `NATIVE_STATE_INVALID`；回條其他內容照舊嚴格核對。
   頁面也只顯示認識的種類。
+- **主人的時區：** 頁面的每個 POST 帶 `X-FA-Time-Zone`（瀏覽器的 `Intl` 時區），bridge 原樣轉給 API，不存進 journal；格式不對就不轉，
+  不拒絕訊息。畫面沒有變化。API 怎麼用見[共用 README](../README.md#owner-time-zone)。
 
 ## 環境自動接續（Neal 2026-10-04確認，CODE/offline）
 

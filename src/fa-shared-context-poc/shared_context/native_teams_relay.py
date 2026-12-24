@@ -51,6 +51,10 @@ one-to-one chat with card notices on, an interactive question shown there also g
 ``sent`` by this relay with ``answer_by`` = the question's expiry, and the chat's ``tg-`` row for at most
 FOLLOW_SECONDS, so typing answers it as above; the reply to that answer is then 已送出你的回答 and the asking turn's
 reply. A background question's row stays Hosted's report's.
+
+Neal 2026-12-22: in a one-to-one chat the whole message 停用排程 lists the Agent's active routines, and 停用排程 with a
+routine's six-digit code disables it as the workbench does. The API answers it before anything else reads the message,
+so it is never a turn or the answer to an open question. It cannot create, change, enable or delete a routine.
 """
 
 import hashlib
@@ -79,8 +83,8 @@ from .behavior_native_turn_api import (
     NativeTurnGateway, _BeforeAdmission, configured_native_turns, continuation_owns_outcome,
 )
 from .behavior_native_turn_wire import (
-    RELAY_PREFIX, SLOT_NOTICE_KINDS, NativeConversationRead, NativeEnvironmentNotice, NativeRead, NativeResult,
-    NativeTurnStatusRead,
+    OWNER_TIME_ZONE_HEADER, RELAY_PREFIX, SLOT_NOTICE_KINDS, NativeConversationRead, NativeEnvironmentNotice, NativeRead,
+    NativeResult, NativeTurnStatusRead, owner_time_zone,
 )
 from .behavior_team_registry import resolve_agent_scope
 from .behavior_wire import WireModel
@@ -93,10 +97,10 @@ from .native_hitl_wire import (
 )
 from .native_image_wire import MAX_TURN_IMAGES, EncodedImage, ImageVersion, NativeImageRead, NativeImagesRead
 from .native_result_notice import (
-    ALERT_RESULT_NOTICE_ENV, QUESTION_PREVIEW_CHARS, ResultNotices, opening, preview, result_root, result_text,
-    waiting_on,
+    ALERT_RESULT_NOTICE_ENV, CAS_ATTEMPTS, QUESTION_PREVIEW_CHARS, ResultNotices, opening, preview, result_root,
+    result_text, waiting_on,
 )
-from .native_routine_wire import NATIVE_ROUTINE_ERRORS
+from .native_routine_wire import NATIVE_ROUTINE_ERRORS, routine_disable_change
 from .native_teams_reach import RelayReference, TeamsReach, notify_relays, reach_key
 from .toolbox_card_targets import arm_resource_hint
 from .native_responses_wire import NATIVE_RESPONSES_PROFILE
@@ -204,6 +208,12 @@ TEXT = {
     # A routine card's allow refused before anything was recorded (as the workbench's routine_settings words it).
     "routine_disabled": "這個環境還沒開放從對話建立排程；沒有建立排程，也沒有記錄決定。",
     "routine_refused": "這個排程沒有建立，也沒有記錄決定，請到工作台處理。",
+    "routine_none": "這位助理沒有生效中的排程。",
+    "routine_list": "生效中的排程（停用請回覆「停用排程 代碼」）：",
+    "routine_unknown": "這個代碼沒有對應的排程。回覆「停用排程」可以看生效中的排程和代碼。",
+    "routine_stopped": "已停用「{routine}」。\n\n之後不會再執行。如果有一輪正在跑，它會跑完，結果請到工作台看。",
+    "routine_unstopped": "這次沒有停用。回覆「停用排程」可以看目前的排程，或到工作台處理。",
+    "routine_unread": "現在讀不到這位助理的排程，請到工作台處理。",
     "denied": "已拒絕，這一步沒有執行。",
     # The relay cannot know Hosted's outcome: the new turn may still not run the step (approved, not executed).
     "detached_allowed": "已允許。平台會另開一輪嘗試執行這一步一次；那一輪有跑完，它的回報會送到這段聊天；被擋下沒跑的，請到工作台查看。",
@@ -235,6 +245,7 @@ NOTICE_TEXT = {
 }
 log = logging.getLogger(__name__)
 _IDENTIFIER = re.compile(ID_PATTERN)
+_STOP_ROUTINE = re.compile(r"停用排程(?:\s+([0-9]{6}))?")
 
 
 # The one §8 notice a Teams reply carries: it asks the owner to act (send the interrupted message again).
@@ -486,11 +497,16 @@ def _routine_schedule(arguments):
     return (f"全天每 {every} 分鐘，從 {at} 起算" if every else f"每天 {at}") + f"（{arguments.get('time_zone')}）執行"
 
 
+def _routine_line(definition):
+    return f"{_routine_schedule(definition.schedule.model_dump())}：{visible(opening(definition.content))}"
+
+
 def _detail(action):
-    """What the owner approves, as the card notice shows it (ADR-0020 §3 「看得見」), escaped the same way."""
+    """What the owner approves, as the card notice shows it (ADR-0020 §3 「看得見」), escaped the same way. A blank line
+    between the fields: a reply is Markdown, and Teams joins lines that only a single newline separates (dev 2026-12-15)."""
     if action.category == "routine":
-        return f"排程：{visible(_routine_schedule(action.arguments))}\n內容：{visible(action.arguments.get('content', ''))}"
-    return (f"工具：{visible(action.tool)}\n目標：{visible(action.target)}\n"
+        return f"排程：{visible(_routine_schedule(action.arguments))}\n\n內容：{visible(action.arguments.get('content', ''))}"
+    return (f"工具：{visible(action.tool)}\n\n目標：{visible(action.target)}\n\n"
             f"參數：{visible(shown_arguments(action))}")
 
 
@@ -514,7 +530,7 @@ class TeamsRelay:
                  result_notice=False, workbench=None, images=False, approval_buttons=False, follow=False,
                  proposals=None):
         self.composition, self.agents, self.records, self.hitl = composition, agents, records, hitl
-        # The HITL routes' RoutineProposalDecisions: an allow on a routine card writes its definition through it.
+        # The HITL routes' RoutineProposalDecisions: their service saves an allowed card's routine through it.
         self.proposals = proposals
         self.clock, self.notify, self.card_notice = clock, notify or {}, card_notice
         self.result_notice, self.workbench, self.images = result_notice, workbench, images
@@ -546,7 +562,7 @@ class TeamsRelay:
                 raise
             return None
 
-    def turn(self, relay_oid, turn: RelayTurn, *, catch_up=False) -> RelayReply:
+    def turn(self, relay_oid, turn: RelayTurn, *, catch_up=False, time_zone=None) -> RelayReply:
         agent_id = self.agents[relay_oid]
         scope = self._scope(agent_id)
         if scope is None:
@@ -554,6 +570,9 @@ class TeamsRelay:
         if turn.user_oid is None or turn.user_oid != scope.human_oid:
             return RelayReply(state="refused", text=TEXT["refused"])
         self._reach(scope, relay_oid, agent_id, turn.reference)
+        stop = _STOP_ROUTINE.fullmatch(turn.text.strip()) if catch_up else None
+        if stop is not None:
+            return self._stop_routine(scope, agent_id, stop[1])
         # The accepted trust edge: the allowlisted relay vouches for the platform oid, which equals the Team owner.
         owner = BehaviorPrincipal(str(scope.tenant_id), scope.human_oid, scope.team_id, "human", None,
                                   frozenset({"read", "submit"}))
@@ -598,7 +617,7 @@ class TeamsRelay:
                 return self._noticed(gateway, agent_id, self._settle(gateway, owner, pending, rid, held, None, True,
                                                                      catch_up=catch_up, skip=holder))
             try:
-                original, submitted = self._submit(gateway, owner, rid, conversation_id, turn.text)
+                original, submitted = self._submit(gateway, owner, rid, conversation_id, turn.text, time_zone)
             except Problem as error:
                 if error.status < 500:
                     # Refused before admission, never sent again: the next message need not wait for it.
@@ -628,6 +647,63 @@ class TeamsRelay:
         reply = self._settle(gateway, owner, _pending(self.records, scope, relay_oid, agent_id, self.clock), rid, reply,
                              rid, original.status in TERMINAL, catch_up=catch_up)
         return self._noticed(gateway, agent_id, reply)
+
+    def _stop_routine(self, scope, agent_id, code):
+        """The owner's 停用排程: the active routines with their codes, or the routine ``code`` names disabled. A resend
+        finds it already off, writes nothing and says the same. The control store has one guard row, so any other write
+        beside this one is a conflict: read again and answer what is read; a version the owner did not see stays on."""
+        from .native_routines import NativeRoutineService
+
+        owner = BehaviorPrincipal(str(scope.tenant_id), scope.human_oid, scope.team_id, "human", None,
+                                  frozenset({"read"} if code is None else {"read", "approve"}))
+        service = NativeRoutineService(self.composition, enabled=configured_native_turns())
+        seen = None
+        for _ in range(CAS_ATTEMPTS):
+            try:
+                routines, after = [], None
+                while True:
+                    page = service.list(owner, agent_id, after)
+                    routines += [view.definition for view in page.definitions if view.definition.kind == "routine"]
+                    after = page.next_after
+                    if after is None:
+                        break
+            except Problem as error:
+                if error.status >= 500:
+                    raise
+                reason = error.body["error"]["code"]
+                if reason == "BEHAVIOR_CONFLICT":
+                    continue
+                log.warning("FA_TEAMS_RELAY_ROUTINE_UNREAD code=%s", reason)
+                return RelayReply(state="failed", text=TEXT["routine_unread"])
+            if code is None:
+                # shortcut: every active routine in one message; page it if a Team ever nears a hundred.
+                lines = [f"{approval_code(item.routine_id)}：{_routine_line(item)}" for item in routines if item.enabled]
+                return RelayReply(state="done", text="\n\n".join([TEXT["routine_list"], *lines]) if lines
+                                  else TEXT["routine_none"])
+            found = [item for item in routines if approval_code(item.routine_id) == code]
+            if len(found) != 1:
+                return RelayReply(state="failed", text=TEXT["duplicate" if found else "routine_unknown"])
+            stopped = RelayReply(state="done", text=TEXT["routine_stopped"].format(routine=_routine_line(found[0])))
+            if not found[0].enabled:
+                return stopped
+            reason = "NATIVE_ROUTINE_CHANGED"
+            if seen in (None, found[0].request_id):
+                seen = found[0].request_id
+                try:
+                    service.publish(owner, agent_id, routine_disable_change(found[0]))
+                    log.warning("FA_TEAMS_RELAY_ROUTINE_STOPPED agent_id=%s", agent_id)
+                    return stopped
+                except Problem as error:
+                    # A 5xx may have been written: the relay polls again and reads the routine first.
+                    if error.status >= 500:
+                        raise
+                    reason = error.body["error"]["code"]
+                if reason in {"BEHAVIOR_CONFLICT", "NATIVE_ROUTINE_CHANGED"}:
+                    continue
+            log.warning("FA_TEAMS_RELAY_ROUTINE_UNSTOPPED code=%s", reason)
+            return RelayReply(state="failed", text=TEXT["routine_unstopped"])
+        # Nothing read says how it ended, so claim nothing: the relay polls the same message again.
+        raise Problem(503, "NATIVE_ROUTINE_UNCONFIRMED", "the routines kept changing; send the same request again")
 
     def answer(self, relay_oid, command: RelayAnswer) -> RelayReply:
         """A press on an unattended turn's question card: the owner's answer, written once and only while the notice
@@ -955,12 +1031,13 @@ class TeamsRelay:
             log.warning("FA_TEAMS_RELAY_LATEST_KEPT code=%s", error.body["error"]["code"])
 
     @staticmethod
-    def _submit(gateway, owner, rid, conversation_id, text):
+    def _submit(gateway, owner, rid, conversation_id, text, time_zone=None):
         """The receipt and whether this send admitted it (a concurrent send may have, with another generation's CID)."""
         command = _instruction(rid, conversation_id, text)
         try:
             # The first poll's reply is rarely final: the slot notice is added to the final reply instead (_noticed).
-            original, _ = gateway.submit(owner, command, state_profile=NATIVE_RESPONSES_PROFILE)
+            original, _ = gateway.submit(owner, command, state_profile=NATIVE_RESPONSES_PROFILE,
+                                         owner_time_zone=time_zone)
         except _BeforeAdmission as error:
             # Nothing was admitted; the relay's next poll sends the same RID and body again.
             if error.status >= 500 or error.server_following:
@@ -1120,7 +1197,7 @@ class TeamsRelay:
             # A one-to-one chat (``catch_up``) gets a button card per listed approval right after this text, so the
             # text drops the typed commands (Neal 2026-12-08) but still shows what each code would run (Neal 2026-12-14).
             reply = reply.model_copy(update={"text": "\n\n".join([TEXT["approval_buttons"], *(
-                f"（代碼 {item.code}）\n{item.detail}" for item in reply.approvals if item.detail)])})
+                f"（代碼 {item.code}）\n\n{item.detail}" for item in reply.approvals if item.detail)])})
         now = int(self.clock())
         recorded = True
         if main_rid is not None and not main_done:
@@ -1275,15 +1352,13 @@ class TeamsRelay:
                 pending_id=pid, pending_digest=readback.approval.pending_digest, choice=command.choice,
                 expected_rules_revision=rules.revision, expected_rules_etag=rules.etag)
             try:
-                if writes:
-                    # As the workbench's /decisions: the card's own routine is saved before the allow is recorded;
-                    # a resend of this ID reads the same definition back.
-                    self.proposals.before(approver, decision)
+                # As the workbench's /decisions: an allow on a routine card saves the card's own routine with it.
                 self.hitl.submit(approver, decision)
             except Problem as error:
                 code = error.body["error"]["code"]
                 if code in NATIVE_ROUTINE_ERRORS:
-                    # Only ``before`` raises these, before any decision: the API's error handler would hide the code.
+                    # Only a routine card's allow raises these, and records nothing: the API's error handler would
+                    # hide the code.
                     log.warning("FA_TEAMS_RELAY_ROUTINE_REFUSED code=%s", code)
                     return RelayReply(state="failed", text=TEXT[
                         "routine_disabled" if code == "NATIVE_ROUTINE_PROPOSALS_DISABLED" else "routine_refused"])
@@ -1452,7 +1527,7 @@ def _approval_text(cards):
     """One command pair per card of ``TeamsRelay._approvals``."""
     if cards is None:
         return TEXT["approval_again"]
-    return "\n".join(f"這一步需要你批准{summary}。" + (f"\n{detail}\n" if detail else "")
+    return "\n".join(f"這一步需要你批准{summary}。" + (f"\n\n{detail}\n\n" if detail else "")
                      + f"允許請回覆「允許 {code}」，拒絕請回覆「拒絕 {code}」；也可以到工作台處理。"
                      for code, summary, detail in cards) or TEXT["approval_workbench"]
 
@@ -1908,7 +1983,9 @@ def install_teams_relay_routes(app, composition, *, environ=None, records=None, 
     async def relay_turn(request: Request):
         relay_oid = await relay_identity(request)
         turn = await _body(request, RelayTurn)
-        reply = await run_in_threadpool(partial(service.turn, catch_up=_acknowledges(request)), relay_oid, turn)
+        reply = await run_in_threadpool(partial(
+            service.turn, catch_up=_acknowledges(request),
+            time_zone=owner_time_zone(request.headers.getlist(OWNER_TIME_ZONE_HEADER))), relay_oid, turn)
         log.warning("FA_TEAMS_RELAY agent_id=%s state=%s", agents[relay_oid], reply.state)
         response = _response(reply)
         if reply.environment_notice is not None and reply.environment_notice.kind in SLOT_NOTICE_KINDS:

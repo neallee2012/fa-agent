@@ -22,7 +22,7 @@ from test_azd_profile import API_CLIENT, CONSOLE_CLIENT, OWNER, SUBSCRIPTION, TE
 ROOT = Path(__file__).resolve().parents[2]
 ARM = API_CLIENT  # any synthetic GUID
 AZNS_APP = "461e8683-5575-4561-ac7f-899cc907d62a"
-AZNS_OID = OWNER
+AZNS_OID = "3d4e5f60-4444-4555-8666-777788889999"
 AUDIENCE = f"api://{CONSOLE_CLIENT}"
 READY = {"FA_ENABLE_SRE": "1", "FA_CONNECTOR_ARM_CLIENT_ID": ARM, "FA_ALERT_AUDIENCE": AUDIENCE,
          "FA_ALERT_AZNS_OID": AZNS_OID}
@@ -113,8 +113,8 @@ def assert_ready(graph, ctx):
     (role,) = app["appRoles"]
     assert role["value"] == "ActionGroupsSecureWebhook" and role["allowedMemberTypes"] == ["Application"]
     assert app["api"]["requestedAccessTokenVersion"] == 1 and "passwordCredentials" not in app
-    # AZNS is the only principal given the role and the only owner added: never the API identity.
-    assert graph.owners == {app["id"]: [{"id": azns}]}
+    # Only AZNS gets the role. Azure Monitor wants it and whoever creates the action group as owners: never the API identity.
+    assert {key: {item["id"] for item in owned} for key, owned in graph.owners.items()} == {app["id"]: {azns, OWNER}}
     resource = graph.sps[app["appId"]]["id"]
     assert graph.assigned == {resource: [{"principalId": azns, "resourceId": resource, "appRoleId": role["id"]}]}
 
@@ -196,13 +196,15 @@ def test_an_account_with_the_right_sets_everything_up_once(hooks, sre, tmp_path,
     assert not (tmp_path / "dev" / "fa" / "alert-app-admin.ps1").exists()
 
 
-@pytest.mark.parametrize("missing", ["owner", "assignment", "uri", "role"])
+@pytest.mark.parametrize("missing", ["AZNS owner", "Team owner", "assignment", "uri", "role"])
 def test_a_rerun_repairs_only_what_is_missing(hooks, sre, tmp_path, missing):
     graph = FakeGraph()
     ctx = context(hooks, tmp_path, graph)
     sre.prepare(ctx)
     app = next(iter(graph.apps.values()))
-    {"owner": graph.owners.clear, "assignment": graph.assigned.clear, "uri": app["identifierUris"].clear,
+    owners = graph.owners[app["id"]]
+    {"AZNS owner": lambda: owners.pop(0), "Team owner": lambda: owners.pop(1),
+     "assignment": graph.assigned.clear, "uri": app["identifierUris"].clear,
      "role": app["appRoles"].clear}[missing]()
     graph.writes.clear()
     sre.prepare(ctx)
@@ -231,6 +233,7 @@ def test_teardown_removes_the_alert_app_only_when_sre_was_on(hooks, sre, tmp_pat
     ctx.graph = graph
     monkeypatch.setattr(hooks, "check_account", lambda ctx: {"tenantId": TENANT})
     monkeypatch.setattr(hooks, "backup_role", lambda ctx: ("/roles/r", None))
+    monkeypatch.setattr(hooks, "delete_agent_identities", lambda ctx: None)
     hooks.postdown(ctx)
     assert gone == (["/applications/object-1"] if removed else [])
 
@@ -321,7 +324,7 @@ def test_without_the_right_an_admin_script_finishes_it_and_the_next_run_goes_on(
 @pytest.mark.skipif(shutil.which("pwsh") is None, reason="needs PowerShell 7")
 def test_the_admin_script_refuses_another_tenant(sre, tmp_path, served):
     graph = FakeGraph()
-    script = sre.admin_script(tmp_path, TENANT, "dev", "fa-alert-dev-x")
+    script = sre.admin_script(tmp_path, TENANT, "dev", "fa-alert-dev-x", OWNER)
     assert run_admin_script(script, served(graph), tenant=SUBSCRIPTION).returncode != 0
     assert graph.writes == []
 

@@ -232,6 +232,7 @@ def connect(ctx: Any, require_owner: Callable[[Any, str], None], wait_until: Cal
         ctx.set("FA_TEAMS_RELAY_OID", oid)
 
 
-NEXT_STEP = """FA: Teams: one step is left, and only the Team owner can do it: in the Teams agent store, add "{name}" from
-"Your agents" and send it any message (for example "hi"). Until then the assistant cannot send its cards and results to Teams.
+NEXT_STEP = """FA: Teams: one step is left, and only the Team owner can do it: open "{name}" in Teams and send it
+any message (for example "hi"). Look under "..." (more apps) on the left first, then "Your agents" in the store.
+Until then the assistant cannot send its cards and results to Teams.
 """

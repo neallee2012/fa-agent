@@ -623,7 +623,7 @@ def test_a_page_that_names_no_conversation_opens_the_owners_own_not_a_newer_agen
     assert named["thread_id"] == "message-from-b" and named["follow_up_blocker"] == "AGENT_CONVERSATION_READ_ONLY"
 
 
-def routine_run(c, capture, day, routine_id="daily-summary"):
+def routine_run(c, capture, day, routine_id="daily-summary", **changes):
     """A completed run of routine_origin()'s routine ``day`` days later, opened in its own conversation (2026-10-23)."""
     from datetime import timedelta
     from shared_context.behavior_native_turn_wire import NativeAgentCommand, NativeRoutineSubmit
@@ -631,7 +631,7 @@ def routine_run(c, capture, day, routine_id="daily-summary"):
 
     target, origin = c.api.remote.target, routine_origin()
     source = origin.model_copy(update={
-        "agent_id": target.agent_id, "conversation_id": f"run-cid-{day}",
+        "agent_id": target.agent_id, "conversation_id": f"run-cid-{day}", **changes,
         "occurrence": origin.occurrence.model_copy(update={
             "routine_id": routine_id, "scheduled_for": origin.occurrence.scheduled_for + timedelta(days=day)})})
     run = NativeRoutineSubmit(command=NativeAgentCommand(
@@ -643,6 +643,22 @@ def routine_run(c, capture, day, routine_id="daily-summary"):
         status="accepted")
     c.api.remote.completed(source.request_id)
     return source.request_id
+
+
+def test_an_alert_turn_is_listed_as_an_alert_and_a_routine_run_as_a_routine(native_console):
+    from shared_context.native_routine_wire import NativeAlertOccurrence
+
+    c = native_console
+    own = first(c)
+    assert send(c, own).status_code == 200
+    capture = c.api.remote.records[own["request_id"]].capture
+    alert = routine_run(c, capture, 0, "binding-1", alert=NativeAlertOccurrence(
+        binding_id="binding-1", alert_id="alert-1", monitor_condition="Fired"))
+    routine = routine_run(c, capture, 1)
+    threads = c.ui.client.get("/api/instructions/received?thread_id=" + own["thread_id"]).json()["composer"]["threads"]
+    listed = {thread["thread_id"]: (thread["label"], thread["routine"].get("alert")) for thread in threads
+              if "routine" in thread}
+    assert listed == {alert: ("告警：Read the original work.", True), routine: ("排程：Read the original work.", None)}
 
 
 def test_a_page_that_names_no_conversation_still_opens_a_newer_routine_run(native_console):

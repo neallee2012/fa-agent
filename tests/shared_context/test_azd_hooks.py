@@ -1129,9 +1129,19 @@ def test_postdown_removes_only_this_environments_objects_and_keeps_the_records(h
     graph = FakeGraph()
     graph.apps = {keys["api_unique_name"]: {"id": "obj-api"}, keys["console_unique_name"]: {"id": "obj-portal"},
                   "fa-api-other-env": {"id": "obj-other"}}
+    account = hooks.foundry_account_name(context(hooks, tmp_path, {}))
+    identities = {"applications": {"bp-a": f"{account}-fa-dev-fa-dev-a-1a2b3-AgentIdentityBlueprint",
+                                   "own-app": f"{account}-something-of-yours",
+                                   "bp-other": "cog-other-fa-dev-fa-dev-a-1a2b3-AgentIdentityBlueprint"},
+                  "servicePrincipals": {"id-a": f"{account}-fa-dev-fa-dev-a-AgentIdentity"}}
 
     def answer(method, path, body, headers):
         graph.calls.append((method, path))
+        kind, _, key = path[1:].partition("/")
+        if method == "GET" and "$filter=startswith" in path:
+            return {"value": [{"id": key, "displayName": name} for key, name in identities[kind.split("?")[0]].items()]}
+        if method == "DELETE" and identities.get(kind, {}).pop(key, None):
+            return None
         if method == "GET":
             name = path.split("'")[1]
             if name not in graph.apps:
@@ -1142,7 +1152,7 @@ def test_postdown_removes_only_this_environments_objects_and_keeps_the_records(h
     ours = backup_role(hooks)
     roles = FakeRoles(ours)
     routes = {"account show": ok({"id": SUBSCRIPTION, "tenantId": TENANT}), "rest --method": roles,
-              "azd env set": ok()}
+              "azd env set": ok(), "cognitiveservices account list": ok([{"name": "cog-other"}])}
     ctx = context(hooks, tmp_path, routes, FA_BACKUP_ROLE_ID=ours["id"], FA_FRESH_INSTALLED="true",
                   FA_TEAM_OWNER_OID=OWNER, FA_ENABLE_WEBIQ="false", FA_NETWORK_MODE="private")
     monkeypatch.setattr(ctx, "graph", answer)
@@ -1150,6 +1160,7 @@ def test_postdown_removes_only_this_environments_objects_and_keeps_the_records(h
     (tmp_path / "dev" / "fa" / "intent.json").write_text("{}", encoding="utf-8")
     hooks.postdown(ctx)
     assert set(graph.apps) == {"fa-api-other-env"}
+    assert set(identities["applications"]) == {"own-app", "bp-other"} and not identities["servicePrincipals"]
     assert roles.deleted == [ours["id"].lower()]
     kept = [path for path in tmp_path.joinpath("dev").iterdir() if path.name.startswith("fa-down-")]
     assert len(kept) == 1 and (kept[0] / "intent.json").exists() and not (tmp_path / "dev" / "fa").exists()
@@ -1160,7 +1171,41 @@ def test_postdown_removes_only_this_environments_objects_and_keeps_the_records(h
     assert not [call for call in ctx.run.calls if "unset" in call]
     graph.calls.clear()
     hooks.postdown(ctx)  # a rerun finds nothing left and deletes nothing
-    assert [method for method, _ in graph.calls] == ["GET", "GET"]
+    assert {method for method, _ in graph.calls} == {"GET"}
+
+
+@pytest.mark.parametrize("live, refusal, tried, line", [
+    ([], "Forbidden", ["bp-1", "bp-2", "id-1"], "identities may still be there (Forbidden)"),  # one refused delete does not stop the others
+    ([], "Not Found({\"error\":{\"code\":\"Request_ResourceNotFound\"}})", ["bp-1", "bp-2", "id-1"], None),
+    (["same name, another group"], None, [], "do not delete them"),  # a live account of that name: its identities are not ours
+])
+def test_postdown_deletes_what_agent_identities_it_can_and_finishes(hooks, tmp_path, monkeypatch, capsys, live, refusal,
+                                                                    tried, line):
+    calls, account = [], hooks.foundry_account_name(context(hooks, tmp_path, {}))
+    names = {"applications": {"bp-1": "a-1a2b3-AgentIdentityBlueprint", "bp-2": "b-1a2b3-AgentIdentityBlueprint"},
+             "servicePrincipals": {"id-1": "a-AgentIdentity"}}
+
+    def answer(method, path, body, headers):
+        if "$filter=startswith" in path:
+            kind = path[1:].split("?")[0]
+            return {"value": [{"id": key, "displayName": f"{account}-fa-dev-{name}"} for key, name in names[kind].items()]}
+        if method == "GET":
+            raise LookupError("Request_ResourceNotFound")
+        calls.append(path.rsplit("/", 1)[1])
+        if calls[-1] == "bp-1":
+            raise (sys.modules["entra"].GraphForbidden(refusal) if refusal == "Forbidden"
+                   else hooks.Stop(f"Graph DELETE {path} failed: {refusal}"))
+
+    ctx = context(hooks, tmp_path, {**outside(hooks), "azd env set": ok(),
+                                    "cognitiveservices account list": ok([{"name": account} for _ in live])},
+                  FA_FRESH_INSTALLED="true")
+    monkeypatch.setattr(ctx, "graph", answer)
+    hooks.postdown(ctx)
+    assert calls == tried
+    out = capsys.readouterr().out
+    assert [text for text in ("identities may still be there (Forbidden)", "do not delete them") if text in out] == (
+        [line] if line else [])
+    assert ctx.values["FA_FRESH_INSTALLED"] == ""  # the same name can still start a fresh install
 
 
 class FakeRoles:
@@ -1213,7 +1258,7 @@ def test_postdown_deletes_only_the_backup_role_with_this_groups_id(hooks, tmp_pa
     ours, other = backup_role(hooks), backup_role(hooks, group="rg-dev-west", token="nopqrstuvwxyz")
     roles = FakeRoles(*([ours, other] if present == "both" else [other]))
     routes = {"account show": ok({"id": SUBSCRIPTION, "tenantId": TENANT}), "rest --method": roles,
-              "azd env set": ok()}
+              "azd env set": ok(), "cognitiveservices account list": ok([])}
     ctx = context(hooks, tmp_path, routes, **({"FA_BACKUP_ROLE_ID": other["id"]} if recorded else {}))
 
     def gone(method, path, body, headers):

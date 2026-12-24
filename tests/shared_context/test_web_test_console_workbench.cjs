@@ -585,6 +585,16 @@ test("agent switching pins every request and keeps identical draft IDs separate"
   assert.equal(ui.calls.filter(call=>call.method==="POST").length,0);
 });
 
+test("a sent message carries the browser's time zone, and reads do not",async()=>{
+  const a=agentChat("agent-one"),ui=await open(a,{agentStates:{"agent-one":a}});
+  ui.nodes.get("instruction").value="每小時檢查";ui.nodes.get("instruction").events.input();
+  ui.click("send-instruction");await ui.tick();
+  const zone=new Intl.DateTimeFormat().resolvedOptions().timeZone;
+  assert.ok(zone);
+  assert.equal(ui.calls.find(call=>call.method==="POST").headers["X-FA-Time-Zone"],zone);
+  assert.ok(ui.calls.filter(call=>call.method!=="POST").every(call=>!call.headers?.["X-FA-Time-Zone"]));
+});
+
 test("late Agent A submission cannot clear Agent B's same-ID draft or pending request",async()=>{
   const a=agentChat("agent-one"),b=agentChat("agent-two"),id=a.composer.request_id;
   const ui=await open(a,{agentStates:{"agent-one":a,"agent-two":b}});
@@ -9182,6 +9192,33 @@ test("inline processing renders safe tool summaries and public assistant excerpt
   assert.equal(ui.calls.filter(call=>call.method==="POST").length,0);
 });
 
+test("inline processing says a call that raised a card waits for approval, and hides a skill's bare ID",async()=>{
+  const data=liveProcessing(),progress=data.composer.conversation.turns[0].progress,id="a1b2c3d4".repeat(8);
+  const search=progress.events.pop();  // a call that never completed
+  const call=(seq,kind,rest)=>({seq,at:progressAt(seq),kind,tool_name:"arm_write",tool_start_seq:3,...rest});
+  progress.events.push(call(3,"tool_started",{summary:"Configured tool call started"}),
+    {seq:4,at:progressAt(4),kind:"error",status:"failed",summary:"[NATIVE_HITL_APPROVAL_REQUESTED] 已經送出批准卡"},
+    call(5,"tool_completed",{status:"failed",summary:"Tool did not return a confirmed result"}),
+    call(6,"tool_completed",{status:"failed",tool_start_seq:null,summary:"Tool did not return a confirmed result"}),
+    {seq:7,at:progressAt(7),kind:"tool_started",tool_name:"read_skill",tool_start_seq:7,summary:"Skill name: "+id});
+  const lines=processingText(inlineProcessing(await open(data,{now:Date.parse(progressAt(8))})));
+  assert.match(lines,/這一步要你批准，已送出批准卡。/);
+  assert.match(lines,/等你批准：arm_write/);
+  assert.match(lines,/沒有成功：arm_write/,"a later failure is still a failure");
+  assert.match(lines,/讀取 skill/);
+  assert.doesNotMatch(lines,/a1b2c3d4|skill 名稱/);
+  // Another call was still open, so the card may be its own: the failure is not renamed.
+  progress.events.splice(1,0,search);
+  assert.doesNotMatch(processingText(inlineProcessing(await open(data,{now:Date.parse(progressAt(8))}))),/等你批准/);
+});
+
+test("a Team skill's processing line shows its title once the settings named it",async()=>{
+  const ui=await open(liveProcessing()),id="a1b2c3d4".repeat(8);
+  assert.equal(vm.runInContext(`settingsView={options:{skill_titles:{"${id}":"SRE 處理告警"}}};namedSkill("Skill name: ${id}")`,ui.context),
+    "Skill name: SRE 處理告警");
+  assert.equal(vm.runInContext('namedSkill("Skill name: formal-report")',ui.context),"Skill name: formal-report");
+});
+
 test("inline processing shows the explicit OpenAI summary in steps without replacing the reply",async()=>{
   const data=liveProcessing(),progress=data.composer.conversation.turns[0].progress;
   progress.events.push({seq:3,at:progressAt(2),kind:"stage",status:"started",summary:"OpenAI reasoning summary",
@@ -13281,6 +13318,26 @@ test("routine run 10-23: this Agent's push for a turn not sent here imports that
   for(let i=0;i<4;i++)await ui.tick();
   assert.deepEqual(imports(),[path]);
   assert.equal(ui.calls.some(call=>call.method==="POST"),false);
+});
+test("alert turns are listed in their own 告警 group, apart from routines",async()=>{
+  const data=nativeChat("completed"),alert=routineEntry([["alert-rid","24"]],"VM 停止");
+  alert.label="告警：VM 停止";alert.routine={...alert.routine,routine_id:"binding",alert:true};
+  data.composer.threads=[{thread_id:data.composer.thread_id,label:"你好"},alert,ROUTINE_RUN];
+  const ui=await open(data),groups=ui.nodes.get("conversation").children.filter(child=>child.tagName==="OPTGROUP");
+  assert.deepEqual(groups.map(group=>[group.label,group.children.map(option=>option.textContent)]),
+    [["排程",["排程：整理文章"]],["告警",["告警：VM 停止"]]]);
+  assert.equal(vm.runInContext('routineRunLabel(routineRunOf("alert-rid"))',ui.context),"告警 10-24 09:00：VM 停止");
+});
+test("an open alert conversation says 告警 on its divider and as what started the turn",async()=>{
+  const data=nativeChat("completed"),opened=data.composer.thread_id,run=routineEntry([[opened,"24"]],"VM 停止");
+  run.routine.alert=true;data.composer.threads=[run];
+  const routine={alert:{binding_id:"b"},occurrence:{routine_id:"b",approved_version:"v1",scheduled_for:when}};
+  Object.assign(data.tasks[0],{instruction:null,agent_text:null,routine_text:"查原因",routine});
+  const ui=await open(data);
+  assert.deepEqual(routineDividers(ui),["告警 10-24 09:00"]);
+  assert.match(JSON.stringify(historyNodes(ui),(key,value)=>key==="events"?undefined:value),/告警觸發（不是你的新訊息）/);
+  assert.equal(vm.runInContext(`earlierRoutineTurn(${JSON.stringify(data.tasks[0])}).children[0].textContent`,ui.context),
+    "告警觸發（不是你的新訊息）");
 });
 const routineRunNote=async status=>{
   const data=nativeChat("completed");

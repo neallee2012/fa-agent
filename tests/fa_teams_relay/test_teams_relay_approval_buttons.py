@@ -2,6 +2,7 @@
 real ASGI app against a fake FA API and a fake Bot Connector; no Azure, Teams or model."""
 
 import asyncio
+import re
 import time
 from types import SimpleNamespace
 
@@ -55,6 +56,20 @@ def test_a_one_to_one_reply_waiting_for_cards_sends_its_text_then_one_button_car
     approval_card(first, "301355", mode)
     approval_card(second, "066836", mode)
     assert "FA_RELAY_APPROVAL_CARDS count=2 sent=2" in capsys.readouterr().out
+
+
+def test_a_long_url_on_a_card_can_wrap_so_the_cut_summary_keeps_its_ellipsis(host):
+    """Dev 2026-12-15: an unbroken URL ran past the card's edge and took the summary's 「…」 with it."""
+    url = "https://example.com/" + "aB3x9Qz7" * 10
+    summary = f"（排程：每天 09:10（Asia/Taipei）執行：查看 {url}…）"
+    status, reply = waiting("301355")
+    case = host((status, {**reply, "approvals": [{"code": "301355", "summary": summary}]}))
+    case.press(message("每天看文章"))
+    _, card = messages(case)
+    [line] = lines(card.attachments[0].content)
+    assert max(len(run) for run in re.findall(r"[!-~]+", line)) == 32
+    assert line.replace("\u200b", "") == f"這一步需要你批准{summary}（代碼 301355）。"
+    assert card_buttons(card) == [(title, {"fa_choice": choice, "code": "301355"}) for title, choice in relay_main.BUTTONS]
 
 
 @pytest.mark.parametrize("kind,conversation", [("groupChat", GROUP), ("channel", GROUP)])

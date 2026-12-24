@@ -8,7 +8,7 @@
 #   1. 建一個只當 audience 的應用程式 @@UNIQUE_NAME@@，沒有密碼，也不要求任何 API 權限。
 #   2. 在它上面定義 app role ActionGroupsSecureWebhook。
 #   3. 把這個 role 指派給 Microsoft 的「AZNS AAD Webhook」服務主體（租用戶沒有就先建立）。
-#   4. 把同一個服務主體設為這個應用程式的 owner。少了這步，Azure Monitor 不讓人建立 secure webhook。
+#   4. 把同一個服務主體和 Team 主人（@@TEAM_OWNER@@）設為這個應用程式的 owner。少了任何一個，主人都建不了 secure webhook。
 # 官方說明：https://learn.microsoft.com/azure/azure-monitor/alerts/action-groups#configure-authentication-for-secure-webhook
 
 $ErrorActionPreference = 'Stop'
@@ -49,8 +49,10 @@ $resource = Get-OrCreatePrincipal $app.appId
 $azns = Get-OrCreatePrincipal $aznsAppId
 
 $owners = (Invoke-Graph GET "/applications/$($app.id)/owners").value
-if ($owners.id -notcontains $azns) {
-    Invoke-Graph POST "/applications/$($app.id)/owners/`$ref" @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$azns" } | Out-Null
+foreach ($principal in $azns, '@@TEAM_OWNER@@') {
+    if ($owners.id -notcontains $principal) {
+        Invoke-Graph POST "/applications/$($app.id)/owners/`$ref" @{ '@odata.id' = "https://graph.microsoft.com/v1.0/directoryObjects/$principal" } | Out-Null
+    }
 }
 
 $roleId = ($app.appRoles | Where-Object { $_.value -eq 'ActionGroupsSecureWebhook' }).id

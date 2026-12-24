@@ -252,6 +252,90 @@ def test_the_html_copy_teams_adds_to_a_typed_message_is_still_text(chat):
     assert case.fake.posts[0][1]["text"] == "看這張"
 
 
+URL = "https://learn.example.test/azure/alerts/overview?tabs=portal&view=fa-dev-long-value-1234"
+
+
+@pytest.mark.parametrize("cut", ["…", "..."])
+def test_a_url_teams_cut_goes_to_the_api_whole(chat, cut, capsys):
+    short = URL[:60] + cut
+    case = chat((200, {"state": "done", "text": "好。"}))
+    html = f'<p>整理：<a href="{URL.replace("&", "&amp;")}" title="x">{short.replace("&", "&amp;")}</a>謝謝</p>'
+    assert case.say(f"整理：\n{short}謝謝", attachments=[{"contentType": "text/html", "content": html}]) == "好。"
+    assert case.fake.posts[0][1]["text"] == f"整理：\n{URL}謝謝"
+    out = capsys.readouterr().out
+    assert "FA_RELAY_SHORT_LINKS count=1 found=1 left=0" in out and "learn.example" not in out
+
+
+@pytest.mark.parametrize("html", [
+    None, "<p>沒有連結</p>", '<a href="https://evil.example.test/{url}">{short}</a>', "<a>{short}</a>",
+    '<a href="{url}">別的文字</a>', '<a href="{url} x">{short}</a>', '<a href="{cut}">{short}</a>',
+    '<a href="{cut}%E2%80%A6">{short}</a>', '<a href="{cut}...">{short}</a>', '<a href="{url}">{short}</a>' * 2,
+    '<a href="{url}">{short}'])
+def test_a_cut_url_without_a_matching_address_stays_as_typed(chat, html):
+    short = URL[:60] + "…"
+    case = chat((200, {"state": "done", "text": "好。"}))
+    attachments = html and [{"contentType": "text/html", "content": html.format(short=short, url=URL, cut=URL[:60])}]
+    case.say(f"看 {short}", attachments=attachments)
+    assert case.fake.posts[0][1]["text"] == f"看 {short}"
+
+
+def test_a_html_copy_the_parser_refuses_does_not_cost_the_message(chat, monkeypatch):
+    def refuse(self, content):
+        raise AssertionError("expected name token")
+
+    monkeypatch.setattr(relay_main.Links, "__init__", refuse)
+    case = chat((200, {"state": "done", "text": "好。"}))
+    assert case.say(f"看 {URL[:60]}…", attachments=[HTML]) == "好。"
+    assert case.fake.posts[0][1]["text"] == f"看 {URL[:60]}…"
+
+
+@pytest.mark.parametrize("extra,sent_whole", [(8192 - 2, True), (8192 - 1, False)])
+def test_links_that_would_push_the_message_past_the_api_bound_stay_cut(chat, extra, sent_whole):
+    short, url = URL[:60] + "…", URL + "x" * (extra - len(URL))
+    case = chat((200, {"state": "done", "text": "好。"}))
+    html = f'<a href="{url}">{short}</a>'
+    assert case.say(short, attachments=[{"contentType": "text/html", "content": html}]) == "好。"
+    assert case.fake.posts[0][1]["text"] == (url if sent_whole else short)
+
+
+def test_a_bare_ampersand_in_an_address_is_not_read_as_an_entity():
+    url = URL + "&timespan=PT1H&copy=1"
+    assert relay_main.Links(f'<a href="{url}">x</a><a href="{url.replace("&", "&amp;")}">y</a>').found == [
+        ("x", url), ("y", url)]
+
+
+def test_two_urls_cut_to_the_same_text_keep_their_order():
+    short, links = URL[:40] + "…", [URL + "-a", URL + "-b"]
+    html = "".join(f'<a href="{link}">{short}</a>' for link in links)
+    item = SimpleNamespace(content_type="text/html", content=html)
+    assert relay_main.full_links(f"{short} 和 {short}", [item]) == " 和 ".join(links)
+    assert relay_main.full_links("等一下... 好…", [item]) == "等一下... 好…"
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("每天 **9:10（台北時間）**整理", "每天 **9:10（台北時間）**\u200a整理"),
+    ("設定**「重點」**：好", "設定\u200a**「重點」**：好"),
+    ("v2**（新）**上線", "v2\u200a**（新）**\u200a上線"),
+    ("好~~~ **a）**b", "好~~~ **a）**\u200ab"),
+    ("**一）**二 **三）**四", "**一）**\u200a二 **三）**\u200a四"),
+    ("首次為 **12 月 25 日**。", None), ("**（全部）** 好", None), ("**結論：**\n好", None), ("**粗體**接著", None),
+    ("`**a）**b`", None), ("```\n**a）**b\n```", None), ("```\n**a）**b", None), ("~~~\n**a）**b\n~~~", None),
+    ("- ```\n  **a）**b\n  ```", None), ("``a`b **x）**y``", None), ("x**(n+1) + y**(m)", None),
+    ("(a+b)**2 - (a-b)**2 = 4ab", None), ("f(**opts) 和 g(**kw)", None), ("2**10 是 1024，**不是** 1000", None),
+    ("來源為 **`*`**（任何來源），**必須**收窄", None), ("路徑 **/logs 的檔案，**不要**刪除", None),
+    ("路徑 **/a，**不要**刪除 **/b", None), ("王****，是**重點**", None), ("****（x）**好", None),
+    ("2**3 和 4**5", None), ("**沒有結尾）整理", None)])
+def test_bold_next_to_chinese_text_gets_the_space_markdown_needs(text, expected):
+    assert relay_main.bold(text) == (expected or text)
+
+
+@pytest.mark.parametrize("reply,space", [
+    ({"state": "done"}, "\u200a"), ({"state": "needs_approval"}, "\u200a"),  # the second is a question
+    ({"state": "needs_approval", "approvals": [{"code": "123456", "summary": "", "detail": None}]}, "")])
+def test_a_reply_goes_out_with_its_bold_working_but_an_approval_as_it_is(chat, reply, space):
+    assert chat((200, {**reply, "text": "**9:10（台北）**整理"})).say() == f"**9:10（台北）**{space}整理"
+
+
 APPROVAL = ("這一步需要你批准（shell）。允許請回覆「允許 123456」，拒絕請回覆「拒絕 123456」；也可以到工作台處理。")
 
 

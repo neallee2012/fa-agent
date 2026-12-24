@@ -29,6 +29,10 @@ from .native_routine_wire import (
     NativeOnceSchedule, NativeReminderQuery, NativeRoutineChange, NativeRoutineCheck, NativeRoutineCurrent, NativeRoutineDefinition, NativeRoutineDispatch, NativeRoutineDue, NativeRoutineDuePage, NativeRoutineIssue, NativeRoutineList, NativeRoutineTrigger, NativeRoutineView, NativeWorkReminder, NativeWorkReminders, native_routine_request_id, native_routines_enabled, routine_origin_for, store_stable,
 )
 
+FINAL = frozenset({"completed", "unknown", "busy_refused"})
+# No result send starts later than this into the clock's last step.
+SEND_BUDGET_SECONDS = 30
+
 
 class NativeRoutineRecord(WireModel):
     scope_ids: Annotated[tuple[Identifier, ...], Field(min_length=1, max_length=2)]
@@ -159,6 +163,10 @@ class NativeRoutineService:
     def __init__(self, composition, *, enabled):
         self.owner = getattr(composition, "_agent_message_owner", None) or composition
         self.enabled = enabled
+        # ``ResultEvents``, set on the clock's service by ``install_result_notice_routes``; None sends no result.
+        self.results = None
+        # ``{rid: (control, receipt)}``: this tick's ended runs whose result ``send_owed`` has yet to look at.
+        self._owed = {}
 
     def _context(self, principal, agent_id, *, write=False):
         if not self.enabled or not native_routines_enabled():
@@ -246,6 +254,14 @@ class NativeRoutineService:
         return control.store.consistent_read(read)
 
     def publish(self, principal, agent_id, command):
+        control, request, changes = self.publication(principal, agent_id, command)
+        if request is not None:
+            control.store.transact(request, changes)
+        return self._view(self._version(control, agent_id, command.request_id))
+
+    def publication(self, principal, agent_id, command):
+        """``(control, request, changes)`` of one definition write, not yet applied; no request when this same
+        definition is already saved. A routine card's allow applies it inside its own decision transaction."""
         command = NativeRoutineChange.model_validate_json(command.model_dump_json())
         composition, control = self._context(principal, agent_id, write=True)
         version_key = routine_key(control, "version", command.request_id)
@@ -254,7 +270,7 @@ class NativeRoutineService:
             original = self._scope(control, agent_id, prior.definition)
             if original.model_dump(mode="json", include=set(NativeRoutineChange.model_fields)) != command.model_dump(mode="json"):
                 raise Problem(409, "NATIVE_ROUTINE_CONFLICT", "the original definition request already names different content")
-            return self._view(original)
+            return control, None, None
         # On save, not in the model: a saved definition stays readable, and Hosted refuses such runs (ADR-0018 實作).
         if not store_stable(command.trigger_data):
             raise Problem(422, "NATIVE_ROUTINE_INVALID",
@@ -301,8 +317,7 @@ class NativeRoutineService:
                                rows[head_key]), _write(index_key, index, rows[index_key])),
                 result={"routine_id": command.routine_id, "version_id": command.request_id})
 
-        control.store.transact(request, changes)
-        return self._view(self._version(control, agent_id, command.request_id))
+        return control, request, changes
 
     def delete(self, principal, agent_id, routine_id, command):
         """Only a disabled routine (daily or interval), at the version the owner saw; a resend of the request ID replays
@@ -415,7 +430,7 @@ class NativeRoutineService:
         return retained
 
     def _settle(self, control, receipt):
-        if receipt.status not in {"completed", "unknown", "busy_refused"}:
+        if receipt.status not in FINAL:
             return
         rid = receipt.request_id
         head_key = routine_key(control, "head", receipt.routine.occurrence.routine_id)
@@ -853,5 +868,23 @@ class NativeRoutineService:
 
     def _finished(self, run, receipt):
         NativeTurnGateway._accounted(run.control, (receipt, None), run.composition)
-        self._settle(run.control, receipt)
+        if self.results is None or receipt.status not in FINAL:
+            self._settle(run.control, receipt)
+        else:
+            self._owed[receipt.request_id] = (run.control, receipt)
         return self._dispatch(receipt)
+
+    def send_owed(self, note, clock=monotonic):
+        """The clock's last step (ADR-0020): settle each ended run that owes Teams nothing, and send the results owed
+        until ``SEND_BUDGET_SECONDS`` have passed: a relay that hangs takes one send, not one per run. A result still owed keeps its occurrence pending, so the
+        next tick lists it again. ``note``: the clock's log; one failure never holds up another run."""
+        owed, self._owed = self._owed, {}
+        deadline = clock() + SEND_BUDGET_SECONDS
+        for rid, (control, receipt) in owed.items():
+            try:
+                if self.results.routine_ended(receipt, send=clock() < deadline):
+                    self._settle(control, receipt)
+            except Exception as error:
+                code = error.body["error"]["code"] if isinstance(error, Problem) else type(error).__name__
+                note(("result", rid), code, "FA_NATIVE_ROUTINE_CLOCK_RESULT agent=%s rid=%s code=%s",
+                     receipt.agent_id[:8], rid[:8], code)

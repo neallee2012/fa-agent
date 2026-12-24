@@ -35,7 +35,7 @@ from .behavior_native_turn_wire import (
     NativeSessionWithdraw, NativeTurnStatus,
     NativeEnvironmentNotice, NativeUnfinishedRead, NativeUnfinishedSessions, SLOT_NOTICE_KINDS,
     NOTICE_KINDS_HEADER, NOTICE_KINDS_VERSION, UPGRADE_WAITING_HEADER, UPGRADE_WAITING_VERSION, ROLLBACK_NOTICE_HEADER,
-    ROLLBACK_NOTICE_VERSION, UPGRADE_VETOED_HEADER, UPGRADE_VETOED_VERSION,
+    OWNER_TIME_ZONE_HEADER, ROLLBACK_NOTICE_VERSION, UPGRADE_VETOED_HEADER, UPGRADE_VETOED_VERSION, owner_time_zone,
     MAX_RECEIVED_PAGE, NativeReceivedPage, NativeReceivedRead,
     NativePrewarm, NativePrewarmResult, NativePrewarmToolbox, NativePrewarmView, MAX_PREWARM_TOOLBOXES,
     NativeSessionCheckpointCheck, NativeSessionPrerestore,
@@ -885,7 +885,7 @@ class NativeTurnGateway:
 
     def _submit(self, principal, command, *, state_profile=NATIVE_STATE_PROFILE, original=None, response=None,
                 defer=None, owner_notice=False, notice_kinds=0, rollback_notice=False, vetoed_notice=False,
-                early=True):
+                early=True, owner_time_zone=None):
         """Owner submit: entry check once, then Hosted's ``rid:<RID>`` create-or-read is the only dedup.
 
         A first attempt does not pre-read the RID. Only when Hosted reports that the RID already names other
@@ -899,6 +899,7 @@ class NativeTurnGateway:
         notice headers at this level (``_notice_level``): 2 decodes the switch kinds, 3 also the 6-hour waiting note;
         without them only the drift notice is carried, as before phase 2c. ``rollback_notice``: it also sent
         ``ROLLBACK_NOTICE_HEADER`` (phase 4d's 已退回); ``vetoed_notice``: ``UPGRADE_VETOED_HEADER`` (4b-4's 沒有更新).
+        ``owner_time_zone``: the sending device's zone; only a first admission captures it, a retry keeps its own.
         """
         command = InstructionSubmit.model_validate_json(command.model_dump_json())
         rid = command.request_id
@@ -927,6 +928,8 @@ class NativeTurnGateway:
                 sessions.admission(client, request_id=rid, resolved=True)
                 capture, previous = self._prepare(control, client, principal, command, state_profile, timed=timed,
                                                   prefetch=prefetch)
+                if owner_time_zone is not None:
+                    capture = capture.model_copy(update={"owner_time_zone": owner_time_zone})
             except Problem as refusal:
                 original, response = self._before_hosted_refusal(principal, reader, sessions, client, refusal, rid)
             else:
@@ -1447,6 +1450,10 @@ def _notice_level(request) -> int:
     return 3 if request.headers.getlist(UPGRADE_WAITING_HEADER) == [UPGRADE_WAITING_VERSION] else 2
 
 
+def _time_zone(request) -> str | None:
+    return owner_time_zone(request.headers.getlist(OWNER_TIME_ZONE_HEADER))
+
+
 def _knows_rollback_notice(request) -> bool:
     """It also decodes phase 4d's 已退回 (``ROLLBACK_NOTICE_HEADER``, beside ``NOTICE_KINDS_HEADER``)."""
     return request.headers.getlist(ROLLBACK_NOTICE_HEADER) == [ROLLBACK_NOTICE_VERSION]
@@ -1660,7 +1667,8 @@ def install_native_turn_routes(app, composition, *, enabled):
         command = await _body(request, InstructionSubmit, max_body_bytes=MAX_SUBMIT_BODY_BYTES)
         level, rolled, vetoed = _notice_level(request), _knows_rollback_notice(request), _knows_vetoed_notice(request)
         return await reply(lambda: gateway.submit(principal, command, owner_notice=True, notice_kinds=level,
-                                                  rollback_notice=rolled, vetoed_notice=vetoed),
+                                                  rollback_notice=rolled, vetoed_notice=vetoed,
+                                                  owner_time_zone=_time_zone(request)),
                            owner=level >= 2, rid=command.request_id)
 
     @app.post(PREFIX + "/prewarm")
@@ -1739,7 +1747,8 @@ def install_native_turn_routes(app, composition, *, enabled):
         level, rolled, vetoed = _notice_level(request), _knows_rollback_notice(request), _knows_vetoed_notice(request)
         response = await reply(lambda: gateway.submit(
             principal, command, state_profile=NATIVE_RESPONSES_PROFILE, defer=after_reply.add_task, owner_notice=True,
-            notice_kinds=level, rollback_notice=rolled, vetoed_notice=vetoed), owner=level >= 2, background=after_reply,
+            notice_kinds=level, rollback_notice=rolled, vetoed_notice=vetoed,
+            owner_time_zone=_time_zone(request)), owner=level >= 2, background=after_reply,
             rid=command.request_id)
         if after_reply.tasks:
             response.background = after_reply

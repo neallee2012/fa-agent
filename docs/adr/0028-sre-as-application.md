@@ -377,7 +377,7 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
 - 忙碌時在 `_reserve` 的交易裡、重送判斷之後、寫入之前回 `503 ALERT_BINDING_BUSY`＋`Retry-After: 60`。綁定可能忙到回合結束、結果送出為止（重試退避上限 900～3600 秒），而 503 的事件 FA 不留紀錄，所以轉接方的重試要涵蓋這段時間（Logic App 預設只重試 4 次，要調大）。
 - `senders` 綁定一律不收 AZNS 的固定 appId（`461e8683-…`）或 `FA_ALERT_AZNS_OID`，即使主人把它填進 `senders`、或入口沒設 `FA_ALERT_AZNS_OID`；有設時 `publish` 也直接拒絕。
 - 三種 403 的回應完全相同，但讀取次數不同（不存在只讀 head），時間上分得出來；綁定 ID 是 128 位元隨機值，接受這個差異。
-- 已知缺口：結果通知與告警事實訊息沿用 Azure 版面（規則名稱顯示「未命名規則」），Hosted 的固定說明仍稱「Azure Monitor alert event」（12-12：批准卡開著時已改成「Alert event」，見第 4 步實作紀錄；旗標關時不變）；第 3、4 步改通知與固定說明時一起處理。
+- 已知缺口：結果通知與告警事實訊息沿用 Azure 版面（規則名稱原本顯示「未命名規則」，12-24 改成事件的 `correlation_id`，沒有就用 `id`），Hosted 的固定說明仍稱「Azure Monitor alert event」（12-12：批准卡開著時已改成「Alert event」，見第 4 步實作紀錄；旗標關時不變）；第 3、4 步改通知與固定說明時一起處理。
 
 ## 不做
 
@@ -594,7 +594,7 @@ stage 第 73 版已含第 5 步的程式（#1502），沒有新旗標擋這條�
 - 腳本等 log 出現 `state=verifying` 才送 `resolved`；太早送會記成解除在處置之前。
 - log 在 19:18:04.346 有一筆 `BEHAVIOR_REQUEST_FAILED`（`BEHAVIOR_CONFLICT`），比 `state=proposed` 早 3 毫秒；那個 request ID 不是事件也不是卡片的，來源沒查出來。之後只有一張卡、一個執行回合，事件照常結案，看不到影響。
 - 證明了：通用事件從外部經 Logic App 進來，和 Azure Monitor 那條路一樣走完診斷、批准卡、允許、執行、觀察、以 `correlation_id` 解除結案。這條組合之前只有一半有單元測試：`test_native_alert_generic_event.py` 的 `watched_generic` 先送事件、跑完回合，再手動種下 `verifying`，測解除與重開；通用事件出卡、允許到執行這段沒有測試，dev 第 5 步的綁定只查不寫，也沒出過卡。
-- 沒證明：在 Teams 按「允許」；Teams 畫面。依程式（`native_result_notice.py` 的 `ALERT_UNNAMED`），通用事件的結果通知標題是「告警「未命名規則」（觸發）處理結果：」，畫面沒看。這是第 5 步實作紀錄裡的已知缺口，還沒處理。
+- 沒證明：在 Teams 按「允許」；Teams 畫面。依程式（`native_result_notice.py` 的 `ALERT_UNNAMED`），通用事件的結果通知標題是「告警「未命名規則」（觸發）處理結果：」，畫面沒看。這是第 5 步實作紀錄裡的已知缺口，12-24 已在程式修正（標題用 `correlation_id` 或 `id`），只有離線測試。
 - 留在 stage：Logic App `Disabled`；綁定 `200c9bb1` 仍啟用，但只收這台 Logic App，它停用時沒有人能送進來；app role 指派留著；VM 解除配置。demo 時要把 Logic App 改回 `Enabled`，這是 stage 寫入。
 - 花費：測試前 MTD USD 808.49，測試後（19:44 查）USD 814.11，停損 USD 900。報表可能還沒算進當晚的用量。
 - 測試腳本與各步讀回記在測試機的 `fa-e2e-stage-1213`（不進 repo）。

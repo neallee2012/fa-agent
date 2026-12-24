@@ -163,3 +163,10 @@ def test_effect_unknown_feedback_does_not_authorize_a_replay():
     text = native_hitl_failure_feedback("NATIVE_HITL_EFFECT_UNKNOWN")
     assert "原操作效果未確認" in text and "不要重送" in text
     assert "之後的新請求" not in text
+
+
+def test_a_call_that_only_raised_a_card_does_not_read_as_the_owner_refusing():
+    """The pinned SDK opens every refused call with "The user rejected this tool call"; FA's text says otherwise."""
+    text = native_hitl_failure_feedback("NATIVE_HITL_APPROVAL_REQUESTED")
+    assert text.startswith("[NATIVE_HITL_APPROVAL_REQUESTED] 這不是主人拒絕")
+    assert "不是人類否決" in text and "已經送出批准卡" in text

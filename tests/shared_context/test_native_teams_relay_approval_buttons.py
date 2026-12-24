@@ -53,7 +53,7 @@ def test_in_a_one_to_one_chat_the_text_shows_what_each_button_runs_without_typed
     asking.pop("confirm", None)
     assert asking == {
         "state": "needs_approval", "text": "這一步需要你批准，請按下面卡片的「允許」或「拒絕」；卡片沒出現時，請到工作台處理。"
-        "\n\n（代碼 301355）\n工具：shell\n目標：workspace\n參數：{}\n\n（代碼 066836）\n工具：shell\n目標：workspace\n參數：{}",
+        "\n\n（代碼 301355）\n\n工具：shell\n\n目標：workspace\n\n參數：{}\n\n（代碼 066836）\n\n工具：shell\n\n目標：workspace\n\n參數：{}",
         "approvals": [{"code": "301355", "summary": "（shell）"}, {"code": "066836", "summary": "（shell）"}]}
 
 
@@ -66,9 +66,9 @@ def test_the_text_shows_each_card_s_exact_material_escaped_within_one_reply_budg
     relay.hitl.card("b" * 64, rid("act-1"), arguments={"script": "x" * 7_000})
     relay.hitl.card("c" * 64, rid("act-1"), arguments={"script": "y" * 2_000})
     text = relay.post().json()["text"]
-    assert ('（代碼 301355）\n工具：shell\n目標：vm\\u202e1\n參數：{"script":"chown fademo \\u202eorders.db"}'
+    assert ('（代碼 301355）\n\n工具：shell\n\n目標：vm\\u202e1\n\n參數：{"script":"chown fademo \\u202eorders.db"}'
             in text and "\u202e" not in text)
-    assert "（代碼 066836）\n工具：shell" in text and "x" * 7_000 in text
+    assert "（代碼 066836）\n\n工具：shell" in text and "x" * 7_000 in text
     assert "完整的工具、目標與參數請到工作台查看。" in text and "y" * 100 not in text
     assert len(text.encode("utf-16-le")) <= 24_000
 
@@ -89,7 +89,7 @@ def test_past_three_cards_the_text_keeps_every_typed_command(relay):
     asking = relay.post().json()
     assert len(asking["approvals"]) == 4
     assert asking["text"].count("允許請回覆「允許 ") == 4
-    assert all(f'參數：{{"n":"{pending}"}}\n允許請回覆' in asking["text"] for pending in "abcd")
+    assert all(f'參數：{{"n":"{pending}"}}\n\n允許請回覆' in asking["text"] for pending in "abcd")
 
 
 def test_a_routine_card_gets_a_button_and_the_text_shows_its_schedule_in_plain_words(relay):
@@ -101,7 +101,7 @@ def test_a_routine_card_gets_a_button_and_the_text_shows_its_schedule_in_plain_w
     asking.pop("confirm", None)
     assert asking == {
         "state": "needs_approval", "text": "這一步需要你批准，請按下面卡片的「允許」或「拒絕」；卡片沒出現時，請到工作台處理。"
-        "\n\n（代碼 301355）\n排程：每天 18:43（Asia/Taipei）執行\n內容：查看 Foundry 新文章，整理給我。",
+        "\n\n（代碼 301355）\n\n排程：每天 18:43（Asia/Taipei）執行\n\n內容：查看 Foundry 新文章，整理給我。",
         "approvals": [{"code": "301355", "summary": ROUTINE_SUMMARY}]}
 
 

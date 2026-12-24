@@ -20,7 +20,10 @@
 3. 平台沒帶 `x-agent-user-id`（SDK 的 `get_request_context().user_id`）就回「這個助理只回應它的主人。」，不呼叫 FA API。
    只收文字：沒有文字、或附件不是 Teams 自動附上的 `text/html` 副本（圖片、檔案等），回「v1 只收文字。」，不呼叫 FA API。
 4. 組 `RelayTurn`：`activity_id`＝`activity.id`、`chat_id`＝`activity.conversation.id`、`user_oid`＝`x-agent-user-id`、`text`＝訊息文字
-   （SDK 先移除對 bot 的 @mention）。
+   （SDK 先移除對 bot 的 @mention）。Teams 會把長網址的顯示文字截短（結尾是「…」或「...」），`activity.text` 只有截短版
+   （dev 2026-12-24）；relay 從 `text/html` 副本的 `href` 換回完整網址。網址開頭和顯示文字完全相同、後面還有內容，而且兩邊出現次數
+   一樣才換；換完超過 API 一則訊息的上限（8,192 bytes）就全部維持原文。副本的 `href` 是否真是完整網址，dev 還沒確認：看
+   `FA_RELAY_SHORT_LINKS count=截短數 found=副本裡的截短連結數 left=沒換回的數`（不記網址）。換回的長度也算進提問回答的 2,000 字上限。
    - 去頭尾空白後全文是 `/foundry_new_preview`：改打 `POST {BEHAVIOR_API_URL}/teams-relay/v1/resets`（`RelayReset`：`activity_id`、
      `chat_id`、`user_oid`），不進模型；這段 Teams 對話的下一則訊息開新的 FA 對話（決定 4，Neal 2026-12-02）。舊 API 沒有這條路由，回 404，
      relay 就回「暫時無法確認…」。
@@ -77,6 +80,8 @@
    告訴 API 這個 relay 會 ack（舊 API 會忽略它）。群組、頻道，以及 Copilot 視窗的一對一（線上是 `groupChat`，E1）都不帶，API 就不記錄、
    不附加先前的回覆。訊息進哪段 FA 對話由 API 決定：個人聊天在告警結果或提問卡之後 30 分鐘內打的字（提問卡從送出起算到 `answer_by` 後 30 分鐘），接在那次告警的對話
    （ADR-0020 補充 `alert-follow`）；relay 不用改。
+   `/turns` 的請求在 Teams 有給時區時另帶 header `X-FA-Time-Zone`：先取 activity 的 `localTimezone`，沒有就取 `clientInfo` 的
+   `timezone`；兩者都沒有就不帶（舊 API 會忽略它，見[共用 README](../fa-shared-context-poc/README.md#owner-time-zone)）。
    `FA_TEAMS_RELAY_SEND_REFERENCE=1` 時（ADR-0020 第二片），個人聊天的 `/turns` 與 `/decisions` body 另帶 `reference`：
    `{"serviceUrl", "bot": {"id"}, "conversation": {"id", "tenantId", "conversationType": "personal"}}`，就是 SDK conversation
    reference 裡主動送訊需要的那幾個值，從 activity 直接讀。`/resets`、`/acks` 不帶。缺值或超過 API 的長度上限時不帶，記一行
@@ -142,18 +147,31 @@ stage 2026-12-05 在個人聊天送出一張縮過的圖，主人看得到（[AD
    - `{"kind": "card_notice", "reference", "cards", "more", "workbench_url"?}`：`cards` 最多 5 張，每張
      `{"code"（6 位數字）, "tool", "target", "arguments"（JSON 物件）, "minutes_left"（0～10）}`；`more` 是這則訊息放不下、
      要到工作台看的張數。`cards` 空而 `more` 是 0 也回 422。`workbench_url` 只收 `https://`。
-   - `{"kind": "result", "reference", "text"}`：API 組好的回合結果，原樣送出（和回覆一樣的格式）。
+   - `{"kind": "result", "reference", "text"}`：API 組好的回合結果，和回覆用一樣的格式送出。回覆與結果裡，粗體標記內側是標點、外側緊接文字時
+     （`**9:10（台北時間）**整理`），Markdown 不會把 `**` 當粗體；relay 在外側補一個髮絲空格（U+200A）讓它生效。程式碼（圍欄與
+     反引號內）、可能是算式的 `**`（兩側都是 ASCII，或整行對不成對），以及列出批准卡的回覆（要照原樣顯示會執行什麼）都不動。
    - `reference` 是第二片送給 API 的形狀，一個欄位都不能多：
      `{"serviceUrl", "bot": {"id"}, "conversation": {"id", "tenantId", "conversationType": "personal"}}`。relay 補上
      `channelId: "msteams"`，組成 SDK 的 conversation reference。
-3. card_notice 的文字由 relay 用固定模板組（`main.py` 的 `NOTICE_*`），不收呼叫者給的整段文字；API 算大小也用同一個模板。
+3. card_notice 每張卡各送一則 Adaptive Card，重點、內容和按鈕都在同一張（Neal 2026-12-24）：第一行「助理想執行 1 個動作，等你批准（約剩 m 分鐘）」
+   （多張時寫「助理想執行 N 個動作，等你批准：第 k 個（約剩 m 分鐘）」，也是訊息的 `summary`）、工具、目標、參數、打字指令，以及「允許」「拒絕」「顯示原始 JSON」；有工作台網址時多一個「到工作台」按鈕。
+   - 參數攤平成一行一項，每一項都直接看得到：名稱是完整路徑（`scope.type`、`b[0].name`），因為上層的鍵會改變意思；只有包住全部參數的外層鍵改寫在標題一次（「參數（request）」）。空的清單與物件也列。字串原樣顯示（連續空格也保留），會和其他值混淆的才加引號（`"5"`、`""`）。
+     規則不分工具。`arguments` 的完整 JSON 放在 `Action.ShowCard` 裡，點「顯示原始 JSON」才展開。
+   - 按鈕資料多一個 `fa_shown`（工具、目標、參數 JSON），只用來在按下後把內容留在卡片上，不參與決定、不送給 API；格式不對就當沒有。`Action.Submit` 備援不帶它，那種按下後的卡片只剩狀態。
+   - `more` 大於 0 時，最後一張卡多一行「另外 K 步放不進這則訊息，請到工作台處理。」。
+   - 卡片 JSON 以 UTF-16 計超過 24,000 bytes（實測參數約 2,000 個英文字以上、或約 45 項以上），或 Teams 沒收下的卡，改送下面的文字加小按鈕卡，內容一樣完整。
+     全部的卡都由卡片或文字送到才回 `sent`；整張卡這一段最多用掉 60 秒的三分之二，留時間給文字。部分送到、其餘失敗時回 `failed`，API 之後重試會讓主人多收到一次已送到的卡；同一個代碼只能決定一次。在回 `sent` 之前，已送到的卡按了也不會生效（API 只認 `sent` 的通知），可以到工作台處理。
+   - 桌面版與手機版的畫面 dev 還沒看過。
+
+   文字形式由 relay 用固定模板組（`main.py` 的 `NOTICE_*`），不收呼叫者給的整段文字；API 算大小也用同一個模板。
    段落之間空一行：開頭「助理有 N 步在等你批准。」（N＝張數＋`more`）；每張
    「k. 工具：…／目標：…／參數：<arguments 的 JSON，非 ASCII 原樣>／約剩 m 分鐘。回「允許 代碼」執行這一步一次；回「拒絕 代碼」不執行。」
    （斜線處是換行）；`more` 大於 0 時「另外 K 步放不進這則訊息，請到工作台處理。」；最後「也可以到工作台處理：<網址>」，沒有網址就
    「也可以到工作台處理。」。工具名、目標與參數 JSON 裡的控制字元與格式字元（換行、bidi 覆寫等，Unicode 類別 Cc、Cf）寫成
-   `\uXXXX`，模型給的值就假造不出一行、也改不了顯示順序；API 算大小時也要照這樣換。這則訊息用 `textFormat: plain` 送，參數不會被當成 Markdown 改掉；Teams 怎麼顯示 plain 在 dev 還沒看過。
-   組好的文字以 UTF-16 計超過 24,000 bytes 回 422、不送。
-   文字之後，每張卡另送一則 Adaptive Card 訊息（`execute` 模式 1.5，`submit` 模式 1.4）：「k. 工具：…（約剩 m 分鐘）」「也可以回覆「允許 代碼」或「拒絕 代碼」。」
+   `\uXXXX`，模型給的值就假造不出一行、也改不了顯示順序；API 算大小時也要照這樣換。這則訊息用 `textFormat: xml` 送：文字先做 HTML 跳脫，換行寫成 `<br/>`，連續空格保留，所以參數不會被當成 Markdown 或 HTML 改掉
+   （原本用 `plain`，dev 2026-12-24 看到 Teams 把換行全部收掉；`xml` 的畫面 dev 還沒看過）。加上標記後超過 24,000 bytes 就改送原本的 `plain` 文字，內容一樣完整。
+   組好的（`plain`）文字以 UTF-16 計超過 24,000 bytes 回 422、不送。
+   文字之後，文字裡的每張卡另送一則小的按鈕卡（`execute` 模式 1.5，`submit` 模式 1.4）：「k. 工具：…（約剩 m 分鐘）」「也可以回覆「允許 代碼」或「拒絕 代碼」。」
    與「允許」「拒絕」兩個按鈕，資料 `{"fa_choice": "allow_once"|"deny", "code": "代碼"}`。`FA_TEAMS_RELAY_BUTTON_MODE`
    決定按鈕種類：`execute`（預設，`Action.Execute`，verb `fa_decide`）或 `submit`（舊的 `Action.Submit`）；其他值啟動失敗。
    Universal Actions 需要卡片 1.5；`execute` 模式每個按鈕帶 `fallback`：同標題、同資料的 `Action.Submit`，不支援的舊用戶端按下去就是一則訊息。
@@ -168,7 +186,7 @@ stage 2026-12-05 在個人聊天送出一張縮過的圖，主人看得到（[AD
    時回 `{"state": "blocked"}`，不重試；Teams 實際把它放在哪個欄位 dev 還沒看過（N6）。送出成功回 `{"state": "sent"}`；其他錯誤
    （含其他 403、重試用完、token 或網路錯誤）回 `{"state": "failed"}`，由 API 的 120 秒租約決定要不要再叫一次。
 6. 送出的呼叫記一行 `FA_RELAY_NOTIFY kind=… state=… attempts=… status=… buttons=送出/要送`（Teams 的 HTTP 狀態碼，成功或沒有狀態碼時是 `-`；
-   `buttons` 是按鈕卡片數）；
+   `buttons` 是文字形式的按鈕卡片數），最後的 `whole=` 是整張送到的卡數；
    422 記 `FA_RELAY_NOTIFY_INVALID reason=body|too_long`。不記訊息文字、參數、代碼，也不記驗證錯誤的內容（pydantic 的錯誤會引用 body）。
 
 **環境變數。** `BEHAVIOR_API_URL`（FA API 的 HTTPS origin）、`BEHAVIOR_API_AUDIENCE`、`AZURE_CLIENT_ID`（可省略）、

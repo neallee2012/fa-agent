@@ -45,7 +45,8 @@ NATIVE_HITL_FAILURE_GUIDANCE = {
     "NATIVE_HITL_HUMAN_DENIED": (
         "真人已拒絕這一次呼叫，工具沒有執行，也沒有任何效果。這個回合不要再提出同一個操作；"
         "使用者之後用新訊息再要求時可以重新呼叫，會重新經過批准。"),
-    "NATIVE_HITL_APPROVAL_REQUESTED": "這個動作要主人批准，已經送出批准卡（顯示完整參數）。本回合不要再試這個動作，直接寫完回覆後結束；主人按允許後，平台會開新回合執行這一個呼叫。",
+    # The pinned SDK opens every refused call with "The user rejected this tool call", so this one says it is not that.
+    "NATIVE_HITL_APPROVAL_REQUESTED": "這不是主人拒絕，也不是人類否決：這個動作要主人批准，已經送出批准卡（顯示完整參數），由主人在卡片上決定；這次呼叫沒有執行。本回合不要再試這個動作，直接寫完回覆後結束；主人按允許後，平台會開新回合執行這一個呼叫。",
     # ADR-0028 step 2b: an executor turn runs the one action its card allowed before anything else that needs approval.
     "NATIVE_HITL_CARRY_ONLY": (
         "這一輪要先執行主人在批准卡上允許的那一個動作（同一個工具、目標與參數）；這個呼叫不是那個動作，沒有出卡，也沒有執行。"

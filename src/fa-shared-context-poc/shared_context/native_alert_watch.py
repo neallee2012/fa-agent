@@ -123,6 +123,14 @@ def close_out_text(watch):
     return LINES.join(lines)
 
 
+def alert_facts(trigger_data):
+    """What the owner's messages say of an alert: its saved Azure essentials, or a generic event's own key and time."""
+    event = trigger_data.get("event")
+    if event is None:
+        return trigger_data.get("essentials", {})
+    return {"alertRule": event.get("correlation_id") or event["id"], "firedDateTime": event["received_at"]}
+
+
 def rule_of(essentials):
     """The rule as the watch compares it: the ID when sent, else the name; clipped as trigger data clips it."""
     rule = essentials.get("alertRuleId") or essentials.get("alertRule") or ""

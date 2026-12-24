@@ -873,7 +873,7 @@ def test_a_routine_cards_detail_and_an_interval_schedule_are_plain_words():
     from shared_context.native_teams_relay import _detail, _summary
 
     action = SimpleNamespace(category="routine", arguments={**ROUTINE, "every_minutes": 60, "content": "看\n" + "錯" * 130})
-    assert _detail(action) == "排程：全天每 60 分鐘，從 18:43 起算（Asia/Taipei）執行\n內容：看\\u000a" + "錯" * 130
+    assert _detail(action) == "排程：全天每 60 分鐘，從 18:43 起算（Asia/Taipei）執行\n\n內容：看\\u000a" + "錯" * 130
     summary = _summary(SimpleNamespace(command=SimpleNamespace(action=action)))
     assert summary == "（排程：全天每 60 分鐘，從 18:43 起算（Asia/Taipei）執行：看 " + "錯" * 118 + "…）"
 
@@ -946,7 +946,7 @@ def test_a_teams_allow_on_a_routine_card_writes_its_one_definition_then_records_
     assert routine_definitions(relay) == [saved]
 
 
-def test_a_teams_allow_resent_after_a_lost_decision_reads_the_same_definition_back(routine_relay, monkeypatch):
+def test_a_teams_allow_resent_after_a_lost_decision_writes_its_one_definition(routine_relay, monkeypatch):
     relay = routine_relay
     original, attempts = relay.hitl.submit, []
 
@@ -958,11 +958,32 @@ def test_a_teams_allow_resent_after_a_lost_decision_reads_the_same_definition_ba
 
     monkeypatch.setattr(relay.hitl, "submit", lost_once)
     assert relay.decide(relay.code).status_code == 503
-    saved = routine_definitions(relay)
-    assert len(saved) == 1, "the definition is saved before the decision"
+    assert routine_definitions(relay) == [], "the definition is saved only with the decision"
     again = relay.decide(relay.code)
     assert again.status_code == 200 and again.json()["card"] == "allowed", again.text
-    assert routine_definitions(relay) == saved and attempts[0] == attempts[1]
+    assert len(routine_definitions(relay)) == 1 and attempts[0] == attempts[1]
+
+
+def test_a_teams_allow_that_loses_to_a_workbench_deny_leaves_no_definition(routine_relay, monkeypatch):
+    """The gap named in #1548: the workbench's deny is saved after the Teams allow passed its checks."""
+    relay = routine_relay
+    original, writes = relay.hitl._transact, []
+
+    def transact(principal, command, *args, **kwargs):
+        if getattr(command, "choice", None) == "allow_once":
+            writes.append(command.request_id)
+            if len(writes) == 2:  # its intent is saved, its decision is not
+                rules = relay.hitl.rules(principal)
+                relay.hitl.submit(principal, command.model_copy(update={
+                    "request_id": "workbench-deny", "choice": "deny",
+                    "expected_rules_revision": rules.revision, "expected_rules_etag": rules.etag}))
+        return original(principal, command, *args, **kwargs)
+
+    monkeypatch.setattr(relay.hitl, "_transact", transact)
+    lost = relay.decide(relay.code)
+    assert lost.status_code == 200 and lost.json()["card"] == "denied", lost.text
+    assert len(writes) == 2 and routine_decision(relay)["choice"] == "deny"
+    assert routine_definitions(relay) == []
 
 
 def test_a_teams_deny_on_a_routine_card_writes_no_definition(routine_relay):

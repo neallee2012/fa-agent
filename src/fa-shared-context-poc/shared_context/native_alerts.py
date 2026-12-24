@@ -38,7 +38,7 @@ from .behavior_wire import Digest, Identifier, WireModel
 from .config import validate_api_audience
 from .errors import Problem
 from .native_alert_watch import (
-    CARD_REASONS, AlertWatch, card_action, card_step, closing, rule_of)
+    CARD_REASONS, AlertWatch, alert_facts, card_action, card_step, closing, rule_of)
 from .native_hitl_wire import NativeHitlPending
 from .native_routine_auth import routine_clock_enabled
 from .native_routine_wire import NativeAlertOccurrence, NativeRoutineCurrent, NativeRoutineOrigin, native_alert_request_id
@@ -870,7 +870,7 @@ class NativeAlertService:
             if refused is not None:
                 head = head.keep(AlertUnopened(
                     request_id=rid, alert_id=intent.alert_id,
-                    alert_rule=intent.trigger_data.get("essentials", {}).get("alertRule", ""),
+                    alert_rule=alert_facts(intent.trigger_data).get("alertRule", ""),
                     monitor_condition=intent.monitor_condition, fired_at=intent.fired_at, reason="refused",
                     code=refused))
             return ControlChanges(writes=(_write(head_key, head, rows[head_key]),), result={"request_id": rid})
@@ -1000,7 +1000,7 @@ class NativeAlertService:
                 return watch
             return AlertWatch(
                 binding_id=intent.binding_id, fix_rid=rid, alert_id=intent.alert_id, alert_rule=rule_of(essentials),
-                essentials=essentials, context=intent.trigger_data.get("alertContext", "") if isinstance(
+                essentials=alert_facts(intent.trigger_data), context=intent.trigger_data.get("alertContext", "") if isinstance(
                     intent.trigger_data.get("alertContext"), str) else "", started_at=now,
                 resolved_at=now if rows[resolved_key] is not None else None, state="proposed", cards=cards)
 
