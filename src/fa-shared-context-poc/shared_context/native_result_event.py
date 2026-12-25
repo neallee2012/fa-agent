@@ -27,12 +27,12 @@ from starlette.concurrency import run_in_threadpool
 from .behavior_api import _body, _log_request_failure, _principal_dependency, _response
 from .behavior_auth import BehaviorPrincipal
 from .behavior_native_turn_api import NativeTurnGateway, configured_native_turns, continuation_owns_outcome
-from .behavior_native_turn_wire import NativeRead, continuation_request_id
+from .behavior_native_turn_wire import NATIVE_MODEL_OUTPUT_LIMIT, NativeRead, continuation_request_id
 from .behavior_team_registry import resolve_agent_scope
 from .behavior_wire import WireModel
 from .errors import Problem
 from .native_alert_watch import alert_facts, alert_verify_settings
-from .native_card_notice import RELAY_BUDGET, CardNotices, NotifyRelayClient, workbench_url
+from .native_card_notice import RELAY_BUDGET, CardNotices, NotifyRelayClient, owner_reference, workbench_url
 from .native_continuation_wire import MAX_AUTOMATIC_CONTINUATIONS
 from .native_hitl_wire import (
     CARD_NOTICE_ENV, NATIVE_HITL_ERRORS, NATIVE_HITL_PREFIX, RESULT_NOTICE_ENV, RESULT_NOTICE_PATH,
@@ -47,7 +47,7 @@ from .native_result_notice import (
 from .native_teams_reach import NOTIFY_RELAYS_ENV, TeamsReach, notify_relays, reach_key
 from .native_responses_wire import NATIVE_RESPONSES_PROFILE
 from .native_teams_relay import (
-    CHAT_PARTITION, TERMINAL, Chat, RelayStep, ended_reply, follow_chat, relay_step, teams_relay_agents,
+    CHAT_PARTITION, TERMINAL, TEXT, Chat, RelayStep, ended_reply, follow_chat, relay_step, teams_relay_agents,
 )
 
 # A workbench "allow by rule" is the owner's allow too.
@@ -259,6 +259,12 @@ class ResultEvents:
                                      reference["conversation"]["id"])
             follow_chat(chat, receipt.conversation_id, self.clock().timestamp())
 
+    def reaches(self, agent_id):
+        """Whether ``_send_text`` has somewhere to send: the Agent's notify relay and the owner's chat with it."""
+        relay = self.relays.get(agent_id)
+        return relay is not None and owner_reference(
+            self.hitl_of(), self.records, self.turns(agent_id)[1], relay, agent_id) is not None
+
     def _send_text(self, rid, agent_id, compose, label, about=None):
         """``compose(gateway, owner)``'s message to the owner's chat once under its own ``ResultNotice`` row ``rid``: the
         ``RelayResult`` fields, then those an older relay takes when it refuses them. Claimed, leased and settled as
@@ -377,10 +383,10 @@ class ResultEvents:
         return self._send_text(message_id("close", watch.fix_rid, watch.state), agent_id, forms, "FA_ALERT_CLOSE_OUT",
                                watch.fix_rid)
 
-    def executor_result(self, rid, agent_id):
+    def executor_result(self, rid, agent_id, ran=False):
         """ADR-0028 step 2 (Neal 2026-12-11): the reply of an allowed detached card's executor turn ``rid`` to the
         owner's chat once, under that turn's own row. A turn not ended yet, or a send not settled, is left to the next
-        call. Never raises."""
+        call. ``ran``: its card's fate is ``executed``. Never raises."""
         label = "FA_DETACHED_RESULT"
         relay = self.relays.get(agent_id)
         if relay is None:
@@ -409,7 +415,9 @@ class ResultEvents:
                 turn = NativeHitlTurn(agent_id=agent_id, conversation_id=last.conversation_id,
                                       request_id=last.request_id)
                 self._send(partition, turn, attempt, lambda ended, reply: result_text(
-                    "", reply.text, self.workbench, heading=EXECUTOR_HEADING), label=label)
+                    "", TEXT["output_limit_ran"]
+                    if ran and ended.failure_code == NATIVE_MODEL_OUTPUT_LIMIT else reply.text,
+                    self.workbench, heading=EXECUTOR_HEADING), label=label)
         except Problem as error:
             log.warning("%s_UNSETTLED code=%s", label, error.body["error"]["code"])
         except Exception as error:  # the type only: an error's text could quote the reply

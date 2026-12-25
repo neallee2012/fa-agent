@@ -402,7 +402,7 @@ def seed_started(harness):
     *((code, code) for code in (
         "NATIVE_TURN_TIMEOUT", "NATIVE_TURN_UNKNOWN", "NATIVE_STATE_STORE_UNKNOWN", "NATIVE_RID_CONFLICT",
         "NATIVE_RESULT_INCOMPLETE", "NATIVE_STATE_INVALID", "ASSISTANT_MODEL_OUTCOME_UNKNOWN",
-        "SDK_STATE_UPLOAD_UNKNOWN", "NATIVE_MODEL_REFUSED", "NATIVE_POST_TURN_UNKNOWN",
+        "SDK_STATE_UPLOAD_UNKNOWN", "NATIVE_MODEL_REFUSED", "NATIVE_MODEL_OUTPUT_LIMIT", "NATIVE_POST_TURN_UNKNOWN",
         "NATIVE_RELAY_OUTCOME_UNKNOWN"))])
 def test_unknown_after_a_concurrent_cancel_write_merges_instead_of_leaving_the_rid_started(harness, code, recorded):
     """Audit #3: the ``unknown`` CAS loses to a cancel_requested write; the RID still ours ends ``unknown``. The cancel

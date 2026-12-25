@@ -4753,7 +4753,10 @@ const STOPPED_TURN_TEXT="已停止。停止前可能已經做了部分動作。"
 const stoppedTurn=task=>task?.native_receipt?.failure_code==="NATIVE_TURN_CANCELLED";
 // Hosted saves a turn whose model ended with no text as unknown with NATIVE_REPLY_EMPTY; tools may have run.
 const NO_REPLY_TEXT="模型這次沒有給出文字回覆。過程中可能已經用了工具，助理不會記得這次的結果；請先確認，再決定要不要再問一次。";
-const noReplyTurn=task=>task?.native_receipt?.failure_code==="NATIVE_REPLY_EMPTY";
+// NATIVE_MODEL_OUTPUT_LIMIT: the answer reached FA's output cap and was dropped; the calls before it had returned.
+const OUTPUT_LIMIT_TEXT="助理寫回覆時停不下來，系統把它停掉了，所以沒有回覆。停掉之前做完的動作仍然有效；請先看處理過程確認做到哪裡，再決定要不要重來。";
+const noReplyText=task=>({NATIVE_REPLY_EMPTY:NO_REPLY_TEXT,NATIVE_MODEL_OUTPUT_LIMIT:OUTPUT_LIMIT_TEXT})[
+  task?.native_receipt?.failure_code];
 function cancellationMessage(task){
   if(pendingCancellations.has(scopeKey(task?.task_id)))return "正在送出停止請求…";
   if(nativeProfile(task?.state_profile)){
@@ -7118,7 +7121,7 @@ function processingPanel(task){
       refused?"模型拒絕了這次請求":
       // A stopped turn whose collaboration is unconfirmed says both; the note below explains the collaboration.
       phase==="unknown"&&stoppedTurn(task)?(value?.notification_error?"已停止；和另一位助理的協作還沒確認":"已停止"):
-      phase==="unknown"&&noReplyTurn(task)?"模型沒有給出回覆":
+      phase==="unknown"&&noReplyText(task)?"模型沒有給出回覆":
       value?.notification_error?"和另一位助理的協作還沒確認":
       ["accepted","started"].includes(phase)?(phase==="accepted"&&processingActivity(task,[])==="正在回覆"?
         "正在準備":processingActivity(task,[])):
@@ -7169,7 +7172,7 @@ function processingPanel(task){
     status==="cancelled"?"已停止":modelRefusalText(task)?"模型拒絕了這次請求":
     // Same wording as the no-steps summary above: Hosted saves a stopped native turn as unknown.
     status==="unknown"?(stoppedTurn(task)?(task.native_receipt?.notification_error?
-      "已停止；和另一位助理的協作還沒確認":"已停止"):noReplyTurn(task)?"模型沒有給出回覆":"結果不確定"):
+      "已停止；和另一位助理的協作還沒確認":"已停止"):noReplyText(task)?"模型沒有給出回覆":"結果不確定"):
     ["succeeded","completed"].includes(status)?"已完成":
     status==="busy_refused"?"助理忙碌，這次沒有執行":"";
   panel.summary.textContent=[label,count?`用了 ${count} 個工具`:"",seconds===null?"":`${seconds} 秒`]
@@ -7950,7 +7953,7 @@ function renderConversation(tasks){
       task.submission.state==="NOT_SENT"&&!task.admission?"這則訊息還沒送出。":
       state.authentication!=="AVAILABLE"?"連線後載入這則回覆。":
       (progress?.state||task.status?.data?.state)==="unknown"?
-        (modelRefusalText(task)||(stoppedTurn(task)?STOPPED_TURN_TEXT:noReplyTurn(task)?NO_REPLY_TEXT:
+        (modelRefusalText(task)||(stoppedTurn(task)?STOPPED_TURN_TEXT:noReplyText(task)||
           "這次回覆的結果還不確定。")):
       (progress?.state||task.status?.data?.state)==="busy_refused"?"助理忙碌，這次未執行；可明確送出新的請求。":
       ["failed","cancelled"].includes(progress?.state||task.status?.data?.state)?"這次沒有完成回覆。可從訊息下方查看詳細狀態。":

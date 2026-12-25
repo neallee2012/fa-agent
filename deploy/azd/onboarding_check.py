@@ -597,7 +597,8 @@ CHECKS = (
     Check("告警 app 的 app role", alert_role, f"{SRE}其他環境請 Entra 管理員把 {WEBHOOK_ROLE} 指派給 AZNS AAD Webhook", ENTRA),
     Check("告警 app 的 owner", alert_owner, f"{SRE}其他環境請 Entra 管理員把 AZNS AAD Webhook 服務主體和建 action group 的人都加為這個 app 的 owner", ENTRA),
     Check(ACTION_GROUP, action_group, "改 action group 的 secure webhook；網址在工作台助理設定的「告警」分頁複製", READER),
-    Check(BINDING, binding, "請主人在工作台助理設定的「告警」分頁建立或啟用綁定，再把 webhook 網址填進 action group；助理要接好 Teams", OWNER),
+    Check(BINDING, binding, "請主人在工作台助理設定的「告警」分頁建立或啟用綁定，再把 webhook 網址填進 action group；助理要接好 Teams",
+          f"{OWNER}；relay 的部分{FOUNDRY}"),
     Check("告警規則會送 Resolved", alert_rules, "停用的規則要啟用；不送 Resolved 的改用會自動解除的 metric 或 log 規則（Activity Log 規則永遠不送）；"
           "範圍不合的請主人改綁定的 scopes", f"{READER}；綁定的部分{OWNER}"),
 )

@@ -396,9 +396,9 @@ class OwnedDesktop:
     def browser(self, executable: str) -> str:
         """This desktop's own Chromium, started once on its display; returns its local CDP endpoint.
 
-        The profile lives in the private root (``browser/``), so logins outlive the browser too. A browser that has
-        exited is started again on the same profile. Playwright MCP attached over CDP only disconnects when it stops,
-        so tabs stay open across turns (like Grokbot's browser)."""
+        The profile lives in the private root (``browser/``), so cookies and localStorage outlive the browser too. A
+        browser that has exited is started again on the same profile, without its tabs. Playwright MCP attached over
+        CDP only disconnects when it stops, so tabs stay open across turns (like Grokbot's browser)."""
         self._require_running()
         if self._browser is not None and self._browser.poll() is None:
             return self._cdp
@@ -409,6 +409,10 @@ class OwnedDesktop:
         for name in _BROWSER_STALE:
             if os.path.lexists(profile / name):
                 os.unlink(profile / name)
+        # Chromium reopens every earlier tab and adds one at each start, but loads only about 20 of them. Playwright's
+        # attach waits for all, so past that number it always times out. Cookies and localStorage are elsewhere in the
+        # profile; a login kept only in a tab's sessionStorage goes with the tab.
+        shutil.rmtree(profile / "Default" / "Sessions", ignore_errors=True)
         process = self._spawn([executable, *BROWSER_ARGS, f"--user-data-dir={profile}", "about:blank"],
                               self._runtime / f"browser-{len(self._processes)}.log", owner="adopted")
         # Chromium writes the chosen port to DevToolsActivePort in the profile once it listens on 127.0.0.1.

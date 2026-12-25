@@ -25,12 +25,12 @@
 | 批次 | 結果 |
 |---|---|
 | [ADR-0019 V1～V6](../progress.md#adr0019-v1-v6-1203) | dev跑完：V1、V2、V6過；V3、V4、V5部分通過（寫入入口取秘密沒真環境驗到；ARM runCommand進不了AKS）。跨RG磁碟沒被擋，Neal 12-04接受風險（[ADR](../adr/0019-owner-approved-remediation.md#known-risk-cross-rg-disk)）。 |
-| [客戶上線](../progress.md#onboarding-dev-1222) | [手冊](../customer-onboarding.md)；[新環境到結案](../progress.md#onboarding-fresh-1223)過；復原未跑。[第77版](../progress.md#release-77-1225)含relay已上stage，手機畫面沒看過；[先查證](../progress.md#verify-first-1225)未部署；#1601讀網頁修正待dev |
-| 第44～64版 | [63～64](../progress.md#stage-v63-1202)間隔排程、依規則放行、B撞TPM修正；62模型分頁；61～50見[progress](../progress.md#stage-v50-1119)；[44、45](../progress.md#stage-v44-v45-1107)真人回合待Neal。 |
+| 客戶上線 | [手冊](../customer-onboarding.md)；public、[private](../progress.md#onboarding-private-1225)到結案都過；復原未跑。[第78版](../progress.md#release-78-1225)含relay已上stage，手機新卡片沒看過；[批准後回報](../progress.md#approved-reply-1225)、[回答停不下來](../progress.md#output-limit-1225)、[補訂閱](../progress.md#subscription-1225)、[瀏覽器逾時](../progress.md#tabs-1225)未部署 |
+| 第44～64版 | [63～64](../progress.md#stage-v63-1202)；62模型分頁；61～50見[progress](../progress.md#stage-v50-1119)；[44、45](../progress.md#stage-v44-v45-1107)真人回合待Neal。 |
 
 ## 下一步
 
-1. **skill上限32實測**：Neal在stage實測選5個以上skill（dev、stage都沒實測過）；dev B有一筆Teams同意卡待連線請求，Neal在工作台處理。
+1. **skill上限32實測**：Neal在stage實測選5個以上skill（dev也沒測過）；dev B有一筆Teams同意卡待連線請求，Neal在工作台處理。
 2. **模型用量上限**：gpt-6.1-sol 12-02調到每分鐘100萬（capacity 1000，區域上限，dev／stage共用）；12-03 B沒撞限流，但`run_command`未放行、批准逾時沒產出；stage已加x-digest規則（[紀錄](../progress.md#ta1-stage-b-1203)），12-04 08:45讀回。錯誤文案待Neal。**轉交**：B的`web-lookup` skill建好後重跑轉交測試，通過後skill與R1／R2才在stage生效（現只在dev）。`OLDER_RELEASES`的1.0.13／1.0.83待確認（[51](../progress.md#stage-v51-1119)）；`REASONS_DROPPED problem=ids`觀察中。
 3. **0015**：第3階段dev過（gpt-6.1-sol-p3，[結果](../adr/0015-team-model-settings.md#phase-3-dev-1130)；6.2-sol專案端點仍400），分頁上stage未測。**其他**：延遲（[量測](../progress.md#perf-coldopen-1201)）；azd端到端（#936未重跑，[紀錄](../progress.md#azd-e2e-public-1021)）；私有化（[ADR-0010](../adr/0010-azd-private-network-option.md)／[0011](../adr/0011-private-mode-cosmos-memory.md)，stage改private已決（10-26），[演練](../progress.md#stage-private-rehearsal-1026)、[10-28](../progress.md#startup-private-1028)；未收DNS existing、延遲、費用）；4a一半、6b、5c、IDLE延後。
 

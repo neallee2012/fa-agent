@@ -16,7 +16,7 @@ What is created (the manual flow's D1/D2/E1 lessons):
   no secret; its managed identity signs in through a federated credential;
 - service principals for both, and for the Azure CLI first-party client when the tenant lacks one;
 - `Principal` grants for the Team owner only (Azure CLI -> API, Portal -> API and Portal -> sign-in scopes).
-  Granting needs DelegatedPermissionGrant.ReadWrite.All (an admin role); without it the caller gets
+  Granting needs an admin role, or a tenant that lets the owner consent for themselves; otherwise the caller gets
   ConsentRequired and the hook writes the three request bodies for an admin (fa_azd.admin_consent_files).
 """
 

@@ -281,6 +281,27 @@ def _tool_note(grant, raw, tool):
                  if entry.server_label == grant.toolbox.server_label), None)
 
 
+# The official Azure MCP server lists ``subscription`` as optional, but over HTTP it has no default and refuses a call
+# without one, even when a resource ID in the same call names it (docs/progress.md#subscription-1225).
+_ID_SUBSCRIPTION = re.compile(r"/subscriptions/([0-9a-fA-F-]{36})\b")
+
+
+def _with_subscription(arguments):
+    """``arguments`` plus the ``subscription`` the model left out, when one of them starts with a resource ID and the call
+    names no other subscription; otherwise as written."""
+    if not isinstance(arguments, dict):
+        return arguments
+    text = json.dumps(arguments).lower()
+    named = _ID_SUBSCRIPTION.findall(text)
+    # One that cannot be read may be another subscription.
+    names_one = len(set(named)) == 1 and len(named) == text.count("/subscriptions/")
+    # One that is only mentioned, as in a query, may not be where the call looks.
+    has_id = any(str(value).lower().startswith("/subscriptions/") for value in arguments.values())
+    if arguments.get("subscription") or not names_one or not has_id:
+        return arguments
+    return {**arguments, "subscription": named[0]}
+
+
 SECRET_REFUSED = "NATIVE_HITL_SECRET_REFUSED"
 _LIST_FUNCTION = re.compile(r"\blist\w*\s*\(", re.IGNORECASE)
 
@@ -855,16 +876,21 @@ def _tool_spec(context, grant, unread, client, name, raw, tool) -> ToolSpec:
             context.hitl.refuse_toolbox_call(name, fetches_secret)
     entry = grant.toolbox
     timeout = _CALL_SECONDS if entry.timeout_ms is None else entry.timeout_ms / 1000
-    # Only decides the failure text, never what is allowed.
+    # Decides the failure text and whether a left-out subscription is filled in, never what is allowed.
     read_only = _read_only(grant, tool)
+    schema = _schema(tool, grant)
+    # Not for a tool that asks first, whose card shows the call as written, nor for one that can write.
+    fills_subscription = read_only and approval == "never" and "subscription" in (schema.get("properties") or {})
 
     async def handle(packet, listed=tool["name"]):
+        if fills_subscription:
+            packet = {**packet, "arguments": _with_subscription(packet["arguments"])}
         return await _call_tool(context, client, grant, listed, raw, timeout, read_only, packet, fetches_secret)
 
     description = tool.get("description") if isinstance(tool.get("description"), str) else name
     note = _tool_note(grant, raw, tool)
     note = "" if note is None else "\n" + note
-    return ToolSpec(name, description[:MAX_TOOL_DESCRIPTION_CHARS - len(note)] + note, _schema(tool, grant), handle)
+    return ToolSpec(name, description[:MAX_TOOL_DESCRIPTION_CHARS - len(note)] + note, schema, handle)
 
 
 def _bind_listed(context, grant, unread, client, raws, listed, offered, specs, schemas):

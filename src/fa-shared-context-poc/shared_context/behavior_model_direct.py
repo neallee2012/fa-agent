@@ -33,6 +33,7 @@ import httpx
 from .behavior_assistant_deadlines import hosted_sync
 from .behavior_instruction_stream import BoundedStream, SseDataEvents
 from .behavior_model_direct_probe import SCOPE, _URL
+from .behavior_native_turn_wire import NATIVE_MODEL_OUTPUT_LIMIT
 from .behavior_timing import current_work, elapsed_timing
 from .behavior_turn_usage import TURN_USAGE_SCHEMA, ModelUsage, TurnModelUsage
 from .errors import Problem
@@ -235,6 +236,32 @@ def responses_usage(raw: bytes):
     return found
 
 
+def output_cut(raw: bytes) -> bool:
+    """Whether the stream ended because the answer reached its output token limit with no finished tool call in it: the
+    pinned runtime runs a finished one and goes on, so such an answer is not the end of the turn's work."""
+    try:
+        for data in SseDataEvents().feed(raw):
+            try:
+                value = json.loads(data)
+            except (ValueError, UnicodeError):
+                continue
+            if not isinstance(value, dict):
+                continue
+            if value.get("type") == "response.output_item.done":
+                if value["item"]["type"] == "function_call" and value["item"].get("status") != "incomplete":
+                    return False
+            if value.get("type") == "response.incomplete":
+                return value["response"]["incomplete_details"]["reason"] in {"max_output_tokens", "max_tokens"}
+            for choice in value.get("choices") or ():
+                if (choice.get("delta") or {}).get("tool_calls"):
+                    return False
+                if choice.get("finish_reason") == "length":
+                    return True
+    except Exception:  # observation only, like responses_usage: never the stream's own outcome
+        return False
+    return False
+
+
 def completions_usage(raw: bytes):
     """Only a complete Chat Completions stream's explicit usage is measurable."""
     found, done = None, False
@@ -274,6 +301,8 @@ class DirectResponses:
         # Model responses handed to the runtime; any delivered output means the turn may have acted.
         self.delivered = 0
         self.refused_before_output = False
+        # An answer of this turn ended at its output token limit; no request follows it (``send``).
+        self.output_cut = False
         self.inference = inference
         if inference is not None:
             inference.attach_transport()
@@ -302,6 +331,14 @@ class DirectResponses:
         body = json.loads(request.content)
         if body.get("model") != self.model or body.get("stream") is not True:
             raise Problem(403, "ASSISTANT_MODEL_REQUEST_INVALID", "only this turn's streamed model may be sent")
+        review = request.extensions.get("fa_model_purpose") == "review"
+        # The command reviewer has a cap and a fallback of its own; a cut answer of a subagent or a
+        # compaction is not the turn's.
+        side = review or not request.extensions.keys().isdisjoint({"fa_delegation", "fa_compaction"})
+        if self.output_cut and not side:
+            # The pinned runtime sends "Please continue" twice after a cut text: an answer that never ends would run
+            # three times over.
+            raise Problem(503, NATIVE_MODEL_OUTPUT_LIMIT, "an answer of this turn reached its output token limit")
         if self.wire_api == "responses":
             body["store"] = False
             _drop_rejected_item_ids(body.get("input"))
@@ -311,7 +348,7 @@ class DirectResponses:
         if observation is not None and not (isinstance(link, InferenceLink) and link.owner is observation):
             link = observation.prepare(
                 request.content, self.model, self.wire_api, source="direct",
-                purpose="review" if request.extensions.get("fa_model_purpose") == "review" else "unknown")
+                purpose="review" if review else "unknown")
         client = httpx.AsyncClient(transport=self.transport or httpx.AsyncHTTPTransport(retries=0), trust_env=False,
                                    follow_redirects=False, timeout=httpx.Timeout(60, connect=5))
         handed_off = False
@@ -478,6 +515,10 @@ class DirectResponses:
                     # Reached only when the whole stream was read; an abandoned stream stays unmeasured.
                     ended("returned")
                     late_failure(raw)
+                    if not side and output_cut(bytes(raw)):
+                        sender.output_cut = True
+                        log.warning("FA_MODEL_DIRECT_OUTPUT_LIMIT wire_api=%s model=%s", sender.wire_api,
+                                    _field(sender.model))
                     counts = (responses_usage(bytes(raw)) if sender.wire_api == "responses"
                               else completions_usage(bytes(raw)))
                     if counts is not None:

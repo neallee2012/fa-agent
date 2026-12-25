@@ -1230,8 +1230,12 @@ def test_an_earlier_version_unfinished_turn_says_why_in_teams():
     left = SimpleNamespace(status="unknown", environment_notice=NativeEnvironmentNotice(kind="earlier_version_unfinished"))
     reply = service._reply(None, None, left)
     assert (reply.state, reply.text) == ("failed", "這則訊息是較早的版本接下的，目前環境無法接續；請用新訊息再送一次。")
-    plain = service._reply(None, None, SimpleNamespace(status="unknown", environment_notice=None))
+    plain = service._reply(None, None, SimpleNamespace(status="unknown", environment_notice=None,
+                                                           failure_code="NATIVE_TURN_UNKNOWN"))
     assert (plain.state, plain.text) == ("failed", "助理中途停了，沒有做完。請到工作台看做到哪裡，再決定要不要重來。")
+    cut = service._reply(None, None, SimpleNamespace(status="unknown", environment_notice=None,
+                                                     failure_code="NATIVE_MODEL_OUTPUT_LIMIT"))
+    assert cut.state == "failed" and "停掉之前做完的動作仍然有效" in cut.text and "沒有做完" not in cut.text
 
 
 def test_section_8_sentences_are_the_adr_literals_in_the_api_and_the_workbench():

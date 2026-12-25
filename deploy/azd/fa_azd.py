@@ -466,8 +466,9 @@ def prerequisites(ctx: Context, me: dict[str, str]) -> list[dict[str, str]]:
         _check(rows, "Entra: owner consent (3 delegated grants)", "ok", "this account can grant them")
     else:
         _check(rows, "Entra: owner consent (3 delegated grants)", "admin" if directory is not None else "unknown",
-               "after postprovision an admin (Cloud Application Administrator or higher) applies the files "
-               "written to .azure/<env>/fa/admin-consent; the deploy pauses before the first session until then")
+               "postprovision tries with this account first. If Entra refuses, an admin (Cloud Application "
+               "Administrator or higher) applies the files it writes to .azure/<env>/fa/admin-consent, and the "
+               "deploy pauses before the first session until then")
     return rows
 
 
@@ -2104,7 +2105,7 @@ def delete_account(ctx: Context, name: str, account: Any) -> None:
     # Only the account resends, and only for its own project (predown read it back gone first).
     delete_once(ctx, f"Foundry account {name}", url, _provisioning(account),
                 resend_for=f"Microsoft.CognitiveServices/accounts/{name}/projects/{project_name(ctx)}")
-    print(f"FA: Foundry account {name}: deleting; an injected account takes about 22 min", flush=True)
+    print(f"FA: Foundry account {name}: deleting; an injected account can take about 22 min", flush=True)
 
     def gone() -> tuple[bool, str]:
         current = _arm_get(ctx, url)
@@ -2115,7 +2116,8 @@ def delete_account(ctx: Context, name: str, account: Any) -> None:
 
 
 def purge_account(ctx: Context, name: str) -> None:
-    """Only once the account is gone: while it is Deleting the purge does not return (phase 0)."""
+    """Only once the account is gone: while it is Deleting the purge does not return (phase 0). Azure spends the
+    injected account's long wait either in its deletion or here (2026-12-25), so both polls last 45 min."""
     url = deleted_account_url(ctx, name)
     if _arm_get(ctx, url) is None:
         print(f"FA: Foundry account {name}: no soft-deleted copy (already purged)", flush=True)
@@ -2125,7 +2127,7 @@ def purge_account(ctx: Context, name: str) -> None:
         print(f"FA: the purge of Foundry account {name} answered: {_first_error(result.stderr)}; reading it back "
               "instead of sending it again", flush=True)
     wait_until(ctx, f"the soft-deleted Foundry account {name} to be purged",
-               lambda: (_arm_get(ctx, url) is None, "still soft-deleted"), attempts=20, every=30)
+               lambda: (_arm_get(ctx, url) is None, "still soft-deleted"), attempts=90, every=30)
     print(f"FA: Foundry account {name}: purged (read back)", flush=True)
 
 

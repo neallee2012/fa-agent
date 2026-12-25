@@ -53,6 +53,10 @@ from .sdk_pin import RUNTIME_PATH, RUNTIME_VERSION, SDK_VERSION
 MODEL = "gpt-4.1-mini"
 MAX_PROMPT_TOKENS = 32768
 MAX_OUTPUT_TOKENS = 1024
+# One model answer's most output tokens, reasoning included, whatever larger limit the model declares: an answer that
+# never ends otherwise runs for minutes (128,000 tokens, 9 minutes, 2026-12-25). The longest of about 5,200 measured
+# dev and stage calls was 13,304. An answer over it fails the turn (``NATIVE_MODEL_OUTPUT_LIMIT``), never cut short.
+MODEL_ANSWER_TOKENS = 32768
 CAPABILITY_IMAGE_LIMIT = 3
 CAPABILITY_IMAGE_BODY_MIB = 6
 # The API model gateway admits only PNG data URLs up to this length (behavior_assistant_gateway).
@@ -417,7 +421,11 @@ class _ModelGateway(CopilotRequestHandler):
             body.pop("reasoning_effort", None)
             body.pop("max_completion_tokens", None)
             body["max_tokens"] = MAX_OUTPUT_TOKENS
-        elif self.supports_reasoning_effort is False:
+            return
+        for name in ("max_output_tokens", "max_completion_tokens", "max_tokens"):
+            if type(body.get(name)) is int:
+                body[name] = min(body[name], MODEL_ANSWER_TOKENS)
+        if self.supports_reasoning_effort is False:
             _drop_reasoning(body)
         elif self.supports_reasoning_effort and "max_tokens" in body:
             # Reasoning models reject max_tokens on Chat Completions (400 unsupported_parameter); same value, new name.
@@ -480,6 +488,8 @@ class _ModelGateway(CopilotRequestHandler):
                     request.extensions["fa_delegation"] = reference
                     if self.inference is not None:
                         self.inference.purpose(request.extensions.get("fa_inference"), "delegation")
+            if getattr(ctx, "interaction_type", None) == "conversation-compaction":  # the runtime's own, or a manual one
+                request.extensions["fa_compaction"] = True
             if self.session_files is not None:
                 self.session_files.observe_model_request(fingerprint)
             await self.boundary.before_request(fingerprint)

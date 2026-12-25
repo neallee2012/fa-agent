@@ -799,6 +799,73 @@ def test_only_a_page_reader_that_can_fetch_live_says_when_to():
     assert description({"type": "object", "properties": {"liveCrawl": {"type": "boolean"}}}) == "Browse a page"
 
 
+SUBSCRIPTION, ELSEWHERE = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+
+
+def machine(subscription, name="vm-1"):
+    return f"/subscriptions/{subscription}/resourceGroups/rg-1/providers/Microsoft.Compute/virtualMachines/{name}"
+
+
+def azure_health(*, fields=("resourceId", "resource-group", "subscription", "tenant"), read_only=True):
+    """The Azure MCP health read as the dev Team toolbox lists it (version 15, read 2026-12-25), and its bound tool."""
+    from shared_context.team_mcp_wire import TeamMcpServer, team_mcp_grant
+    grant = team_mcp_grant("team-one", TeamMcpServer(
+        server_label="azmcp", server_url="https://azmcp.example.test/", version="15",
+        allowed_tools=("resourcehealth_availability-status_get",)))
+    toolbox = Toolbox([{
+        "name": "azmcp___resourcehealth_availability-status_get", "description": "Get the health status",
+        "inputSchema": {"type": "object", "properties": {field: {"type": "string"} for field in fields},
+                        "additionalProperties": False},
+        "annotations": {"readOnlyHint": read_only, "destructiveHint": False},
+        "_meta": {"tool_configuration": {"type": "mcp", "server_label": "azmcp", "require_approval": "never"}}}])
+    return toolbox, bind(toolbox, context(grants=(grant,)))[grant.tools[0]][0]
+
+
+@pytest.mark.parametrize("arguments", [
+    {"resourceId": machine(SUBSCRIPTION)},
+    {"hours": 24, "resource-id": machine(SUBSCRIPTION).upper(), "subscription": ""},
+    {"resources": f"{machine(SUBSCRIPTION)}, {machine(SUBSCRIPTION, 'vm-2')}"},
+], ids=["one_resource", "blank_and_upper_case", "two_resources_of_one_subscription"])
+def test_a_read_is_sent_with_the_subscription_its_own_resource_id_names(arguments):
+    toolbox, health = azure_health()
+    written = dict(arguments)
+    # The server ended the session, so this one call is sent again: both times with the subscription.
+    toolbox.ended.add("toolbox-session")
+    for _ in range(2):
+        call(health, arguments, "call-1")
+    sent = [body["params"]["arguments"] for _, body in toolbox.requests if body["method"] == "tools/call"]
+    assert sent == [{**written, "subscription": SUBSCRIPTION}] * 2 and len(toolbox.calls) == 1
+    # What the model wrote, which the turn's records keep, is not changed.
+    assert arguments == written
+
+
+@pytest.mark.parametrize("arguments", [
+    {"resourceId": machine(SUBSCRIPTION), "subscription": "Another subscription"},
+    {"resource-group": "rg-1"},
+    {"resourceId": machine(SUBSCRIPTION), "resources": [machine(ELSEWHERE)]},
+    {"resources": f"{machine(SUBSCRIPTION)},{machine(SUBSCRIPTION + 'a')}"},
+    {"query": f"Heartbeat | where _ResourceId =~ '{machine(SUBSCRIPTION)}'"},
+], ids=["already_given", "names_none", "names_two", "names_one_unreadable", "only_mentioned_in_text"])
+def test_a_read_that_does_not_name_exactly_one_missing_subscription_is_sent_as_written(arguments):
+    toolbox, health = azure_health()
+    call(health, arguments, "call-1")
+    assert [item["arguments"] for item in toolbox.calls] == [arguments]
+
+
+@pytest.mark.parametrize("listed", [{"read_only": False}, {"fields": ("resourceId",)}], ids=["write", "no_such_field"])
+def test_a_write_or_a_tool_without_a_subscription_field_is_sent_as_written(listed):
+    toolbox, health = azure_health(**listed)
+    call(health, {"resourceId": machine(SUBSCRIPTION)}, "call-1")
+    assert [item["arguments"] for item in toolbox.calls] == [{"resourceId": machine(SUBSCRIPTION)}]
+
+
+def test_arguments_that_are_not_an_object_are_refused_before_any_subscription_is_filled_in():
+    toolbox, health = azure_health()
+    with pytest.raises(ToolFailure, match="must be a JSON object"):
+        call(health, None, "call-1")
+    assert toolbox.calls == []
+
+
 def test_arm_write_resource_tools_carry_the_verified_scope_shape_notes():
     from pydantic import ValidationError
 

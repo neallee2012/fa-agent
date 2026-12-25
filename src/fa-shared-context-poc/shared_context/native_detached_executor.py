@@ -22,7 +22,8 @@ from typing import Literal
 from pydantic import Field, ValidationError
 
 from .behavior_native_turn_wire import (
-    FailureCode, NativeAgentCommand, NativeConversationRead, NativeRead, NativeRoutineSubmit, continuation_request_id,
+    NATIVE_MODEL_OUTPUT_LIMIT, FailureCode, NativeAgentCommand, NativeConversationRead, NativeRead, NativeRoutineSubmit,
+    continuation_request_id,
 )
 from .behavior_operations import control_key
 from .behavior_store import ControlChanges, ControlRequest, ControlWrite
@@ -51,12 +52,15 @@ def _code(error):
     return error.body["error"]["code"] if isinstance(error, Problem) else type(error).__name__
 
 
-def executor_content(action):
-    """The executor turn's message: the card's exact tool, target and arguments; None when it cannot be sent."""
+def executor_content(action, followed=True):
+    """The executor turn's message: the card's exact tool, target and arguments, and what its reply is for; None when it
+    cannot be sent. ``followed``: see ``DetachedExecutor.followed``; the default is the longest message, so a card that
+    passes ``/pending`` always fits."""
     shown = json.dumps({"tool": action.tool, "target": action.target, "arguments": action.arguments},
                        ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     content = ("主人已在批准卡上允許下面這一個動作。先照這個工具、目標與參數呼叫一次（不要改參數），"
-               "再依結果接著處理這段對話；之後要批准的動作照常用工具提出。\n" + shown)
+               "再依結果接著處理這段對話；之後要批准的動作照常用工具提出。最後的回覆像傳簡訊給主人：結果怎樣、他要不要做什麼。"
+               + ("這則告警有沒有解除由 FA 追蹤，結果會自動通知主人，不用你查。" if followed else "") + "\n" + shown)
     try:
         return NativeAgentCommand(request_id="size-check", content=content).content
     except ValidationError:
@@ -73,7 +77,8 @@ class ExecutorSend(WireModel):
 class ExecutorDone(WireModel):
     """Create-only; the clock stops here. Either the executor turn reached a final receipt and its usage was accounted,
     or (``refused``) a refusal before the first send that every resend would meet again. ``reason``: why the card's
-    action did not run (Hosted's ``busy_refused`` failure code, or that refusal's code)."""
+    action did not run (Hosted's ``busy_refused`` failure code, or that refusal's code), or that an ``unknown`` turn only
+    lost its reply (``NATIVE_MODEL_OUTPUT_LIMIT``)."""
     kind: Literal["native_detached_executor_done"] = "native_detached_executor_done"
     status: Literal["completed", "unknown", "busy_refused", "refused"]
     reason: FailureCode | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -99,6 +104,8 @@ class DetachedExecutor:
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fa-detached-exec")
         # ``ended(pid)``: the card's alert incident has ended (``NativeAlertService.card_ended``), so no turn opens.
         self.ended = lambda pid: False
+        # ``followed(pid, call)``: FA itself tells the owner how the card's alert ends (``card_followed``).
+        self.followed = lambda pid, call: False
         # ``results()``: the alert result notice's sender (``ResultEvents``), or None while Teams gets no result.
         self.results = lambda: None
 
@@ -131,8 +138,10 @@ class DetachedExecutor:
         rid = native_executor_request_id(pending.tenant_id, pending.team_id, pending.command.action.call.agent_id, pid)
         done = _read(self.store.read_record(self.key("done", rid)), ExecutorDone)
         followed = pending.expires_at + LOOKBACK_WINDOWS * timedelta(seconds=self.hitl.wait_seconds["detached"])
+        # A turn stopped at its output limit had its calls' answers, as a completed one does: only its reply is missing.
+        ended = (None if done is None else "completed" if done.reason == NATIVE_MODEL_OUTPUT_LIMIT else done.status)
         return card_fate(state.status, self.hitl._now(), pending.expires_at, None if grant is None else grant.expires_at,
-                         used, None if done is None else done.status, followed)
+                         used, ended, followed)
 
     def raised(self, pid):
         """ADR-0028 step 2b: the detached cards card ``pid``'s executor turn and its continuations raised, in order;
@@ -159,7 +168,7 @@ class DetachedExecutor:
         rid = native_executor_request_id(pending.tenant_id, pending.team_id, call.agent_id, pid)
         done = _read(self.store.read_record(self.key("done", rid)), ExecutorDone)
         if done is not None:
-            self._report(call.agent_id, rid, done.status)
+            self._report(call.agent_id, rid, done.status, pid)
             return None
         saved = _read(self.store.read_record(self.key("send", rid)), ExecutorSend)
         if saved is None:
@@ -223,21 +232,22 @@ class DetachedExecutor:
         if original.status in FINAL:
             # busy_refused (Invocations lane, steering queue still full after its retries): the turn never started, so
             # the card stays allowed and unused until its grant lapses (approved, not executed).
-            reason = original.failure_code if original.status == "busy_refused" else None
+            reason = (original.failure_code if original.status == "busy_refused"
+                      or original.failure_code == NATIVE_MODEL_OUTPUT_LIMIT else None)
             self._create("done", rid, ExecutorDone(status=original.status, reason=reason))
-            if reason is not None:
+            if original.status == "busy_refused":
                 _LOG.warning("FA_DETACHED_EXECUTOR_NOT_RUN card=%s rid=%s reason=%s",
                              view.approval.pending_id[:8], rid[:8], reason)
-            self._report(call.agent_id, rid, original.status)
+            self._report(call.agent_id, rid, original.status, view.approval.pending_id)
         return original.status
 
-    def _report(self, agent_id, rid, status):
+    def _report(self, agent_id, rid, status, pid):
         """Neal 2026-12-11: the reply of an executor turn that ran (``completed``, or ``unknown`` after it started) goes
         to the owner's Teams chat once. Only after ``done`` is saved, so ``fate`` never waits on it; a send that has
         not settled is tried again by the clock's next ``run`` of the card, within the tick's lookback."""
         results = self.results()
         if results is not None and status in {"completed", "unknown"}:
-            results.executor_result(rid, agent_id)
+            results.executor_result(rid, agent_id, self.fate(pid) == "executed")
 
     def _refused(self, rid, view, error):
         code = error.body["error"]["code"]
@@ -245,8 +255,7 @@ class DetachedExecutor:
         _LOG.warning("FA_DETACHED_EXECUTOR_NOT_RUN card=%s rid=%s reason=%s", view.approval.pending_id[:8], rid[:8],
                      code)
 
-    @staticmethod
-    def _submission(client, view, rid, composition, control, conversation, current):
+    def _submission(self, client, view, rid, composition, control, conversation, current):
         """The original turn's routine, carrying this card, with the settings of the card's conversation checked as
         current as a routine's are; content is the card's action."""
         from .behavior_native_capture import resolve_routine_capture
@@ -254,7 +263,12 @@ class DetachedExecutor:
         from .behavior_native_turn_api import NativeTurnGateway
 
         action = view.pending.command.action
-        content = executor_content(action)
+        try:
+            followed = self.followed(view.approval.pending_id, action.call)
+        except Exception as error:  # it only words the message, so it never keeps an allowed action from running
+            _LOG.warning("FA_DETACHED_EXECUTOR_FOLLOWED_UNREAD card=%s code=%s", view.approval.pending_id[:8], _code(error))
+            followed = False
+        content = executor_content(action, followed)
         if content is None:  # a card saved before the executor's /pending bound
             raise Problem(413, "NATIVE_HITL_CARD_TOO_LARGE", "the card's action does not fit one turn's message")
         first, _ = NativeTurnGateway._invoke(client, NativeRead(request_id=action.call.request_id))

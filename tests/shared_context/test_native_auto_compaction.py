@@ -240,6 +240,24 @@ def test_the_runtime_compacts_at_the_declared_input_limit_even_above_its_128000_
     assert [request["turn"] for request in requests if request["compaction"]] == [first]
 
 
+def test_a_runtime_compaction_cut_at_its_output_limit_does_not_end_the_turn(monkeypatch, runtime_path):
+    """Only a cut answer of the turn itself ends it (NATIVE_MODEL_OUTPUT_LIMIT), never a cut summary."""
+    def cut(requests, turn):
+        whole = provider_double(requests, turn)
+
+        def provider(request):
+            reply = whole(request)
+            if not requests[-1]["compaction"]:
+                return reply
+            return httpx.Response(200, headers=reply.headers, content=reply.content.replace(b'"stop"', b'"length"'))
+        return provider
+
+    requests, receipts, _, _ = run_turns(monkeypatch, runtime_path, "compaction-cut", [small_capture(AUTO)] * 6,
+                                         provider=cut)
+    assert any(request["compaction"] for request in requests)
+    assert [code for _, code, _ in receipts] == [None] * 6, receipts
+
+
 def test_a_cold_resume_sends_the_current_compaction_percent(monkeypatch, runtime_path):
     """resume_session sends the threshold as create_session does: 80% through turn 6, then a cold turn 7 at 65%
     compacts on turn 7 instead of 8. Models a restart onto a new FA_NATIVE_COMPACTION_PERCENT, which the threshold

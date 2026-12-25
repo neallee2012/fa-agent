@@ -2648,7 +2648,7 @@ def test_an_agent_delete_answering_404_counts_as_deleted(hooks, tmp_path, deploy
     ({"faults": {"sticky-agents"}, "agents": ("fa-dev-a",)}, "still listed after three rounds",
      ["window:open"] + ["agent:fa-dev-a"] * 3 + ["window:close"]),
     ({"project": False, "account": None, "soft_deleted": True, "faults": {"purge-fails"}},
-     f"soft-deleted Foundry account {ACCOUNT} to be purged: not reached within 10 min", ["purge"]),
+     f"soft-deleted Foundry account {ACCOUNT} to be purged: not reached within 45 min", ["purge"]),
     ({"project": False, "account": None, "links": 10_000},
      "snet-agents to drop its service association link: not reached within 20 min", []),
 ])

@@ -73,7 +73,7 @@ feature 的狀態變成 `Registered` 後，再執行一次 `az provider register
 |---|---|---|
 | 允許你註冊應用程式：租用戶預設允許；若關閉，給你 **Application Developer** | Privileged Role Administrator 指派 | `azd up` 前（否則 preprovision 停下） |
 | 租用戶裡要有 Azure CLI 的 service principal（大多已存在）：`az ad sp create --id 04b07795-8ddb-461a-bbee-02f9e1bf7b46` | Cloud Application Administrator 以上 | `azd up` 前；`prereq` 會顯示是否缺 |
-| 替 **Team 主人一人** 建 3 筆 delegated grant（Azure CLI→FA API、FA Portal→FA API、FA Portal→登入範圍；`FA Portal` 是工作台的 Entra app） | Cloud Application Administrator、Application Administrator 或 Global Administrator | `azd provision` 之後。部署的人自己能建 grant（有左欄任一角色）時，hook 直接建好，不需要找管理員；不能建時，hook 才把 3 個請求 body 與指令寫到 `.azure/<name>/fa/admin-consent/`（只有 object ID，沒有秘密），交給管理員照 `README.txt` 執行即可，不需要 repo 或 azd |
+| 替 **Team 主人一人** 建 3 筆 delegated grant（Azure CLI→FA API、FA Portal→FA API、FA Portal→登入範圍；`FA Portal` 是工作台的 Entra app） | Cloud Application Administrator、Application Administrator 或 Global Administrator；主人自己也可能做得完，見右欄 | `azd provision` 之後。hook 先用部署的人的帳號建。他有左欄任一角色，或他就是主人而且租用戶允許使用者自行同意時會成功（後者 2026-12-25 用沒有目錄角色的帳號[實測](../../docs/progress.md#onboarding-private-1225)），不需要找管理員；被 Entra 拒絕時，hook 才把 3 個請求 body 與指令寫到 `.azure/<name>/fa/admin-consent/`（只有 object ID，沒有秘密），交給管理員照 `README.txt` 執行即可，不需要 repo 或 azd |
 
 grant 只給主人一人（`consentType=Principal`），不是全租用戶同意；FA API 也只接受該主人。
 要走管理員檔案、而管理員還沒做 C 的第 3 項時，`azd up` 仍會把資源、Agent、API 與工作台部署完，停在第一次 session 準備前；
@@ -202,11 +202,11 @@ gpt-6 系列（`gpt-6-luna`、`gpt-6.1-sol`）quota 是 0，要改選 `gpt-5.4-m
 | `FA_MODEL_CAPACITY_JSON` | catalog 容量 | 例 `{"gpt-6-luna":50,"gpt-6.1-sol":50}` |
 | `FA_MODEL_VERSION_UPGRADE_OPTION` | `NoAutoUpgrade` | |
 | `FA_ENABLE_WEBIQ` | `false` | `true`：connection 還不存在時，deploy 以隱藏輸入詢問 WebIQ 金鑰（需終端機）並建 connection 與 toolbox `fa-org-tools`；已存在就只讀回（要換過期的金鑰時，在終端機執行 `python deploy/stage/new_webiq_connection.py --config .azure/<env>/fa/profile.json --rotate`；連線必須已存在，不存在就停下且不寫入。要用 azd 環境的 profile，一定要帶 `--config`（或設 `FA_DEPLOY_CONFIG`），沒設就拒絕。腳本需要 `httpx` 和 `azure-identity`：用 deploy 建好的 `.azure/<env>/fa/venv`（Windows 是 `Scripts\python.exe`，其他是 `bin/python`），或在自己的 venv 執行 `pip install -r src/fa-shared-context-poc/requirements.txt`；見 [deploy/README.md 第 16 關](../README.md#webiq-key-rotation)）。這條 connection 是這個環境唯一的 WebIQ key（2026-10-22 起 API 不再有 WebIQ secret）。 |
-| `FA_ENABLE_TEAMS` | 空（關） | `1`：主人可以在 Microsoft Teams 跟助理 A 聊天、收批准卡片與結果通知。見[「接上 Teams」](#teams)。2026-12-23 在 `public` 的全新環境跑過一次（[紀錄](../../docs/progress.md#onboarding-fresh-1223)） |
+| `FA_ENABLE_TEAMS` | 空（關） | `1`：主人可以在 Microsoft Teams 跟助理 A 聊天、收批准卡片與結果通知。見[「接上 Teams」](#teams) |
 | `FA_ENABLE_AGENT_ONBOARDING` | `true` | 「＋」新 Agent 自動補角色：API 身分取得受限 RBAC Admin（只能把 Foundry User／OpenAI User 指派給 service principal、不能刪除；風險見 [ADR-0006](../../docs/adr/0006-team-trust-boundary-grokbot-mode.md)），API 開 `FA_ONBOARDING_*`（stage 同）。不要就在 `azd up` 前 `azd env set FA_ENABLE_AGENT_ONBOARDING false`。已建好、沒設過這個值的環境，下一次 provision（`azd up`，或 `azd provision` 再 `azd deploy`）就會打開；只跑 `azd deploy` 不會，因為它沿用上次 provision 的輸出 |
 | `FA_ENABLE_MEMORY` | `true` | 私人記憶與 Team 記憶：deploy 建 Memory Store `poc-team-memory`（`FA_DEFAULT_MODEL`＋text-embedding-3-small，preview，依用量計費）並開旗標；同 stage。私人記憶與 Team note 都由助理 VM 直接讀寫自己 Team 的 Memory Store scope，是 [ADR-0006](../../docs/adr/0006-team-trust-boundary-grokbot-mode.md) 記錄的 Team 隔離已知例外。要關請在第一次 `azd up` 前設 `false`：旗標隨 Agent 第一版發布 |
 | `FA_ENABLE_TEAM_MCP_CONNECTIONS` | `true` | 給 API 身分 project 範圍的 Contributor，Team MCP 設定頁才能新增含金鑰的 connection（stage 同） |
-| `FA_CONNECTOR_ARM_CLIENT_ID`／`FA_CONNECTOR_TEAMS_CLIENT_ID`／`FA_CONNECTOR_GITHUB_CLIENT_ID` | 空 | 你自己建的 OAuth app 的 client ID（前兩個是 Entra app，第三個是 GitHub App）。設了任何一個再 `azd deploy`，API 就開啟工作台的 Connectors 頁，沒設的那幾種加不進去。需要 `FA_ENABLE_TEAM_MCP_CONNECTIONS=true`；之前關過的，改回後要先 `azd provision`。**部署過後可以換值，不要清空**：清空後每次 `azd deploy` 都會停在 `deployed ENV ... is not in the deployment profile`。不用時到 Connectors 頁停用。**不要把 client secret 放進 azd 環境**；secret 由 Team 主人加入 connector 時貼一次。app 的準備與加入步驟見 [extending](../../docs/extending.md#connector)。還沒在 azd 環境實跑過這個設定 |
+| `FA_CONNECTOR_ARM_CLIENT_ID`／`FA_CONNECTOR_TEAMS_CLIENT_ID`／`FA_CONNECTOR_GITHUB_CLIENT_ID` | 空 | 你自己建的 OAuth app 的 client ID（前兩個是 Entra app，第三個是 GitHub App）。設了任何一個再 `azd deploy`，API 就開啟工作台的 Connectors 頁，沒設的那幾種加不進去。需要 `FA_ENABLE_TEAM_MCP_CONNECTIONS=true`；之前關過的，改回後要先 `azd provision`。**部署過後可以換值，不要清空**：清空後每次 `azd deploy` 都會停在 `deployed ENV ... is not in the deployment profile`。不用時到 Connectors 頁停用。**不要把 client secret 放進 azd 環境**；secret 由 Team 主人加入 connector 時貼一次。app 的準備與加入步驟見 [extending](../../docs/extending.md#connector)。ARM 的設定在 azd 的全新環境跑過兩次（[12-23](../../docs/progress.md#onboarding-fresh-1223)、[12-25](../../docs/progress.md#onboarding-private-1225)），Teams 和 GitHub 的還沒跑過 |
 | `FA_ENABLE_SRE` | 空（關） | `1`：開 Azure Monitor 告警入口與修復用的批准卡，並建告警專用的 Entra app。需要先設 `FA_CONNECTOR_ARM_CLIENT_ID`。見[「告警與 SRE」](#enable-sre) |
 | `FA_TIMEZONE` | `UTC` | Hosted 的 `TZ` |
 | `FA_HOSTED_IDLE_TIMEOUT_SECONDS` | `3600` | 120–3600 |
@@ -261,9 +261,9 @@ azd 先單獨部署 VNet 再建 Foundry 帳號，所以傳給 `foundation.bicep`
 - 不支援 Work IQ，也不支援入口網站的 Teams 一鍵發布（要接 Teams 用 [`FA_ENABLE_TEAMS`](#teams)，走 REST API）。部署時 API 會取得 `FA_NETWORK_MODE=private`；Connectors（`FA_TEAM_CONNECTORS_ENABLED`）預設沒開，設了 `FA_CONNECTOR_*_CLIENT_ID` 才開。開了之後，加入或重新啟用 Microsoft Teams（Work IQ）或 GitHub 會回 422 `TEAM_CONNECTOR_PRIVATE_NETWORK`，只能停用。Azure Resource Manager（ARM MCP，公開預覽）可以用，流量從你的 agent subnet 出去。
   - **放行**：NSG 至少要放行到 service tag `AzureFrontDoor.Frontend` 的 TCP 443。擋掉時讀取工具約一分鐘後失敗，Application Insights 有 `NATIVE_TOOLBOX_FAILED`（`rpc_code=-32602`）。用防火牆時照主機名稱 `mcp.management.azure.com` 放行；防火牆這條路和完整的放行清單都沒測過。
   - **前提**：要有上面的 `caphostproj`（[文件]，見該項連結），2026-10-28 之前建的 `private` 環境先重跑 `azd provision`。
-  - **驗證範圍**：只在一個拋棄式環境測過，那次是改部署程式才開了 Connectors（[紀錄](../../docs/progress.md#arm-private-1216)）。同意的帳號是訂閱 Owner，沒測過只限一個資源群組的帳號；18 個工具只用到其中一部分。
+  - **驗證範圍**：在兩個拋棄式環境測過。2026-12-16 同意的帳號是訂閱 Owner（[紀錄](../../docs/progress.md#arm-private-1216)）；2026-12-25 用限縮權限的帳號：有權限的資源群組列得出資源，問一個沒有權限的資源群組是 0 筆，主人批准後也啟動了 VM（[紀錄](../../docs/progress.md#onboarding-private-1225)）。18 個工具只用到其中一部分。
 - 主人不能再從公網用 Foundry 入口網站看 Agent 與資料，要在 VNet 內或經 VPN。
-- 刪除很慢而且要照順序（10-24 的三次測試中從開始拆除算起約 50～60 分鐘；刪帳號遇到「project 還列著」的傳播延遲時，hook 會自動等一段時間再送一次），由 `predown` 處理，見[「刪除」](#private-down)。
+- 刪除很慢而且要照順序（從開始拆除算起約 50～60 分鐘，10-24 測三次、12-25 測一次；刪帳號遇到「project 還列著」的傳播延遲時，hook 會自動等一段時間再送一次），由 `predown` 處理，見[「刪除」](#private-down)。
 
 <a id="private-deploy-window"></a>
 #### 部署期間的暫時窗口（`private`）
@@ -421,7 +421,7 @@ Responses 通道、伺服器提供的全部能力（桌面、技能、Shell、�
 <a id="teams"></a>
 ## 接上 Teams（`FA_ENABLE_TEAMS=1`）
 
-**2026-12-23 在一個 `public` 的全新環境用 `azd up` 跑過一次**（[紀錄](../../docs/progress.md#onboarding-fresh-1223)）。`private` 沒有用這個開關跑過；它自動做的步驟，2026-12-15 在一個 `private` 測試環境用腳本手動做過。
+**用 `azd up` 在全新環境跑過兩次**：`public`（2026-12-23，[紀錄](../../docs/progress.md#onboarding-fresh-1223)）和 `private`（2026-12-25，[紀錄](../../docs/progress.md#onboarding-private-1225)）。
 
 第一次 `azd up` 前設定，或裝好之後設定再 `azd deploy`：
 
@@ -501,7 +501,7 @@ azd env set FA_ENABLE_TEAMS 1
 <a id="enable-sre"></a>
 ## 告警與 SRE（選用）
 
-**2026-12-23 在一個 `public` 的全新環境用 `azd up` 跑過一次**（[紀錄](../../docs/progress.md#onboarding-fresh-1223)）。`alert-app-admin.ps1` 只做過離線測試（假的 Graph 與 az）。
+用 `azd up` 在全新環境跑過兩次：`public`（2026-12-23，[紀錄](../../docs/progress.md#onboarding-fresh-1223)）和 `private`（2026-12-25，[紀錄](../../docs/progress.md#onboarding-private-1225)）。`alert-app-admin.ps1` 由管理員真的執行過兩次（2026-12-25），當時應用程式已經在，所以從零建應用程式那一段還只有離線測試。
 
 ```bash
 azd env set FA_CONNECTOR_ARM_CLIENT_ID <Azure 連接器的 Entra app client ID>
@@ -512,10 +512,10 @@ azd deploy        # 新環境用 azd up
 `azd deploy` 一開始會先做 Entra 設定，再部署：
 
 - 建一個只當 audience 的應用程式 `fa-alert-<env>-<雜湊>`，沒有密碼，也不要求 API 權限。
-- 加 app role `ActionGroupsSecureWebhook`，指派給 Microsoft 的「AZNS AAD Webhook」服務主體。這是 [Azure Monitor secure webhook 的官方步驟](https://learn.microsoft.com/azure/azure-monitor/alerts/action-groups#configure-authentication-for-secure-webhook)（頁面 2026-07-29 版），官方要求 Application Administrator。
+- 加 app role `ActionGroupsSecureWebhook`，指派給 Microsoft 的「AZNS AAD Webhook」服務主體。這是 [Azure Monitor secure webhook 的官方步驟](https://learn.microsoft.com/azure/azure-monitor/alerts/action-groups#configure-authentication-for-secure-webhook)（頁面 2026-07-29 版），官方寫要 Application Administrator；沒有這個角色時見下面。
 - 把這個服務主體和 Team 主人都設為應用程式的 owner。官方頁面寫服務主體必須有 owner 角色，但官方腳本沒做；實測少了其中一個，主人建 action group 都會失敗（[ADR-0018](../../docs/adr/0018-alert-ingress-push.md)）。owner 能改這個應用程式，所以它和 FA API 的應用程式分開。換別人建 action group 時，主人先用 `az ad app owner add` 把那個人加進來。
 
-登入的人權限不夠時，部署會停下，並寫出 `.azure/<env>/fa/alert-app-admin.ps1`。把這一個檔案交給 Entra 管理員執行（不需要 repo 或 azd），再跑 `azd hooks run postdeploy` 接續。重跑只補缺的部分；較早裝好的環境少了主人這個 owner，下次部署會補上，權限不夠時一樣會停下並寫出這個檔案。FA API 的身分不會拿到指派 app role 的權限。
+這些步驟先用登入的帳號做。2026-12-25 實測，沒有管理員角色的主人也能做完；那個租用戶允許使用者自己註冊應用程式，也早就有 AZNS 服務主體（沒有時要新建，一般帳號能不能建還沒測過）。被 Entra 拒絕時，部署會停下，並寫出 `.azure/<env>/fa/alert-app-admin.ps1`。把這一個檔案交給 Entra 管理員執行（不需要 repo 或 azd），再跑 `azd hooks run postdeploy` 接續。重跑只補缺的部分；較早裝好的環境少了主人這個 owner，下次部署會補上，權限不夠時一樣會停下並寫出這個檔案。FA API 的身分不會拿到指派 app role 的權限。
 
 部署完會列出還要人做的事：同意帳號與它的角色、告警綁定、action group、告警規則。告警綁定由主人在工作台助理 A 的 ⚙ 設定「告警」分頁建立。綁在助理 A，因為只有它會接 Teams。
 
@@ -573,11 +573,11 @@ python deploy/azd/onboarding_check.py --config deploy/stage/stage.json   # 或�
 - 每個啟用的綁定各自要有一條啟用、會送 Resolved、而且在綁定 scopes 裡的規則；綁定的助理也要在 `FA_TEAMS_NOTIFY_RELAYS`。
   log 規則查詢的資源不在 scopes 裡，或依資源 ID 欄位拆分時，是 `讀不到`：告警時送的資源可能不同，要觸發一次才知道。
 - 「主人在 Teams 說過話」讀的是資料表。資料表的網路規則擋住你的電腦時會是 `讀不到`，要在放行的網路裡跑，並有 Storage Table Data Reader。
-- private 模式的 Foundry 也擋公網。relay 與 Hosted 版本那幾項，要在連得到 private endpoint 的機器上跑。
+- private 模式的 Foundry 也擋公網。relay、Hosted 版本與告警綁定那幾項，要在連得到 private endpoint 的機器上跑。
 - 告警規則只看 metric、log、Activity Log 三種。健康模型、Prometheus、Smart Detector 的告警，以及會壓掉通知的 alert processing rule，要自己核對。
 - 它不送測試告警，也不送 Teams 訊息。全部通過之後，仍要用一次真的告警驗收。
 
-2026-12-22 對 dev 和 stage 跑過（`--config`）。2026-12-23 也在 `public` 的 azd 環境跑過。private 模式只有離線測試。
+2026-12-22 對 dev 和 stage 跑過（`--config`）。也在 azd 的全新環境跑過：2026-12-23 `public`、2026-12-25 `private`。`private` 那次從私有網路外的電腦跑，通過 7 項、讀不到 8 項；從私有網路內跑還沒測過。
 
 ## 刪除
 
@@ -622,14 +622,14 @@ azd down --purge
 - 問之前先唯讀讀出目前狀態：帳號不是注入 VNet 的帳號（`FA_NETWORK_MODE=private` 設錯）就停下，什麼都不刪；資源群組已經不在就說明一切都已刪除，直接結束（soft-delete 的帳號不隨群組消失：還讀得到就印出 purge 指令讓你自己執行，因為這條路沒有問過確認）；上次部署中斷留下的窗口先關掉並讀回（這是回到 Bicep 的狀態，不需要確認，所以就算之後輸入不符、沒有終端機或讀 IP 失敗也會先關）。接著用短短幾行說明：Foundry 帳號（模型、Hosted Agent）會被**永久刪除並 purge**（有 project capability host 時先刪它，光這一步最多可能等 30 分鐘）；要刪 Agent 時會暫時對哪個 IP 開窗口；確認後 azd 還會問自己的 `y/N` 處理其餘資源。**在 azd 的 `y/N` 答 N 時，Foundry 帳號已經刪了、其他資源還在**；之後再跑 `azd up` 會建一個新的注入帳號。
 - 確認後依序執行（第 0／0b 階段實測的順序）：
   1. project 還在時：開[部署窗口](#private-deploy-window)（同一個 IP，由上面那一次確認涵蓋，不再另外問），用 `force=true` 刪掉所有 Hosted Agent（有 session 時不加 `force` 會回 409；回 404 視為已刪），關窗口並讀回。project 已不在就略過，Agent 已隨 project 刪除；project 已在 `Deleting`（上次執行刪到一半）就只輪詢，不再開窗口。
-  2. 刪 project 的 capability host（2026-10-28 起；列出 project 底下全部的 capability host 逐一刪，和官方清理工具一樣，所以不只 `caphostproj`，別的名字或舊環境留下的也會刪）。[文件] 官方清理順序先刪 project 層級的，帳號層級的才刪得掉（範本 11 README）；FA 不單獨刪帳號層級的，靠第 6 步的 purge 觸發它的刪除，agent subnet 的 service association link 在那之後才釋放（範本 11 README；REST 規格裡 `customerSubnet` 只在帳號層級的 capability host 上）。每個只送一次，CLI 回錯誤（含 `GatewayTimeout`）時先讀狀態、輪詢、不重送，讀回直到不見（每個最多等 30 分鐘）。它是 ARM 呼叫，不開窗口；已在 `Deleting` 就只輪詢；之前建的環境沒有它（清單空的或回 404）就略過；讀清單回其他錯誤時在問確認之前停下，什麼都不刪。project 已在 `Deleting`（上次刪到一半）就不再列：[推論] 上次已先刪完它才刪 project。這一步的時間還沒實測，`azd down` 可能因此變長。
+  2. 刪 project 的 capability host（2026-10-28 起；列出 project 底下全部的 capability host 逐一刪，和官方清理工具一樣，所以不只 `caphostproj`，別的名字或舊環境留下的也會刪）。[文件] 官方清理順序先刪 project 層級的，帳號層級的才刪得掉（範本 11 README）；FA 不單獨刪帳號層級的，靠第 6 步的 purge 觸發它的刪除，agent subnet 的 service association link 在那之後才釋放（範本 11 README；REST 規格裡 `customerSubnet` 只在帳號層級的 capability host 上）。每個只送一次，CLI 回錯誤（含 `GatewayTimeout`）時先讀狀態、輪詢、不重送，讀回直到不見（每個最多等 30 分鐘）。它是 ARM 呼叫，不開窗口；已在 `Deleting` 就只輪詢；之前建的環境沒有它（清單空的或回 404）就略過；讀清單回其他錯誤時在問確認之前停下，什麼都不刪。project 已在 `Deleting`（上次刪到一半）就不再列：[推論] 上次已先刪完它才刪 project。這一步實測不到一分鐘（2026-10-28、12-25）。
   3. 刪 project（要先刪 project，帳號才刪得掉，否則回 `CannotDeleteResource`），只送一次（沒有下一步的例外），讀回直到不見；CLI 回錯誤時和帳號一樣先讀狀態。
   4. 刪 Foundry 帳號，只送一次（帳號層級 capability host 不單獨刪，靠之後的 purge）。CLI 回錯誤（特別是 `GatewayTimeout`）時，帳號常常其實已經在 `Deleting`：hook 讀狀態並輪詢，**不重送**。唯一例外：project 剛讀回不見，帳號那邊還列著它，刪帳號回 `CannotDeleteResource` 且列出的巢狀資源只有這個 project（實測 2026-10-24），表示什麼都沒被接受，hook 每 15 秒重送一次、最多 5 分鐘，到上限仍被拒就停下、帳號還在；列到更深的資源（例如 project 底下的 connections）、帳號的 `capabilityHosts` 或別的 project 時不重送，讀一次狀態後停下。`GatewayTimeout` 後約 90 秒內還讀到 `Succeeded`，就表示刪除沒有開始，hook 停下說明；重跑 `azd down` 會先讀狀態再送一次。
-  5. 輪詢帳號直到消失（實測約 22 分鐘，最多等 45 分鐘，約每分鐘印一行進度）。
-  6. 帳號消失後才 purge（`Deleting` 時 purge 不會結束），讀回直到 soft-delete 的帳號也不見。
+  5. 輪詢帳號直到消失（最多等 45 分鐘，約每分鐘印一行進度）。
+  6. 帳號消失後才 purge（`Deleting` 時 purge 不會結束），讀回直到 soft-delete 的帳號也不見（最多等 45 分鐘）。第 5、6 步加起來約 25 分鐘，久的是哪一步不一定：2026-10-23 是刪帳號約 22 分鐘，2026-12-25 是刪帳號不到 1 分鐘、purge 23 分鐘。12-25 的程式 purge 只等 10 分鐘，所以停了兩次，重跑都接得上（[紀錄](../../docs/progress.md#onboarding-private-1225)）；改成 45 分鐘之後還沒在真的拆除跑過。
   7. 讀回 `snet-agents`（[帶入既有 VNet](#byo-vnet) 時是你的 agent subnet，只讀不刪）的 service association link 直到清空（最多等 20 分鐘）。
-  8. 最後移除備份鎖（印出放回去的指令），交給 azd 刪 RG（實測約 27 分鐘，卡在 Container Apps 環境）。10-24 的三次測試中，從開始拆除算起約 50～60 分鐘（`fa-priv-1024` 第一次停在傳播延遲的競態、重跑才完成；`fa-priv2-1024` 61 分，azd 印 29 分 7 秒；`fa-byo-1024` 51 分，azd 印 23 分 59 秒）。
+  8. 最後移除備份鎖（印出放回去的指令），交給 azd 刪 RG（實測約 27 分鐘，卡在 Container Apps 環境）。10-24 的三次測試中，從開始拆除算起約 50～60 分鐘（`fa-priv-1024` 第一次停在傳播延遲的競態、重跑才完成；`fa-priv2-1024` 61 分，azd 印 29 分 7 秒；`fa-byo-1024` 51 分，azd 印 23 分 59 秒）。12-25 是 60 分鐘，含 purge 停下重跑兩次，azd 最後一次印 28 分 13 秒。
 - **可以重跑。** 每一步都先讀目前狀態再接著做：Agent 還在？project capability host 還在、已在 `Deleting`？project 還在？帳號還在、已在 `Deleting`、已 soft-delete、已 purge？SAL 還在？中途停下（等太久、網路斷）就再跑一次 `azd down`。2026-10-28 起，`predown` 與各輪詢的唯讀 ARM GET 遇到上面同一組暫時性錯誤會在 5、15、30 秒後再讀，最多讀 4 次，都失敗才停下並說明（那天兩次停下都發生在唯讀 GET，activity log 顯示每個 DELETE 都只送了一次）；DELETE 照舊只送一次，不因此重送。
 - 為什麼刪 Agent 要開窗口：Agent 只能從 Foundry 資料面刪，`Disabled` 時筆電連不到。直接刪 project 會不會連帶刪掉 Agent 沒有實測，第 0 階段是先 force 刪 Agent 才刪得掉帳號，所以照實測的順序做。
-- 拆除後的檢查項：建立 Hosted 版本時，平台會自動建 Entra agent 身分（instance identity 與 blueprint）。第 0b 階段 force 刪 Agent 後讀回 404，推定由平台自動清除，但沒有證明「無殘留」；有 Graph 讀取權限的人可以再查一次。**`public` 的拆除不會先刪 Agent，2026-12-24 確認會留下這些身分**，之後由 `postdown` 刪，見[刪除](#刪除)。
+- 拆除後的檢查項：建立 Hosted 版本時，平台會自動建 Entra agent 身分（instance identity 與 blueprint）。`private` 的 `predown` 先用 force 刪 Agent，這些身分會由平台清掉：2026-12-25 拆除前讀得到應用程式和服務身分各 6 個；Agent、project、帳號都刪完而 `postdown` 還沒跑時，兩種都是 0（[紀錄](../../docs/progress.md#onboarding-private-1225)）。**`public` 的拆除不會先刪 Agent，2026-12-24 確認會留下這些身分**，之後由 `postdown` 刪，見[刪除](#刪除)。
 - `azd down --purge` 照常可用：帳號已由 hook purge，azd 不會再找到它。2026-10-24 已在 azd 建的 VNet 上驗證（`fa-priv2-1024`：exit 0、29 分 7 秒，途中跑過 #974 的帳號刪除重送，[紀錄](../../docs/progress.md#private-reruns-1024)）；帶入既有 VNet 也已驗證（`fa-byo-1024`：exit 0，拆除後客戶 VNet 不留 FA 的 service association link 或 private endpoint）。

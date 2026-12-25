@@ -458,6 +458,72 @@ def _without_message(raw):
     return "".join(kept).encode()
 
 
+def _cut_at_output_limit(ordinal, writing):
+    """The provider's end of an answer that reached max_output_tokens while ``writing``: what there is of it, then
+    ``response.incomplete``."""
+    from responses_bytes_helpers import response_bytes
+
+    call = {"tool": "read_tool_output", "arguments": {"path": "second.txt"}} if writing == "call" else {}
+    raw = response_bytes(ordinal, text="The VM is running", **call)
+    if writing == "reasoning":
+        raw = _without_message(raw)
+    events = [json.loads(line[len("data: "):]) for line in raw.decode().splitlines() if line.startswith("data: {")]
+    if writing == "call":
+        events = [event for event in events if event["type"] != "response.function_call_arguments.done"]
+        for event in events:
+            for item in (event.get("item"), *event.get("response", {}).get("output", ())):
+                if item and item["type"] == "function_call" and event["type"] != "response.output_item.added":
+                    item.update(arguments='{"path": "sec', status="incomplete")
+            if event["type"] == "response.function_call_arguments.delta":
+                event["delta"] = '{"path": "sec'
+    assert events[-1]["type"] == "response.completed"
+    events[-1]["type"] = "response.incomplete"
+    events[-1]["response"].update(status="incomplete", incomplete_details={"reason": "max_output_tokens"})
+    return "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events).encode()
+
+
+@pytest.mark.parametrize("writing", ["reasoning", "text", "call"])
+def test_an_answer_that_never_ends_stops_at_the_cap_and_the_turn_says_so(
+        local_env, monkeypatch, runtime_path, writing):
+    # Seen 2026-12-25: the approved action had run, then the answer went on for 9 minutes to the model's own 128,000.
+    from shared_context.behavior_instruction_models import InstructionModel
+    from test_instruction_responses_native import response_bytes
+
+    root = _offline_responses(monkeypatch, "output-limit-" + writing)
+    sent = []
+
+    def provider(request):
+        sent.append(json.loads(request.content))
+        assert len(sent) <= 2, "neither a retry of the cut answer nor \"Please continue\" reaches the provider"
+        content = (response_bytes(1, tool="read_tool_output", arguments={"path": "missing.txt"}) if len(sent) == 1
+                   else _cut_at_output_limit(2, writing))
+        return httpx.Response(200, request=request, headers={"content-type": "text/event-stream"}, content=content)
+
+    executor = NativeSdkExecutor(root=root / "native", runtime_path=runtime_path, api_url="https://api.offline.invalid",
+                                 model_url=MODEL_ROOT, token_provider=lambda: "OFFLINE-model-token",
+                                 model_transport=httpx.MockTransport(provider))
+    runtime = NativeTurnRuntime(IDENTITY, executor, preflight=executor.preflight)
+    executor.reader = runtime
+    journal = root / "journal"
+    journal.mkdir()
+    values = _model_request("rid-1", None, "Read a file, then answer.", "OFFLINE-model").model_dump(mode="json")
+    model = InstructionModel(id="OFFLINE-model", display_name="OFFLINE-model", context_window_tokens=1050000,
+                             max_prompt_tokens=272000, max_output_tokens=128000)
+    values["capture"].update(model=model.model_dump(mode="json"),
+                             model_capacity=model.capacity_snapshot().model_dump(mode="json"))
+    values["capture"]["template"]["settings"]["model_capacity_profile"] = "fa-model-capacity-v1"
+    with TestClient(build_responses_host(runtime, journal, {})) as client:
+        harness = ResponsesHarness(runtime, SimpleNamespace(controls={}), client, {})
+        accepted = harness.invoke(NATIVE_REQUEST.validate_json(json.dumps(values)))
+        assert accepted.status_code == 202, accepted.text
+        harness.respond(harness.call(runtime.read, "rid-1"), stream=True)
+        stopped = harness.wait("rid-1", "unknown")
+    assert len(sent) == 2 and any(item.get("type") == "function_call_output" for item in sent[1]["input"])
+    assert [body.get("max_output_tokens") for body in sent] == [32768, 32768]
+    assert stopped.failure_code == "NATIVE_MODEL_OUTPUT_LIMIT"
+    assert stopped.usage.usage[0].measured_requests == 2  # the cut answer's tokens still count
+
+
 def test_a_turn_whose_model_ends_with_no_text_is_not_saved_as_a_completed_empty_reply(
         local_env, monkeypatch, runtime_path):
     from test_instruction_responses_native import response_bytes

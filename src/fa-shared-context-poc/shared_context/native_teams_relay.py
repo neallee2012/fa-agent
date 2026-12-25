@@ -92,8 +92,8 @@ from .behavior_native_turn_api import (
     NativeTurnGateway, _BeforeAdmission, configured_native_turns, continuation_owns_outcome,
 )
 from .behavior_native_turn_wire import (
-    OWNER_TIME_ZONE_HEADER, RELAY_PREFIX, SLOT_NOTICE_KINDS, NativeConversationRead, NativeEnvironmentNotice, NativeRead,
-    NativeResult, NativeTurnStatusRead, owner_time_zone,
+    NATIVE_MODEL_OUTPUT_LIMIT, OWNER_TIME_ZONE_HEADER, RELAY_PREFIX, SLOT_NOTICE_KINDS, NativeConversationRead,
+    NativeEnvironmentNotice, NativeRead, NativeResult, NativeTurnStatusRead, owner_time_zone,
 )
 from .behavior_team_registry import resolve_agent_scope
 from .behavior_wire import WireModel
@@ -216,6 +216,11 @@ TEXT = {
     # Filled by ``waiting_on`` for the holder's open card, whose own text (and how to clear it) follows below.
     "busy_waiting": ("這則沒有送出：助理在{asked} {what}，還在等你{act}。{act}前，助理的其他工作（包括告警）都排在後面；"
                      "沒{act}的話，{it}會在{expires} 過期。{act}完再傳一次這則。"),
+    "output_limit": ("助理寫回覆時停不下來，系統把它停掉了，所以沒有回覆。停掉之前做完的動作仍然有效；"
+                     "做到哪裡，請到工作台看，再決定要不要重來。"),
+    # Its approved card's fate is ``executed`` (``DetachedExecutor._report``); whether it succeeded is not known here.
+    "output_limit_ran": ("你批准的動作已經執行過了，不用再批准一次。助理寫回覆時停不下來，系統把它停掉了，所以這裡沒有結果；"
+                         "成不成功，請到工作台看。"),
     "failed": "助理中途停了，沒有做完。請到工作台看做到哪裡，再決定要不要重來。",
     "approval_workbench": "這一步需要你批准，請到工作台處理，批准後結果會在工作台。",
     "background_workbench": "這一步需要你批准，請到工作台處理。",
@@ -2226,6 +2231,8 @@ def ended_reply(gateway, owner, original):
                                          and original.environment_notice.kind == "earlier_version_unfinished"):
         # ADR-0009 §7a (e): say why and that a new message is needed, as the workbench does.
         return RelayReply(state="failed", text=NOTICE_TEXT["earlier_version_unfinished"])
+    if original.failure_code == NATIVE_MODEL_OUTPUT_LIMIT:
+        return RelayReply(state="failed", text=TEXT["output_limit"])
     state = {"busy_refused": "busy", "unknown": "failed", "completed": "done"}[original.status]
     return RelayReply(state=state, text=_result(gateway, owner, original) if state == "done" else TEXT[state])
 

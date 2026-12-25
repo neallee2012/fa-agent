@@ -1055,18 +1055,34 @@ class NativeAlertService:
         return [(hitl._load(self.store.read_record(pid), pid, NativeHitlPending).command, fate == "uncertain")
                 for pid, fate in fates.items() if fate in ACTED]
 
-    def card_ended(self, pid):
-        """``DetachedExecutor.ended``: whether detached card ``pid``'s alert incident has ended, so its allow opens no
-        executor turn: it no longer waits on its cards, or Azure Monitor resolved it. A card of no incident (a
-        scheduled turn's, or one whose incident a newer alert replaced and closed) never is."""
+    def _card_watch(self, pid):
+        """The watch of detached card ``pid``'s alert incident; None for a card of no incident (a scheduled turn's, or
+        one whose incident a newer alert replaced and closed)."""
         if self.verify is None:
-            return False
+            return None
         index = _read(self.store.read_record(self.key("index", "bindings")), AlertIndex) or AlertIndex()
         for binding_id in index.binding_ids:
             watch = _read(self.store.read_record(self.key("watch", binding_id)), AlertWatch)
             if watch is not None and watch.cards and pid in self._incident(watch)[0]:
-                return watch.state != "proposed" or watch.resolved_at is not None
-        return False
+                return watch
+        return None
+
+    def card_ended(self, pid):
+        """``DetachedExecutor.ended``: whether detached card ``pid``'s alert incident has ended, so its allow opens no
+        executor turn: it no longer waits on its cards, or Azure Monitor resolved it."""
+        watch = self._card_watch(pid)
+        return watch is not None and (watch.state != "proposed" or watch.resolved_at is not None)
+
+    def card_followed(self, pid, call):
+        """``DetachedExecutor.followed``: whether the alert of card ``pid``, which ``call`` raised, has an incident, or
+        is sure to get one when its turn, still in flight, ends (no other is open); and the close-out can reach the
+        owner."""
+        if self._card_watch(pid) is None:
+            intent = None if self.verify is None else self._intent(call.request_id)
+            if (intent is None or self._head(intent.binding_id).in_flight != intent.request_id
+                    or self._open_watch(intent.binding_id) is not None):
+                return False
+        return self.result_notice.reaches(call.agent_id)
 
     def _watch_change(self, binding_id, kind, identity, update, read_set=()):
         """One CAS on the binding's watch under its own request (``kind``, ``identity``), so a replay changes nothing:

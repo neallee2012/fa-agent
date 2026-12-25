@@ -28,7 +28,7 @@ from test_m3_auth import jwk_client, signing_key
 from test_native_capabilities import selected_capture
 from test_native_hitl import change, decision, error, hitl, post
 from test_native_hitl_h2 import SID, EffectRuntime, api_client, model_sender, permission_request, verdict
-from test_native_toolbox import ENDPOINT, GRANT, Toolbox, approving
+from test_native_toolbox import ENDPOINT, GRANT, SUBSCRIPTION, Toolbox, approving, machine
 from test_native_turn_wire import submit
 
 ARGUMENTS = {"search_query": "quarterly numbers"}
@@ -169,6 +169,29 @@ def test_a_never_toolbox_tool_runs_without_a_card_auto_review_or_a_team_rule(hit
         assert page.references == ()
         reviews = case.gate.calls["call-one"].claim.record.hitl.reviews
         assert [(item.source, item.outcome, item.reason) for item in reviews] == [("toolbox", "allow", "toolbox_never")]
+        await case.gate.close()
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("approval,added", [("never", {"subscription": SUBSCRIPTION}), ("always", {})])
+def test_a_missing_subscription_is_filled_in_only_for_a_tool_that_needs_no_approval(hitl, tmp_path, approval, added):
+    toolbox = Toolbox(approval=approval)
+    toolbox.tools = [{**tool, "annotations": {"readOnlyHint": True}, "inputSchema": {
+        "type": "object", "properties": {"resourceId": {"type": "string"}, "subscription": {"type": "string"}}}}
+        for tool in toolbox.tools]
+    case = setup(hitl, tmp_path, approval, toolbox=toolbox)
+    arguments = {"resourceId": machine(SUBSCRIPTION)}
+
+    async def check():
+        web = (await case.bind())["WebIQ-web"]
+        permitted = asyncio.create_task(permit(case, "call-one", arguments))
+        if approval == "always":
+            view = await wait_pending(case, 1)
+            assert view.pending.command.action.arguments == arguments
+            assert decide(case, view, "allow_once", "owner-once").status_code == 200
+        assert await permitted == (True, None)
+        await web.handler(packet("call-one", arguments))
+        assert toolbox.calls == [{"name": "WebIQ___web", "arguments": {**arguments, **added}}]
         await case.gate.close()
     asyncio.run(check())
 

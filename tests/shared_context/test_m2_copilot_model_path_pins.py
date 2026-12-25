@@ -209,7 +209,14 @@ def test_a_reasoning_model_instruction_gets_its_output_limit_as_max_completion_t
     # Runtime 1.0.103 sends the declared max output as max_tokens for every model on this wire API.
     wire = Wire(instruction=True, supports_reasoning_effort=supports)
     wire.post(body(max_tokens=128000, reasoning_effort="medium", temperature=1))
-    assert wire.body == body(**{limit: 128000}, reasoning_effort="medium", temperature=1)
+    assert wire.body == body(**{limit: 32768}, reasoning_effort="medium", temperature=1)
+
+
+@pytest.mark.parametrize("declared, sent", [(128000, 32768), (32768, 32768), (4096, 4096)])
+def test_one_answer_is_capped_whatever_larger_limit_the_model_declares(declared, sent):
+    wire = Wire(instruction=True)
+    wire.post(body(max_output_tokens=declared))
+    assert wire.body == body(max_output_tokens=sent)
 
 
 @pytest.mark.parametrize("include, kept", [

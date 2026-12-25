@@ -1,7 +1,7 @@
 # FA Agent 行為控制規格 v1.2
 
 <a id="reply-principle"></a>
-## 2026-12-24 每個回合都帶上「給使用者看的文字」怎麼寫（12-24 部署到 dev，stage 未部署）
+## 2026-12-24 每個回合都帶上「給使用者看的文字」怎麼寫（dev 測過，12-25 隨第 77 版上 stage）
 
 [CONVENTIONS §9](CONVENTIONS.md#9-給使用者看的文字) 的原則也給助理看。`native_sdk` 每回合接上的 `ORIGIN_ADDENDUM` 後面多一段
 `Writing to the user`，原則一字不改；聊天、告警、排程和執行批准動作的回合都帶。
@@ -10,11 +10,11 @@
 - 模板沒選 `fa-instruction-context-origin-v1` 的助理沒有這一段，和原本的來源附註一樣。
 - 唯讀的系統提示檢視用回合自己存的 `origin` hash 認出當時送的是哪一版，加這段之前的回合照原樣重建。
 - Neal 同意的是「先在 dev 比較前後的回覆，確認有變好才加」。兩次比較的結果見[進度紀錄](progress.md#reply-principle-dev-1224)。
-- 2026-12-25 加最後一句「給使用者的事實要有這次查到的依據；還沒查的先查，查不到就直接說哪一點還不確定，不用記憶或推測補上。」（CODE/offline，未部署）。Neal 當天說「所有給使用者的訊息，都需要經過查證」；逐字文字由總協調定，Neal 還沒確認。
+- 2026-12-25 加最後一句「給使用者的事實要有這次查到的依據；還沒查的先查，查不到就直接說哪一點還不確定，不用記憶或推測補上。」（dev 測過，隨第 78 版上 stage）。Neal 當天說「所有給使用者的訊息，都需要經過查證」；逐字文字由總協調定，Neal 還沒確認。
   一般回覆裡的事實，程式核對不了，只能靠助理照著做。程式做得到的有兩處：[出批准卡前的核對](#approval-explanation-checks)，和讓助理查得到自己的排程。
-- **排程現況**（2026-12-25，CODE/offline，未部署）：主人停用或刪除排程時，助理不會收到通知，之前也沒有地方查，所以會拿舊印象回答。`read_work_context` 多一個 `routines`：
+- **排程現況**（2026-12-25；dev 測過，隨第 78 版上 stage）：主人停用或刪除排程時，助理不會收到通知，之前也沒有地方查，所以會拿舊印象回答。`read_work_context` 多一個 `routines`：
   列出這位助理在所有對話的每日與間隔排程，各有時間、時區、開或停、是不是在這個對話設的、最後一次更改的時間，和內容開頭 200 字；刪掉的不列，提醒也不列。只能讀，不能改。
-  讀不到（包括 API 還沒更新到這一版）就回讀不到，不會回空的清單。助理會不會先查再說，只能靠它照工具說明做，要在 dev 量。
+  讀不到（包括 API 還沒更新到這一版）就回讀不到，不會回空的清單。助理會不會先查再說，只能靠它照工具說明做；dev 問了 3 次，都先查再答。
 
 測試與 `Verified against` 見 [README 查看系統提示](../src/fa-shared-context-poc/README.md#system-prompt-view)。
 
@@ -119,7 +119,9 @@ stage 第 18 版 Neal 實際使用：模型平行送 4 個 Team MCP `read_item`�
 - **toolbox 工具失敗**：toolbox `tools/list` 標 MCP `annotations.readOnlyHint=true` 的工具，任何失敗回
   `NATIVE_TOOLBOX_READ_FAILED`（只讀、可再呼叫）；沒標只讀時，執行前就被拒回 `NATIVE_TOOLBOX_NOT_RUN`（沒有執行），
   結果不明（逾時、5xx、連線中斷、回應讀不懂，或 toolbox 回 `-32602`、不是連線需求的 `-32006` 等不能證明沒執行的錯誤）回 `NATIVE_TOOLBOX_OUTCOME_UNKNOWN`（2026-10-10 C5：不重送，請使用者先到服務上核對）。HITL 對本回合綁定的 toolbox 工具原樣傳遞這些代碼。
-  標註只改失敗文字，不改授權、`require_approval` 或批准。同一個 SDK call ID 重播照舊不重送。
+  標註不改授權、`require_approval` 或批准；除了失敗文字，只用來決定漏填的 Azure 訂閱能不能補（2026-12-25，CODE/offline，未部署）：
+  不出卡的唯讀工具漏填 `subscription`、但有參數以資源 ID 開頭，而且整個呼叫只寫到一個訂閱時，FA 補上再送出；設成要批准的工具和寫入照原樣送出
+  （[README](../src/fa-shared-context-poc/README.md#fill-subscription)）。同一個 SDK call ID 重播照舊不重送。
 - 系統提示（有 hash 的 profile）不改；其中「unknown outcome 不要重送」指結果不明的效果，與上述「沒有執行／只讀」不衝突。
 
 根因證據、官方依據（MCP `ToolAnnotations`、Foundry toolbox `tools/list`、Table 原子批次）、測試與 `Verified against`
@@ -1418,7 +1420,7 @@ Neal 2026-12-24：「每一次的action，需要在卡片上也說明這個actio
 - **沒寫好**（沒寫、全空白或太長）：要出卡之前先退回一次 `NATIVE_HITL_EXPLANATION_MISSING`，寫明不是主人拒絕、沒有執行，用同樣的參數補上說明再呼叫。
   2026-12-25 起也寫明主人沒有看到這次呼叫，說明只寫這個動作和它為什麼需要：dev 有一張卡的原因寫了「前一次尚未執行，因缺少批准說明而未出卡」（CODE/offline；真模型會不會照做，要在 dev 看）。
   再呼叫時沿用那次「要問主人」的審查，不重審（Team 規則改過才重審），所以不會因為退回一次就變成不用問主人。同一回合同一動作只退一次；再沒寫好就照樣出卡，「目的」寫「沒有寫清楚要做什麼。」，「原因」寫「沒有寫清楚為什麼要做。」。FA 不替助理編。
-- <a id="approval-explanation-checks"></a>**出卡前的核對**（2026-12-25，CODE/offline，未部署）：程式拿說明和這次呼叫的參數、這一輪查過的紀錄比；不符合就用上面同一次退回，每個動作還是只退一次。
+- <a id="approval-explanation-checks"></a>**出卡前的核對**（2026-12-25；隨第 78 版上 stage，不符合時退回只有離線測試）：程式拿說明和這次呼叫的參數、這一輪查過的紀錄比；不符合就用上面同一次退回，每個動作還是只退一次。
   - 目標：動作的參數帶 Azure 資源時，「目的」要寫出參數裡的資源名稱（有上下層時，寫到哪一層都算；目標是整個資源群組就寫群組名稱；GUID 和超過 100 字的名稱不要求）。
   - 時間：提出排程時，「目的」用數字寫的時間要有一個是參數的時間：15:30 也可以寫下午 3:30 或 3:30，寫上午 3:30 就不對；沒寫上午下午（或寫深夜這類認不得的詞）時，早上和晚上都算對。沒寫時間不算錯；只寫了別的時間會退回，例如 9:50 提醒「10:00 的站會」。
   - 查過沒有：告警和排程自己開始的回合要對 Azure 資源出卡，這一輪要先有一次成功的查詢，參數或結果提到這個名稱；指令失敗時只看它印出來的內容。只看有沒有提到，不看查到了什麼。
@@ -3751,6 +3753,18 @@ context/input/output 可空欄位與來源 digest。Digest 綁定版本、select
 容量欄位，不含檔案路徑、時間或費率，不冒稱原始來源檔 hash／vendor attestation。
 該快照進原 Task／WorkRegistration/profile digest；後續 reader 用原 snapshot 重建歷史，
 不能以目前檔案倒改已保存 task。對話 metadata 與薄 client 也只稱「宣告快照」。
+
+<a id="one-answer-output-cap"></a>
+**單次回答的輸出上限（2026-12-25）**：模型宣告的輸出上限是事實，照原樣保存並交給 SDK；Hosted 送出模型請求時，
+把其中的輸出上限壓到不超過 32,768 token（`MODEL_ANSWER_TOKENS`，含推理），宣告得更低就照宣告的。依據是 2026-10-05
+起 dev 與 stage 約 5,200 次有用量的呼叫，最長 13,304。回答撞到上限時，這個回合以 `unknown／NATIVE_MODEL_OUTPUT_LIMIT`
+結束：主回合不再送模型請求（固定 runtime 對寫到一半的文字會再送兩次「Please continue」），不把半截當回覆，也不自動重跑。
+回答裡已有寫完的工具呼叫時不算，runtime 照常執行並繼續；Chat Completions 寫到一半的工具呼叫也不算，runtime 會把
+參數錯誤交回給模型。撞到上限之前的工具呼叫都已經有結果，所以對使用者說「停掉之前
+做完的動作仍然有效」；批准的卡片只有紀錄判定為
+「已執行」（`card_fate`）時，才對使用者說執行過；執行結果未知的仍交給主人確認。沒有宣告上限的模型不補值，因為不知道它能收多少。
+審查命令的模型請求有自己的上限與後備，
+不在此列；子代理和對話壓縮的回答也壓到 32,768，但撞到上限不結束主回合。
 
 `context_window_tokens` 對應總 context、`max_prompt_tokens` 對應輸入、
 `max_output_tokens` 對應輸出。只映射已知正整數，缺資料不填 0、infinite 或 FA 的旧

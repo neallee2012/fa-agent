@@ -33,7 +33,9 @@ from .behavior_assistant_boundary import AssistantModelBoundary
 from .behavior_assistant_wire import Empty, InstructionTask
 from .behavior_model_direct import DirectCompletions, DirectResponses
 from .behavior_model_direct_probe import SCOPE
-from .behavior_native_turn_wire import NativeHistory, NativeResult, TurnNumber, material_digest, native_compaction_threshold
+from .behavior_native_turn_wire import (
+    NATIVE_MODEL_OUTPUT_LIMIT, NativeHistory, NativeResult, TurnNumber, material_digest, native_compaction_threshold,
+)
 from .behavior_sdk_files import SdkSessionFiles, TOOL_OUTPUT_READ_GUIDANCE, TOOL_OUTPUT_READ_REFUSAL
 from .behavior_skill_prompt import assemble_prompt
 from .behavior_turn_usage import AGENT_TURN_USAGE_PATH, AgentTurnUsageReport
@@ -348,11 +350,12 @@ async def _settle_recall(recall):
 def native_failure_code(exc, sender):
     """The turn's failure code; a definite provider refusal is resendable only if no model output ever reached the runtime."""
     code = exc.body["error"]["code"] if isinstance(exc, Problem) else "NATIVE_TURN_UNKNOWN"
+    if code not in {"NATIVE_TURN_UNKNOWN", "ASSISTANT_MODEL_OUTCOME_UNKNOWN"}:
+        return code
     # Read after the runtime ended: another request of this turn (e.g. background compaction) may have delivered later.
-    if (getattr(sender, "refused_before_output", False) and getattr(sender, "delivered", None) == 0
-            and code in {"NATIVE_TURN_UNKNOWN", "ASSISTANT_MODEL_OUTCOME_UNKNOWN"}):
+    if getattr(sender, "refused_before_output", False) and getattr(sender, "delivered", None) == 0:
         return "NATIVE_MODEL_REFUSED"
-    return code
+    return NATIVE_MODEL_OUTPUT_LIMIT if getattr(sender, "output_cut", False) else code
 
 
 def _delegation(peer_tools):

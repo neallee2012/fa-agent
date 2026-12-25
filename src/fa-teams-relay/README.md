@@ -257,7 +257,7 @@ relay 送一張卡，畫法和上面的提問卡相同（`question_card`）：�
 `/invocations` 的唯一身分；沒設或空白就不收，預設關）。
 API 端要設 `FA_TEAMS_RELAY_ENABLED=1` 和 `FA_TEAMS_RELAY_AGENTS`（見
 [Shared Context README](../fa-shared-context-poc/README.md#teams-relay)）。
-用 `azd` 裝的環境設 [`FA_ENABLE_TEAMS=1`](../../deploy/azd/README.md#teams)，部署時會自動建 relay、發布到 Teams 並設好兩端的變數（還沒在 Azure 跑過）。
+用 `azd` 裝的環境設 [`FA_ENABLE_TEAMS=1`](../../deploy/azd/README.md#teams)，部署時會自動建 relay、發布到 Teams 並設好兩端的變數（`public` 和 `private` 的全新環境各跑過一次）。
 
 **Verified against（動作的統一顯示，2026-12-24）。** 程式基準：`origin/main` `2778a9fc` 加本 PR，併入 PR #1588 的 `e1558977` 後重跑。已讀 `main.py` 的 `Step`、`Shown`、`step_lines`、`step_text`、`card`、`result_card`、`Approval.apart`、
 `CardNotice`、`Result`、`send_cards` 與 `on_invocation`。離線測試：`test_teams_relay_approval_buttons.py`、`test_teams_relay_notify.py`、`test_teams_relay_card_final.py`，加上 API 端釘住兩份模板的 `tests/shared_context/test_native_card_notice_send.py`。

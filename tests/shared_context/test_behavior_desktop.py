@@ -705,6 +705,22 @@ def test_an_exited_desktop_browser_is_started_again_on_the_same_profile(desktop)
     assert [arg for arg in _browsers(runner)[1] if arg.startswith("--user-data-dir=")] == [f"--user-data-dir={root / 'browser'}"]
 
 
+def test_a_started_browser_keeps_its_logins_but_not_the_tabs_of_an_earlier_one(desktop):
+    """Each start adds a tab to the restored ones; in a local run Playwright could not attach to 23 (2026-12-25)."""
+    owned, _, root = desktop
+    kept = root / "browser" / "Default" / "Cookies"
+    tabs = root / "browser" / "Default" / "Sessions" / "Session_13442677704800996"
+    tabs.parent.mkdir(parents=True)
+    for path in (kept, tabs):
+        path.write_text("left by a browser that no longer runs")
+    owned.browser(CHROME)
+    assert kept.exists() and not tabs.exists()
+    tabs.parent.mkdir()
+    tabs.write_text("the tabs of the browser that still runs")
+    owned.browser(CHROME)
+    assert tabs.exists()
+
+
 def test_a_browser_that_never_listens_is_stopped_and_reported(desktop):
     owned, runner, _ = desktop
     runner.browser_port = None

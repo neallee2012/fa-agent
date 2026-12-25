@@ -1340,7 +1340,7 @@ bytes／SHA-256，因此只列名稱與 hash；新對話檢視用 `runtime_befor
 - SDK-independent fresh-process 匯入；固定 SDK 1.0.13，未升套件、未部署。
 - 2026-12-24 加寫作原則那段：基準 `main` `40436772`，已讀 `native_sdk` 接上 `ORIGIN_ADDENDUM` 的地方和 `turn_view`、`current_view`。
   `test_system_prompt_view.py` 新增兩項：每一版文字的回合各自照原樣重建；原則和 CONVENTIONS §9 一字不差，每一版文字用 hash 固定（12-25 起三版）。
-  12-24 部署到 dev，兩種回合的來源附註都讀回核對過，回覆的前後比較見[進度紀錄](../../docs/progress.md#reply-principle-dev-1224)；stage 未部署。
+  12-24 部署到 dev，兩種回合的來源附註都讀回核對過，回覆的前後比較見[進度紀錄](../../docs/progress.md#reply-principle-dev-1224)；12-25 隨第 77 版上 stage。
 
 <a id="relay-vm-context"></a>
 ## 轉送工作中的 VM 指涉（CODE/offline，未部署）
@@ -4063,7 +4063,7 @@ PA-11 的 SDK `ask_user` 問題另有 `question_required` type 與自己的讀�
   卡送出後（dev 2026-12-07），API 寫 `tg-` 列（`TeamsChatQuestion`）。`answer_by` 之前，主人在個人聊天打選項文字、選項編號，或在允許自填時打其他文字，`/turns` 會直接寫成這張卡的回答，不送給模型；選項文字優先，編號只在畫面有顯示時才算（`numbered`：按鈕可能看不全時才編號，標準見 [ADR-0020 補充](../../docs/adr/0020-pending-card-notify.md#one-card)；沒帶 `X-FA-Relay-One-Card` 的舊 relay 一律編號，所以一律算）；`/` 開頭的指令與對不上的文字照常送出。已照常送出過的訊息（`tq-` 記著它）後續輪詢不再當回答；讀卡遇到暫時的 5xx 回錯誤讓 relay 再輪詢。
   同時寫 `tf-` 指向問問題的回合的對話（告警或排程回合），所以卡過期後打的字接在那段對話；回合還在等卡時，不是回答的訊息回「這則沒有送出：助理在<問的時間> 問了你下面的問題，還在等你回答…」，說明助理其他工作（包括告警）排在後面、問題何時過期，並再顯示一次問題、不送出（ADR-0020 補充 `unattended-question`）。
   2026-12-11（已實作，未部署）：任何回合在等提問時，Teams 回覆就顯示問題與選項；個人聊天而且卡片通知開著時，互動提問在回覆裡由這個 relay 建成 `sent` 的 `QuestionNotice` 並寫 `tg-`，打字即回答，回覆改為問問題那個回合的回覆；每則打字回答的訊息以 `tw-` 列綁定它答的那一題。
-  2026-12-25（已實作，未部署）：這種互動提問有選項時，回覆另帶 `question`（`notice`、`choices`），relay 在文字後送一張選項按鈕卡。按下走 `/teams-relay/v1/answers`，存好後回 `card: answered` 和問問題那個回合的回覆，之後的輪詢帶它的結果；答案的 request ID 含這次按下，所以別次按下同一個選項是已處理過，結果不會送兩次。沒有選項、群組、`busy` 的回覆不帶。測試在 `test_native_teams_typed_answer.py`。
+  2026-12-25（dev 測過，已隨第 77 版上 stage）：這種互動提問有選項時，回覆另帶 `question`（`notice`、`choices`），relay 在文字後送一張選項按鈕卡。按下走 `/teams-relay/v1/answers`，存好後回 `card: answered` 和問問題那個回合的回覆，之後的輪詢帶它的結果；答案的 request ID 含這次按下，所以別次按下同一個選項是已處理過，結果不會送兩次。沒有選項、群組、`busy` 的回覆不帶。測試在 `test_native_teams_typed_answer.py`。
   同日再改（[ADR-0020 補充](../../docs/adr/0020-pending-card-notify.md#one-card)）：請求帶 `X-FA-Relay-One-Card: 1` 時，`question` 多帶問題原文 `question`、`allow_freeform` 和整題的文字 `text`，回覆的 `text` 是空的，relay 把整題畫在一張卡上。
   按下後回覆多帶 `card_text`（「已送出你的回答：「…」。」，換行收成空格、最多 200 字），由 relay 寫在按下的卡片上，`text` 只剩那個回合接下來的回覆；告警與排程的提問沒有接下來的回覆，`text` 就是「已送出你的回答：「…」，助理會接著做。」（`card_only`）。打字回答沒有按下的卡，照舊由 `text` 說，接著要批准或又問一題時也一樣。
 - **不重用舊等待**：call 的 `tool_call_id` 是這個 runtime 自己的 `ask-user-<隨機>-<序號>`，不是 SDK tool call；
@@ -11254,8 +11254,8 @@ claim completion.」之後 Neal 連說三次「再試一次」，助理都說這
 - MCP 2025-06-18 `ToolAnnotations.readOnlyHint`：「If true, the tool does not modify its environment」
   （[schema.ts](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/schema/2025-06-18/schema.ts)、
   [Tools](https://modelcontextprotocol.io/specification/2025-06-18/server/tools)）。規格也說標註只是提示、不可信任的伺服器
-  給的不能拿來做決策；FA 只用它決定失敗文字，不影響授權、`require_approval` 或 HITL，而 Team MCP 伺服器屬 Team 自己的
-  信任範圍（[ADR-0006](../../docs/adr/0006-team-trust-boundary-grokbot-mode.md)）。
+  給的不能拿來做決策；FA 只用它決定失敗文字，以及能不能[補上漏填的訂閱](#fill-subscription)（2026-12-25 起），不影響授權、
+  `require_approval` 或 HITL，而 Team MCP 伺服器屬 Team 自己的信任範圍（[ADR-0006](../../docs/adr/0006-team-trust-boundary-grokbot-mode.md)）。
 - Foundry toolbox 會原樣帶出上游標註：dev `fa-team-team-one` 第 2 版的 `tools/list`（FA 用的 `2024-11-05` 初始化也一樣）中，
   `learn_v16___microsoft_docs_search` 帶 `{"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true}`；
   feed 兩個工具目前沒有 `annotations`（2026-10-07 本機唯讀讀取）。
@@ -15638,6 +15638,12 @@ ADR-0007 的原生回合沒有 job 或 assignment ticket，所以舊的 `read-sk
   - 2026-10-06 起，每個 toolbox 版本的 `tools/list` 結果與 MCP session 在 Hosted 程序內沿用；沒釘版本時 bind 每回合只讀一次目前的 `default_version`，見 [bind 工具清單快取](#bind-tool-list-cache)。
   - 同一個（SDK session、RID、`tool_call_id`）在 VM 程序內最多執行一次。重複呼叫時回原結果；內容不同就拒絕。被拒或結果不明的呼叫不會重送（session 404 的例外見 [bind 工具清單快取](#bind-tool-list-cache)）。
   - HTTP 4xx 或 JSON-RPC 參數／協定錯誤回 `NATIVE_CAPABILITY_REFUSED`；5xx、逾時、斷線或回應無效回 `NATIVE_CAPABILITY_UNKNOWN`。工具回 `isError` 時，當作資料交給模型。
+  - <a id="fill-subscription"></a>**漏填的 Azure 訂閱由 FA 補上**（2026-12-25，`_with_subscription`）：官方 Azure MCP 把 `subscription` 標成可以不填，但[用 HTTP 連時沒有預設值](https://github.com/microsoft/mcp/blob/main/servers/Azure.Mcp.Server/TROUBLESHOOTING.md)（12-25 讀），沒帶就回 400 `Missing Required options: --subscription`，同一次呼叫的資源 ID 已經寫著訂閱也一樣。
+    - 補的條件：工具標 `readOnlyHint=true`、不出卡（`never`）、`inputSchema` 有 `subscription`；模型沒填，但有一個參數以資源 ID 開頭（`/subscriptions/…`），而且整個呼叫只寫到這一個訂閱。
+    - 其他都照原樣送出：設成要批准的工具（主人在卡上看到什麼，就送什麼）、寫入、模型自己填了、沒有參數以資源 ID 開頭（只在文字中間提到不算）、寫到兩個以上或認不出來的訂閱。看的是執行那個回合的設定：出卡之後才改成 `never` 的工具，執行時也會補，補的就是卡上那個資源 ID 的訂閱。
+    - 前提是 `subscription` 指 Azure 訂閱，以資源 ID 開頭的參數就是要查的那個資源。到 12-25 的 30 天，dev 和 stage 的 Azure 工具裡這樣的參數只有 `resourceId`、`resource-id`、`resource`，都符合；`question`、`entity` 這類參數若寫成這樣也會照補。之後要開放的工具若不符合（例如拿資源 ID 指要用哪個子網路），先看這條合不合用。
+    - 放在 Hosted：這條路不經過 API；伺服器的 `AZURE_SUBSCRIPTION_ID` 在 HTTP 下不算數；toolbox 的官方說明頁（12-25 讀）沒寫可以替工具設預設參數。
+    - 模型寫的參數不變，所以紀錄裡仍看得到它漏填。次數見 [progress](../../docs/progress.md#subscription-1225)。
   - 預期使用 custom keys、project 或 agent identity 的 connection。原回合的 task 若有平台 call id，會比照官方範例轉送；per-user 的 OAuth／Entra 代理這裡沒有驗過。
 - **8765／onboarding**：依 kind 通用顯示。`mcp-toolbox` 會歸在「MCP」群組，選法和其他 entry 相同。
 - **部署前的控制面寫入（未執行，逐項要 Neal 批准）**：建立 project connection（custom keys `x-apikey`）、建立 toolbox `fa-org-tools`（MCP `server_label=WebIQ`、`require_approval=never`）、API 與 Hosted 同 build 部署並設定 `FA_CAPABILITY_TOOLBOX_ENTRIES=WebIQ`、8765 select。
@@ -15660,6 +15666,10 @@ ADR-0007 的原生回合沒有 job 或 assignment ticket，所以舊的 `read-sk
 
 #### Verified against（N5）
 
+- 2026-12-25 補上漏填的訂閱：程式基準 main `ba4ce72f`＋分支 `claude/project-thread-hjluf9`；已讀 `native_toolbox._tool_spec`／`_call_tool`／
+  `_session_post`、`m2_copilot._own_arguments`／`invoke`、`native_hitl_runtime` 的 `toolbox_approvals`。離線：`test_native_toolbox.py` 與
+  `test_native_toolbox_approval.py`（真 HITL API，`never`／`always` 各一）的 subscription 測項，要補的 4 項在舊程式上失敗、改後通過；
+  補的條件逐一拿掉，每一個都有測項變紅。dev 真的工具清單離線綁過：32 個 Azure 工具裡 31 個有 `subscription`，都是唯讀、`never`。沒有真 Hosted 回合。
 - 2026-10-22 WebIQ 只剩 toolbox：程式基準 origin/main `1c8bf3a8`＋分支 `neallee2012-webiq-toolbox-only`；已讀
   `behavior_capabilities.capture`／`check_selectable`、`behavior_native_capture._resolve_capture`、
   `behavior_capability_calls._entry`／`list_grant_tools`、`web_test_console/index.html` 設定頁的能力列與草稿；本機離線測項見上方
@@ -18398,7 +18408,11 @@ route；所有資料服務使用 fake transport，**不是 Azure、Memory 相容
   固定版 0.0.82 對 CDP 接上的瀏覽器標記 `ownership: "attached"`，結束時只斷線（`connectOverCDP` 的 close 只關連線），
   所以 SDK 停止後瀏覽器、分頁與登入都留著，下一回合接回同一個。啟動參數照 Playwright 原本為這個 build 在 Linux 的設定
   （`--no-sandbox` 等），只在 Playwright 用到時才開；瀏覽器已結束就用同一個 profile 重開，開不起來則退回 MCP 自己開
-  （Hosted log `FA_DESKTOP_BROWSER_UNAVAILABLE`）。關閉桌面（不含 desktop 的回合）會一起關瀏覽器，profile 留在磁碟。
+  （Hosted log `FA_DESKTOP_BROWSER_UNAVAILABLE`）。重開時舊分頁不帶回來（先刪 profile 的 `Default/Sessions`）；
+  cookie 和 localStorage 的登入會留著，只存在分頁裡（sessionStorage）的登入會跟著分頁消失。
+  Chromium 每次啟動會帶回全部舊分頁再加一個，但只載入其中約 20 個；Playwright 接上時要等每個分頁回應，
+  本機實測 22 個分頁接得上，23 個就 30 秒逾時（[紀錄](../../docs/progress.md#tabs-1225)）。
+  關閉桌面（不含 desktop 的回合）會一起關瀏覽器，profile 留在磁碟。
   本機以固定版 MCP 0.0.82＋Edge 實測：第一個 MCP 開頁並設 cookie 後結束，瀏覽器仍在、第二個 MCP 接回同一分頁且 cookie 仍在；
   加 `--isolated` 時兩者都消失。這是本機實測，不是 Hosted 證據。
 - 回合沒有此 grant（例如 Team 換成不含 desktop 的模板）時，關閉仍在執行的桌面。被關閉的桌面不會再啟動，

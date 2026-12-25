@@ -253,6 +253,9 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
    - 卡上的動作照舊只執行一次，工具、目標與參數要和卡上完全相同（`/authorize` 的比對與「已使用」紀錄不變）。
    - Hosted 在卡上的動作授權成功之後（`self.used`），這個回合其他要批准的呼叫，照告警回合的方式出新的 `detached` 卡，回給模型「已送出批准卡」。授權之前照舊回 409 `NATIVE_HITL_CARRY_ONLY`，所以模型一定先做完卡上的動作，才能提下一步。
    - 執行回合的兩段說明一起改：固定說明 `NativeRoutineTurnSource.suffix`（`native_routine_wire.py`，原本寫著 "no new card is raised"）與 `executor_content`（`native_detached_executor.py`）。新說法是「照卡上的工具與參數呼叫一次，再依這段對話接著處理；要批准的動作只用呼叫工具提出，不在文字裡請主人同意」。後半句是告警回合已有的規則，現在執行回合拿不到，12-14 模型才會在文字裡請主人同意。
+   - 2026-12-25 起，`executor_content` 多說兩件事（[紀錄](../progress.md#approved-reply-1225)）：
+     - 最後的回覆寫給誰看：「最後的回覆像傳簡訊給主人：結果怎樣、他要不要做什麼。」原本沒說，助理就照診斷報告的寫法回。
+     - 告警有沒有人追蹤：「這則告警有沒有解除由 FA 追蹤，結果會自動通知主人，不用你查。」只在事件已經開著（或告警回合一結束就確定會開）、結案通知也送得到主人的 Teams 時才加，由 API 判斷（`card_followed`），不讓助理猜。
    - API 的 `_submission`（`native_detached_executor.py`）讓執行回合出的卡也能開執行回合：沿用那個執行回合的 `routine`，`executes` 換成新卡。原本這種卡會回 409 `NATIVE_ROUTINE_INVALID`，按了允許也不會執行。新回合的 request ID 照舊由卡片決定。
    - 不用批准的動作照常直接跑。要不要批准由 Team 規則與 toolbox 的 `require_approval` 決定，不看讀或寫，所以只讀的 `runCommand` 照舊要卡。
    - 這是通用功能，排程卡的執行回合一樣接著做。

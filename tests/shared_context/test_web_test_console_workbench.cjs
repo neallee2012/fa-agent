@@ -8877,12 +8877,15 @@ test("a stopped native turn says it stopped and may have acted, also after 更�
 });
 
 // Kimi on dev (2026-11-29) ended a tool turn with no text; Hosted now saves it as unknown with NATIVE_REPLY_EMPTY.
-test("a native turn whose model gave no text says so instead of an uncertain result",async()=>{
+for(const [code,text] of [
+  ["NATIVE_REPLY_EMPTY","模型這次沒有給出文字回覆。過程中可能已經用了工具，助理不會記得這次的結果；請先確認，再決定要不要再問一次。"],
+  ["NATIVE_MODEL_OUTPUT_LIMIT","助理寫回覆時停不下來，系統把它停掉了，所以沒有回覆。停掉之前做完的動作仍然有效；請先看處理過程確認做到哪裡，再決定要不要重來。"],
+])test(`a native turn without a reply says why instead of an uncertain result: ${code}`,async()=>{
   const data=nativeChat("started"),task=data.tasks[0];
-  task.native_receipt={...task.native_receipt,status:"unknown",failure_code:"NATIVE_REPLY_EMPTY"};
+  task.native_receipt={...task.native_receipt,status:"unknown",failure_code:code};
   task.status.data.state=data.composer.conversation.turns[0].state="unknown";task.actions.cancel=action(false);
   const ui=await open(data);
-  assert.equal(turnNode(ui).children[3].textContent,"模型這次沒有給出文字回覆。過程中可能已經用了工具，助理不會記得這次的結果；請先確認，再決定要不要再問一次。");
+  assert.equal(turnNode(ui).children[3].textContent,text);
   assert.match(inlineProcessing(ui).children[0].textContent,/^模型沒有給出回覆/);
   assert.equal(ui.calls.some(call=>call.method==="POST"),false);
 });

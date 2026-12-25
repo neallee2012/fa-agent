@@ -46,8 +46,9 @@ def body(**values):
     return {"model": MODEL, "input": [{"role": "user", "content": "hi"}], "stream": True, "store": True, **values}
 
 
-async def send(sender, payload):
-    response = await sender.send(httpx.Request("POST", "https://api.offline.invalid/model", json=payload))
+async def send(sender, payload, **extensions):
+    response = await sender.send(httpx.Request("POST", "https://api.offline.invalid/model", json=payload,
+                                               extensions=extensions))
     return b"".join([chunk async for chunk in response.aiter_bytes()])
 
 
@@ -373,6 +374,38 @@ def test_only_a_refusal_before_output_turns_an_unknown_turn_into_a_resendable_on
     assert native_failure_code(RuntimeError("halted"), ran) == "NATIVE_TURN_UNKNOWN"
     assert native_failure_code(unknown, ran) == "ASSISTANT_MODEL_OUTCOME_UNKNOWN"
     assert native_failure_code(RuntimeError("halted"), None) == "NATIVE_TURN_UNKNOWN"
+
+
+def test_an_answer_cut_at_its_output_limit_names_the_turn_and_no_request_follows_it():
+    from shared_context.native_sdk import native_failure_code
+
+    def ending(reason):
+        return b"data: " + json.dumps({"type": "response.incomplete", "response": {
+            "incomplete_details": {"reason": reason}, "usage": {"input_tokens": 5, "output_tokens": 9}}}).encode() + b"\n\n"
+
+    # The first three are the command reviewer's, a subagent's and a compaction's: their cut answers are not the turn's.
+    side = [{"fa_model_purpose": "review"}, {"fa_delegation": object()}, {"fa_compaction": True}]
+    replies = [*[ending("max_output_tokens")] * 3, ending("content_filter"), completed(5, 3),
+               ending("max_output_tokens")]
+    transport = httpx.MockTransport(lambda request: httpx.Response(
+        200, headers={"content-type": "text/event-stream"}, content=replies.pop(0)))
+    sender = direct.DirectResponses(URL, lambda: TOKEN, MODEL, transport=transport)
+    codes = []
+    for n in range(6):
+        asyncio.run(send(sender, body(n=n), **(side[n] if n < 3 else {})))
+        codes.append(native_failure_code(RuntimeError("halted"), sender))
+    assert codes == ["NATIVE_TURN_UNKNOWN"] * 5 + ["NATIVE_MODEL_OUTPUT_LIMIT"]
+    with pytest.raises(Problem) as refused:
+        asyncio.run(send(sender, body(n=6)))
+    assert refused.value.body["error"]["code"] == "NATIVE_MODEL_OUTPUT_LIMIT" and sender.usage().usage[0].requests == 6
+    # The pinned runtime runs a finished call of the cut answer and goes on; an unfinished one never runs.
+    for status, cut in (("completed", False), ("incomplete", True)):
+        call = {"type": "response.output_item.done", "item": {"type": "function_call", "status": status}}
+        assert direct.output_cut(b"data: " + json.dumps(call).encode() + b"\n\n" + ending("max_output_tokens")) is cut
+    call = b'data: {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0}]}}]}\n\n'
+    assert not direct.output_cut(call + b'data: {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}\n\n')
+    assert direct.output_cut(b'data: {"choices": [{"index": 0, "delta": {}, "finish_reason": "length"}]}\n\n')
+    assert not direct.output_cut(b'data: {"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}\n\n')
 
 
 def test_a_provider_refusal_reaches_the_public_steps_as_fixed_identifiers_only():

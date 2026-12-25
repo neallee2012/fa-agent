@@ -27,7 +27,7 @@ B ：（搜尋天氣，把結果回報給 A）
 A ：（被 B 的回報喚醒，在原對話整理天氣和運動建議給你）
 ```
 
-**需要什麼。** 一個 Azure 訂閱，你在上面能建立資源和角色指派（Owner 最簡單）；一個有 Foundry Hosted Agents 的區域，以及你要用的模型 quota；一個 Entra 租用戶：你要能註冊 app，另外要替 Team 主人建立委派授權：你有 Cloud Application Administrator 以上的角色時 hook 直接建，沒有時 hook 寫出檔案交給管理員做（你不是管理員也能部署）；Team 主人的 Entra 帳號。助理用的是你在 Foundry 部署的模型（BYOK），所以不需要 GitHub 帳號或 GitHub Copilot 訂閱。完整條件和步驟見下方「部署到你的 Azure」。
+**需要什麼。** 一個 Azure 訂閱，你在上面能建立資源和角色指派（Owner 最簡單）；一個有 Foundry Hosted Agents 的區域，以及你要用的模型 quota；一個 Entra 租用戶：你要能註冊 app，另外要替 Team 主人建立委派授權：hook 先用你的帳號建，被 Entra 拒絕時才寫出檔案交給管理員做（你不是管理員也能部署）；Team 主人的 Entra 帳號。助理用的是你在 Foundry 部署的模型（BYOK），所以不需要 GitHub 帳號或 GitHub Copilot 訂閱。完整條件和步驟見下方「部署到你的 Azure」。
 
 **費用。** 每位助理的 VM 運作時約 US$0.25／小時，閒置回收後不計；常駐的工作台約 US$5.83／月，API 等其他資源另計。作者環境的估算見下方「費用參考」，實際以你的帳單為準。
 
@@ -85,7 +85,7 @@ Container App      Container App              每位助理一台 VM
 
 - **你（部署的人）**：azd 1.32.0 以上、Azure CLI、Python 3.11 以上、git 和正在執行的 Docker，Windows 另需 PowerShell 7。`az` 和 `azd` 用同一個使用者帳號登入。建議你就是 Team 主人；不是的話，後半段要由主人登入接手。
 - **訂閱 Owner**：你在訂閱上要有 Owner，或 Contributor 加 User Access Administrator。訂閱要註冊 9 個 resource provider 和 1 個 feature（名稱與 `az` 指令見 [deploy/azd/README.md](deploy/azd/README.md#register-providers)）；preprovision hook 只檢查、不會替你註冊。
-- **Entra 權限**：允許你註冊 app。Team 主人一人的 3 筆委派授權，你能建（Cloud Application Administrator、Application Administrator 或 Global Administrator）時由 hook 直接建好；不能建時 hook 把請求寫成給管理員的檔案（`.azure/<env>/fa/admin-consent/`），管理員做完後你再接續。
+- **Entra 權限**：允許你註冊 app。Team 主人一人的 3 筆委派授權，hook 先用你的帳號建。你有 Cloud Application Administrator、Application Administrator 或 Global Administrator，或你就是主人而且租用戶允許使用者自行同意時會成功；被 Entra 拒絕時，hook 把請求寫成給管理員的檔案（`.azure/<env>/fa/admin-consent/`），管理員做完後你再接續。
 
 不需要 Microsoft Teams、Work IQ 或 GitHub。`azd up` 完成時 connector 是關的，之後要加工具見 [擴充](#extending)。要接 Teams 與 SRE 告警，照[客戶上線手冊](docs/customer-onboarding.md)。
 
@@ -223,7 +223,7 @@ cd .\src\fa-shared-context-poc
 - **MCP server。** 用金鑰（header）驗證的遠端 MCP，由 Team 主人在「Agent Team 設定」→ Team MCP 加入，不用改程式；再到助理 ⚙ →「MCP」打開。要在助理 VM 裡跑本機（stdio）MCP，就在 [`tool_catalog/`](src/fa-shared-context-poc/tool_catalog) 加一個 JSON，把執行檔裝進 Hosted 映像，再 `azd deploy`。
 - **Skills。** 在「Agent Team 設定」→ Team Skills 寫草稿，Team 主人批准指定版本才生效；改內容就寫新版，舊版保留。再到助理 ⚙ →「Skills」選用。工作台沒有寫 SOP 的入口，流程寫成 skill 即可。角色在按「＋」新增助理時填寫；azd 新環境預設就會備好「＋」需要的權限；若用 `azd env set FA_ENABLE_AGENT_ONBOARDING false` 關掉，新助理會缺少執行需要的設定和權限。
 - **Plugin。** FA 沒有 plugin 機制。助理 ⚙ 裡的「Plugins」分頁是 FA 內建能力（桌面、shell、交辦等）的開關，不能安裝新的。
-- **Connector 是選用的。** `azd up` 不需要 Teams、Work IQ 或 GitHub，完成時 connector 是關的，Team MCP 是開的。可選的有 Microsoft Teams（經 Work IQ）、Azure Resource Manager 和 GitHub，各要自備 app（前兩種是 Entra app，GitHub 是 GitHub App）並用 `azd env set` 設它的 client ID（見[選用設定](deploy/azd/README.md)）；這個 azd 設定還沒在新環境實跑過。
+- **Connector 是選用的。** `azd up` 不需要 Teams、Work IQ 或 GitHub，完成時 connector 是關的，Team MCP 是開的。可選的有 Microsoft Teams（經 Work IQ）、Azure Resource Manager 和 GitHub，各要自備 app（前兩種是 Entra app，GitHub 是 GitHub App）並用 `azd env set` 設它的 client ID（見[選用設定](deploy/azd/README.md)）；Azure Resource Manager 的設定在全新環境跑過兩次，另外兩種還沒跑過。
 - **加自己的 connector。** 金鑰驗證的服務直接用 Team MCP。Entra OAuth 的服務要在 [`connector_registry.py`](src/fa-shared-context-poc/shared_context/connector_registry.py) 加一筆 `ConnectorRef`，只改設定不行。這條路還沒有人實際做過。
 
 <a id="in-development"></a>
@@ -232,7 +232,7 @@ cd .\src\fa-shared-context-poc
 下面的功能已經有程式，但還沒在每個環境驗收，`azd up` 也不會替你打開。
 
 - **Microsoft Teams connector（經 Work IQ MCP）。** 助理能讀 Teams 的聊天和頻道訊息，也能代你發訊息；發訊息預設每次都要你在批准卡上按允許。已在作者的測試環境用真人走過，`azd up` 建的環境預設關閉。步驟見 [開啟 Teams connector](docs/extending.md#開啟-teams-connector)，驗收到哪裡見 [驗收紀錄](docs/extending.md#connector-acceptance)。
-- **在 Teams 裡和助理對話（Teams relay）。** 在 Teams 直接傳訊息給助理，助理在自己的 VM 跑回合並把回覆送回 Teams；需要批准時按卡片上的「允許」或「拒絕」，輸入 `/foundry_new_preview` 開新對話，都已在作者的測試環境從 Teams 實測。超過約 110 秒才完成的回覆，會附在你下一則訊息的回覆裡（「先前的回覆（剛完成）：」，開了新對話也一樣），通常只附一次；萬一無法確認 relay 收到，寧可之後再附一次也不遺失。這部分只有程式與離線測試，還沒部署。預備環境沒開，也還沒有部署腳本；設計、限制和步驟見 [Teams 對話設計](docs/teams-chat-design.md) 與 [relay 說明](src/fa-teams-relay/README.md)，實測紀錄見 progress 的[對話](docs/progress.md#teams-relay-observed-1011)和[按鈕批准](docs/progress.md#teams-routine-dev-1215)。
+- **在 Teams 裡和助理對話（Teams relay）。** 在 Teams 直接傳訊息給助理，助理在自己的 VM 跑回合並把回覆送回 Teams；需要批准時按卡片上的「允許」或「拒絕」，輸入 `/foundry_new_preview` 開新對話，都已在作者的測試環境從 Teams 實測。超過約 110 秒才完成的回覆，會附在你下一則訊息的回覆裡（「先前的回覆（剛完成）：」，開了新對話也一樣），通常只附一次；萬一無法確認 relay 收到，寧可之後再附一次也不遺失。用 `azd` 安裝時設 `FA_ENABLE_TEAMS=1` 就會一起建好（見[接上 Teams](deploy/azd/README.md#teams)）。設計、限制和步驟見 [Teams 對話設計](docs/teams-chat-design.md) 與 [relay 說明](src/fa-teams-relay/README.md)，實測紀錄見 progress 的[對話](docs/progress.md#teams-relay-observed-1011)和[按鈕批准](docs/progress.md#teams-routine-dev-1215)。
 - **GitHub connector。** 還在設計，程式裡沒有。見 [connector 設計](docs/connector-design.md#分階段)。
 
 ## 文件

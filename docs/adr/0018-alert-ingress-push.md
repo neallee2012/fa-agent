@@ -123,7 +123,7 @@ API **不從 payload 猜** Team 或 Agent（告警名稱、標籤、`customPrope
 ### 6. private 模式收不收得到
 
 - 官方：webhook 端點「must also be publicly accessible」；action group 只有 Event Hubs 支援 Private Link 與 network security perimeter [文件]。
-- ADR-0010 的 `private` 模式：Foundry 入站私有，但**工作台與 API 留在公網（Entra）** [原始碼／文件，`0010-azd-private-network-option.md:16,486`]。所以照設計，stage 轉 private 後 API 仍可從公網到達，webhook 應該收得到 [推論，**待驗**]。
+- ADR-0010 的 `private` 模式：Foundry 入站私有，但**工作台與 API 留在公網（Entra）** [原始碼／文件，`0010-azd-private-network-option.md:16,486`]。所以照設計，stage 轉 private 後 API 仍可從公網到達，webhook 應該收得到 [推論；2026-12-25 在 `private` 測試環境[確認收得到](../progress.md#onboarding-private-1225)]。
 - 之後若做全內網的 `isolated`，webhook 一定收不到；那時要改用 Event Hubs（action group 唯一支援 Private Link 的動作）加內網消費者，或改用拉取式。
 - Azure 提供 `ActionGroup` service tag（入站用、不分區域）[文件，`service-tags-overview`]。Container Apps ingress 的 IP 限制能不能直接用 service tag，沒有查 [待驗]；不能的話要自己維護 IP 清單，第一版不做 IP 限制，靠 token。
 

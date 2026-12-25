@@ -60,7 +60,7 @@ azd 本體的已證實行為（官方文件；第 3 點另外在本機 azd 1.32.
 | `FA_ENABLE_MEMORY` | `true` | 建 Memory Store 並開私人／Team 記憶旗標（同 stage）；私人記憶與 Team note 由助理 VM 直接讀寫（[ADR-0006](adr/0006-team-trust-boundary-grokbot-mode.md) 的已知例外） |
 | `FA_ENABLE_TEAM_MCP_CONNECTIONS` | `true` | API 身分 project 範圍 Contributor，Team MCP 可新增含金鑰 connection（同 stage） |
 | `FA_CONNECTOR_ARM_CLIENT_ID`／`FA_CONNECTOR_TEAMS_CLIENT_ID`／`FA_CONNECTOR_GITHUB_CLIENT_ID` | 空 | connector 用的 OAuth app 的 client ID；設了任何一個就開啟 Connectors 頁（只放 client ID，不放 secret） |
-| `FA_ENABLE_SRE` | 空（關） | `1` 時開告警入口、分離批准卡，並建告警專用的 Entra app（[說明](../deploy/azd/README.md#enable-sre)；只做過離線測試） |
+| `FA_ENABLE_SRE` | 空（關） | `1` 時開告警入口、分離批准卡，並建告警專用的 Entra app（[說明](../deploy/azd/README.md#enable-sre)；在兩個全新環境跑過） |
 | `FA_HOSTED_IDLE_TIMEOUT_SECONDS` | `3600` | 同 stage |
 
 **Bicep output（`azd provision` 自動寫回）**：RG、Foundry account／project 名稱、project endpoint 與 ARM ID、
@@ -148,7 +148,7 @@ ACR、CAE、API UAMI（名稱／client ID／principal ID）、Table／備份 sto
 |---|---|
 | 工作台真人驗收（原 17） | 要真人登入送訊息，以 receipt `completed` 為準；HTTP 200 不算 |
 | Provider／feature 註冊、quota 申請 | 這些會改訂閱，preflight 只列出缺什麼和指令 |
-| 沒有管理員權限時的 consent | `oauth2PermissionGrant` 要 `DelegatedPermissionGrant.ReadWrite.All`（管理員角色）。部署者有這類角色時 hook 直接建，不需要這一步；沒有時 hook 寫出 3 個只給主人的 grant body 與指令（`.azure/<env>/fa/admin-consent/`），管理員照做，部署停在第一次 session 前等它。完整的事前準備與分工見 [README 事前準備](../deploy/azd/README.md#prerequisites)，`fa_azd.py prereq` 唯讀檢查 |
+| 沒有管理員權限時的 consent | hook 先用部署者的帳號建 `oauth2PermissionGrant`。部署者有 Cloud Application Administrator 以上的角色，或他就是主人而且租用戶允許使用者自行同意時會成功，不需要這一步；被 Entra 拒絕時，hook 寫出 3 個只給主人的 grant body 與指令（`.azure/<env>/fa/admin-consent/`），管理員照做，部署停在第一次 session 前等它。完整的事前準備與分工見 [README 事前準備](../deploy/azd/README.md#prerequisites)，`fa_azd.py prereq` 唯讀檢查 |
 | Feed reader MCP | 需要另一把簽章金鑰；新環境預設不建 |
 | 第二位使用者 | ADR-0006 一 Team 一主人（G1） |
 

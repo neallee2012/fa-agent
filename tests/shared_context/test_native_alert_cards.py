@@ -11,8 +11,11 @@ import pytest
 
 from shared_context.behavior_native_turn_wire import NativeReceipt
 from shared_context.native_alert_watch import WINDOW_ENV, AlertWatch, card_fate, card_step
-from shared_context.native_detached_executor import EXECUTOR_ENV
-from shared_context.native_hitl_wire import NativeHitlApprovalReference, NativeHitlAuthorize, NativeHitlCall
+from shared_context.native_detached_executor import EXECUTOR_ENV, executor_content
+from shared_context.native_hitl_wire import (
+    NativeHitlApprovalReference, NativeHitlAuthorize, NativeHitlCall, NativeHitlClose,
+)
+from conftest import InMemoryRepository
 from relay_source import relay_source
 from test_native_alert_ingress import alert, bind, post
 from test_native_alert_result_notice import START, notified, texts
@@ -74,20 +77,20 @@ def carry(case, turn, card, call_id):
         headers=case.agent_headers)
 
 
-def executed(case, turn, card, status="completed"):
-    """The owner allows ``card``; its executor turn carries it and ends ``status``."""
+def executed(case, turn, card, *ending):
+    """The owner allows ``card``; its executor turn carries it and ends as ``ending`` says (``ended``)."""
     allow(case, card)
     response = carry(case, turn, card, "exec-" + card["call_id"])
     assert response.status_code == 200, response.text
-    ended(case, executor_rid(case, turn, card), status)
+    ended(case, executor_rid(case, turn, card), *ending)
 
 
-def ended(case, rid, status="completed"):
+def ended(case, rid, status="completed", code="NATIVE_TURN_UNKNOWN"):
     if status == "completed":
         case.remote.completed(rid)
     else:
         case.remote.records[rid] = NativeReceipt.model_validate({
-            **case.remote.records[rid].model_dump(), "status": "unknown", "failure_code": "NATIVE_TURN_UNKNOWN"})
+            **case.remote.records[rid].model_dump(), "status": "unknown", "failure_code": code})
     case.clock.tick()
     case.clock.tick()
 
@@ -122,6 +125,32 @@ def told(case):
 
 def ran(arguments=ARGUMENTS):
     return {"tool": "execute_resource_action", "target": "mcp-toolbox/execute_resource_action", "arguments": arguments}
+
+
+@pytest.mark.parametrize("when, told", [
+    ("incident open", True), ("alert turn running", True), ("another alert open", False), ("no relay", False),
+    ("no chat", False), ("chat unreadable", False)])
+def test_the_approved_steps_message_promises_the_alerts_end_only_when_fa_will_tell_the_owner(carded, when, told):
+    case = carded
+    if when == "another alert open":  # its card still waits; this alert gets no incident if that card runs first
+        binding_id = raised(case, STOP_VM)[0]
+    else:
+        binding_id = bind(case)["binding"]["binding_id"]
+    rid = post(case, binding_id, alert(alert_id="alert-2")).json()["request_id"]
+    turn = case.remote.records[rid]
+    action = card_command(case, turn, None, "call-1").action
+    card = raise_card(case, turn, None, "call-1")
+    if when not in {"alert turn running", "another alert open"}:
+        case.remote.completed(rid)
+        case.clock.tick()
+    if when == "no relay":
+        case.clock.alerts.result_notice.relays = {}
+    if when in {"no chat", "chat unreadable"}:  # the owner never wrote to the Teams bot; or that cannot be read
+        case.clock.alerts.result_notice.records = InMemoryRepository() if when == "no chat" else None
+    allow(case, card)
+    sent = case.remote.records[executor_rid(case, turn, card)].command.content
+    assert "最後的回覆像傳簡訊給主人" in sent and ("由 FA 追蹤" in sent) == told
+    assert (sent == executor_content(action)) == told  # /pending measures the longest message
 
 
 def test_a_card_that_ran_starts_the_wait_for_azure_monitor_and_closes_the_incidents_other_card(carded):
@@ -267,6 +296,40 @@ def test_an_executor_turn_of_unknown_outcome_hands_the_incident_to_the_owner(car
     [close_out] = told(case)
     assert close_out["text"].endswith("\n\n解除：還沒收到告警解除的通知\n\n處置")
     assert close_out["steps"] == [{**ran(), "uncertain": True}]
+
+
+def test_an_executor_turn_that_only_lost_its_reply_to_the_output_limit_still_waits_for_azure_monitor(carded):
+    # 2026-12-25: the approved start had run, yet the owner read "沒有做完" and a close-out that asked them to act.
+    case = carded
+    binding_id, turn, (start,) = raised(case, None)
+    executed(case, turn, start, "unknown", "NATIVE_MODEL_OUTPUT_LIMIT")
+    assert saved(case, binding_id).state == "verifying"
+    told_owner = [text for text in texts(case) if "你批准的動作已經執行過了" in text]
+    assert len(told_owner) == 1 and not close_outs(case)
+    assert not any("沒有做完" in text for text in texts(case))
+
+
+def test_an_output_limit_after_a_call_of_unknown_effect_never_says_it_ran(carded):
+    case = carded
+    binding_id, turn, (start,) = raised(case, None)
+    allow(case, start)
+    assert carry(case, turn, start, "exec-call-0").status_code == 200
+    close = NativeHitlClose(request_id="close-unknown", pending_id=start["pending_id"],
+                            pending_digest=start["pending_digest"], status="effect_unknown")
+    closed = case.client.post(HITL + "/observations", json=close.model_dump(mode="json"), headers=case.agent_headers)
+    assert closed.status_code == 200, closed.text
+    ended(case, executor_rid(case, turn, start), "unknown", "NATIVE_MODEL_OUTPUT_LIMIT")
+    assert saved(case, binding_id).state == "escalated"
+    assert not any("已經執行過了" in text for text in texts(case))
+
+
+def test_an_output_limit_before_the_card_was_carried_never_says_it_ran(carded):
+    case = carded
+    binding_id, turn, (start,) = raised(case, None)
+    allow(case, start)
+    ended(case, executor_rid(case, turn, start), "unknown", "NATIVE_MODEL_OUTPUT_LIMIT")
+    assert saved(case, binding_id).state == "not_run"
+    assert not any("已經執行過了" in text for text in texts(case))
 
 
 def test_one_card_ran_and_one_of_unknown_effect_go_to_the_owner_naming_both(carded):
