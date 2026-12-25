@@ -15,14 +15,14 @@ from microsoft_agents.activity import Activity
 from starlette.testclient import TestClient
 
 from test_teams_relay import (  # fixture
-    API, AUDIENCE, CHAT, GROUP, OWNER, TENANT, TYPED, Clock, Connector, Credential, FakeApi,
+    API, AUDIENCE, CHAT, GROUP, NO_NEWS, OWNER, TENANT, Clock, Connector, Credential, FakeApi,
                               card_buttons, card_lines, chat, decided, relay_main)
 from test_teams_relay_notify import Teams
 
 OTHER_USER = "0e0e0e0e-0000-4000-8000-0000000000cc"
 CARD_MESSAGE = "card-msg-1"
 ALLOWED = ["✅ 已允許（代碼 123456）"]
-WORKING_LINES = ["處理中…（代碼 123456）", TYPED]
+WORKING_LINES = ["處理中…（代碼 123456）", NO_NEWS]
 
 
 # The /decisions body of the 「允許」 press of invoke_body(): the same for its Action.Submit fallback.
@@ -120,7 +120,7 @@ def test_an_invoke_with_any_other_data_sends_nothing(host, change):
     assert case.fake.posts == []
 
 
-def test_a_press_the_api_refused_keeps_processing_and_the_typed_line_without_buttons(host):
+def test_a_press_the_api_refused_keeps_processing_without_buttons(host):
     case = host(decided(None, "這個助理只回應它的主人。", "refused"))
     body = case.press(invoke_body(), user=OTHER_USER).json()
     assert lines(body["value"]) == WORKING_LINES and "actions" not in body["value"]
@@ -153,7 +153,7 @@ def test_any_failure_inside_the_handler_still_answers_200_with_a_card(host, monk
     case = host(decided("allowed", "unused"))
     response = case.press(invoke_body())
     assert response.status_code == 200 and response.json()["statusCode"] == 200
-    assert lines(response.json()["value"]) == [relay_main.UNCONFIRMED, TYPED]
+    assert lines(response.json()["value"]) == [relay_main.UNCONFIRMED]
     assert "FA_RELAY_INVOKE_FAILED error=RuntimeError" in capsys.readouterr().out
     group = case.press(invoke_body(kind="groupChat", conversation=GROUP)).json()
     assert group["statusCode"] == 200 and group["value"] == relay_main.UNCONFIRMED
@@ -290,6 +290,7 @@ def start(api, board, bot, body, user=OWNER):
 async def drain(board):
     while board.tasks:
         await asyncio.gather(*board.tasks)
+        await asyncio.sleep(0)  # a done task leaves the board in a callback, which gathering done tasks never lets run
 
 
 def test_what_the_card_was_to_say_is_sent_when_teams_does_not_take_the_card(direct):
@@ -659,7 +660,7 @@ def test_another_code_on_a_decided_card_shows_its_own_outcome_not_that_decision(
     case = host(decided("allowed", "好。"), decided(card, "unused"))
     case.press(invoke_body(activity="inv-1"))
     assert lines(case.press(invoke_body(code="654321", activity="inv-2")).json()["value"]) == [
-        "處理中…（代碼 654321）", TYPED.replace("123456", "654321")]
+        "處理中…（代碼 654321）", NO_NEWS]
     assert [post[1]["code"] for post in case.fake.posts] == ["123456", "654321"]
     assert [card_lines(update) for update in case.connector.updates] == [ALLOWED, [shown]]
 
@@ -680,7 +681,7 @@ def test_a_press_landing_as_a_failed_decision_ends_gets_the_buttons_back_not_pro
         await drain(board)
         assert lines(first_answers[0].body["value"]) == WORKING_LINES
         content = second_answers[0].body["value"]
-        assert lines(content) == ["代碼 123456：請按「允許」或「拒絕」。", TYPED] and len(content["actions"]) == 2
+        assert lines(content) == ["請按「允許」或「拒絕」（代碼 123456）。"] and len(content["actions"]) == 2
         [update] = bot.updates
         assert len(card_buttons(update)) == 2 and bot.sent == []
 

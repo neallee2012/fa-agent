@@ -37,12 +37,13 @@ class FakeApi:
     """The FA API route: answers each POST with the next scripted reply (the last one repeats); None drops it."""
 
     def __init__(self, *replies):
-        self.replies, self.posts, self.paths, self.acks, self.steps = list(replies), [], [], [], []
+        self.replies, self.posts, self.paths, self.acks, self.steps, self.one_cards = list(replies), [], [], [], [], []
 
     def __call__(self, request):
         self.paths.append(request.url.path)
         self.acks.append(request.headers.get_list("x-fa-relay-ack"))
         self.steps.append(request.headers.get_list("x-fa-relay-steps"))
+        self.one_cards.append(request.headers.get_list("x-fa-relay-one-card"))
         self.posts.append((request.headers["authorization"], json.loads(request.content)))
         reply = self.replies[0] if len(self.replies) == 1 else self.replies.pop(0)
         if reply is None:
@@ -554,7 +555,7 @@ def test_every_request_from_a_one_to_one_chat_says_the_relay_acknowledges(chat):
     decision = chat((200, {"state": "failed", "text": "這張卡已經過期，沒有生效。還需要的話，請在這裡寫出要做什麼。"}))
     decision.say("允許 123456")
     assert case.fake.acks == [["1"]] * 3 and decision.fake.acks == [["1"]]
-    assert case.fake.steps == case.fake.acks and decision.fake.steps == decision.fake.acks
+    assert all(fake.steps == fake.one_cards == fake.acks for fake in (case.fake, decision.fake))
 
 
 def test_at_the_wait_bound_the_relay_shows_the_apis_own_running_text(chat):
@@ -574,7 +575,7 @@ def test_only_a_personal_chat_says_the_relay_acknowledges(chat, conversation, ki
     decision = chat((200, {"state": "failed", "text": "這張卡已經過期，沒有生效。還需要的話，請在這裡寫出要做什麼。"}))
     decision.say("允許 123456", conversation=conversation, kind=kind)
     assert case.fake.acks == [[], []] and decision.fake.acks == [[]]
-    assert case.fake.steps == case.fake.acks and decision.fake.steps == decision.fake.acks
+    assert all(fake.steps == fake.one_cards == fake.acks for fake in (case.fake, decision.fake))
 
 
 # ADR-0020 §1: what a proactive send needs, in the SDK reference's JSON names, and nothing else.
@@ -643,7 +644,7 @@ def press(choice="allow_once", code="123456", **extra):
     return {"fa_choice": choice, "code": code, **extra}
 
 
-TYPED = "也可以回覆「允許 123456」或「拒絕 123456」。"
+NO_NEWS = "如果一直沒有更新，請到工作台查看。"
 
 
 def card_lines(update):
@@ -723,7 +724,7 @@ def test_the_pressed_card_loses_its_buttons_at_once_and_then_shows_what_the_api_
     assert case.say(None, value=press(), reply_to=CARD_MESSAGE) == "已拒絕，這一步沒有執行。"
     working, final = case.connector.updates
     assert working.id == final.id == CARD_MESSAGE
-    assert card_lines(working) == ["處理中…（代碼 123456）", TYPED] and card_buttons(working) == []
+    assert card_lines(working) == ["處理中…（代碼 123456）", NO_NEWS] and card_buttons(working) == []
     assert card_lines(final) == [line] and card_buttons(final) == []
 
 
@@ -740,7 +741,7 @@ def test_a_press_that_decided_nothing_gives_the_card_its_buttons_back(chat, repl
     final = case.connector.updates[-1]
     assert final.id == CARD_MESSAGE
     assert card_buttons(final) == [("允許", press("allow_once")), ("拒絕", press("deny"))]
-    assert TYPED in card_lines(final)
+    assert card_lines(final) == ["請按「允許」或「拒絕」（代碼 123456）。"]
 
 
 def test_a_card_decided_while_its_turn_still_runs_shows_decided_at_the_first_poll_and_only_once(chat):
@@ -748,7 +749,7 @@ def test_a_card_decided_while_its_turn_still_runs_shows_decided_at_the_first_pol
     assert case.say(None, value=press(), reply_to=CARD_MESSAGE) == STILL_RUNNING
     assert len(case.fake.posts) == POLLS
     assert [card_lines(update) for update in case.connector.updates] == [
-        ["處理中…（代碼 123456）", TYPED], ["✅ 已允許（代碼 123456）"]]
+        ["處理中…（代碼 123456）", NO_NEWS], ["✅ 已允許（代碼 123456）"]]
     assert case.connector.at == [1000.0, 1000.0]
 
 
@@ -758,7 +759,7 @@ def test_a_decided_card_that_failed_to_show_while_running_is_shown_again_at_the_
     case.connector.script = [None, "fail", "fail"]
     assert case.say(None, value=press(), reply_to=CARD_MESSAGE) == "好。"
     assert [card_lines(update) for update in case.connector.updates] == [
-        ["處理中…（代碼 123456）", TYPED], ["✅ 已允許（代碼 123456）"]]
+        ["處理中…（代碼 123456）", NO_NEWS], ["✅ 已允許（代碼 123456）"]]
 
 
 @pytest.mark.parametrize("later", [
@@ -771,7 +772,7 @@ def test_a_confirmed_card_state_sticks_through_later_polls_without_it(chat, late
     text = case.say(None, value=press(), reply_to=CARD_MESSAGE)
     assert text != UNCONFIRMED
     assert [card_lines(update) for update in case.connector.updates] == [
-        ["處理中…（代碼 123456）", TYPED], ["✅ 已允許（代碼 123456）"]]
+        ["處理中…（代碼 123456）", NO_NEWS], ["✅ 已允許（代碼 123456）"]]
     assert all(card_buttons(update) == [] for update in case.connector.updates)
 
 
@@ -790,11 +791,11 @@ def test_the_processing_card_bound_is_short_and_the_decided_card_bound_is_short_
     assert relay_main.WORKING_SECONDS <= 5 and relay_main.UPDATE_SECONDS <= 10
 
 
-def test_a_press_the_api_refused_leaves_the_card_at_processing_with_its_typed_line(chat, capsys):
+def test_a_press_the_api_refused_leaves_the_card_at_processing_without_buttons(chat, capsys):
     case = chat(decided(None, "這個助理只回應它的主人。", "refused"))
     assert case.say(None, value=press("deny"), reply_to=CARD_MESSAGE) == "這個助理只回應它的主人。"
     [working] = case.connector.updates
-    assert card_lines(working) == ["處理中…（代碼 123456）", TYPED] and card_buttons(working) == []
+    assert card_lines(working) == ["處理中…（代碼 123456）", NO_NEWS] and card_buttons(working) == []
     assert "FA_RELAY_CARD_REFUSED" in capsys.readouterr().out
 
 

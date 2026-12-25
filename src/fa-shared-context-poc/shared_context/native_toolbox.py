@@ -263,11 +263,21 @@ def _read_only(grant, tool) -> bool:
     return isinstance(annotations, dict) and annotations.get("readOnlyHint") is True
 
 
-def _tool_note(grant, raw):
-    """A connector entry's fixed usage note for one tool; other toolboxes have none."""
+# A page reader with a ``liveCrawl`` option looks only in its stored pages by default, and often has none for a link
+# with ``?tabs=``, so a pasted documentation link came back DocNotFound and the turn stopped there (dev 2026-12-25).
+LIVE_CRAWL_NOTE = (
+    "When a page is not found, call again with liveCrawl set to fallback, leaving out only query parameters that do not "
+    "change the content (such as tabs or tracking); keep any that pick a version or language. A result with only "
+    "retryAfter is still being fetched, not a failure: call again the same way, up to four times.")
+
+
+def _tool_note(grant, raw, tool):
+    """A connector entry's fixed usage note for one tool; in other toolboxes only a page reader has one."""
     connector = CONNECTORS.get(connector_of(grant.entry_id))
-    entries = () if connector is None else connector.entries
-    return next((entry.tool_notes.get(raw) for entry in entries
+    if connector is None:
+        live = (_schema(tool, grant).get("properties") or {}).get("liveCrawl")
+        return LIVE_CRAWL_NOTE if isinstance(live, dict) and "fallback" in live.get("enum", ()) else None
+    return next((entry.tool_notes.get(raw) for entry in connector.entries
                  if entry.server_label == grant.toolbox.server_label), None)
 
 
@@ -852,7 +862,7 @@ def _tool_spec(context, grant, unread, client, name, raw, tool) -> ToolSpec:
         return await _call_tool(context, client, grant, listed, raw, timeout, read_only, packet, fetches_secret)
 
     description = tool.get("description") if isinstance(tool.get("description"), str) else name
-    note = _tool_note(grant, raw)
+    note = _tool_note(grant, raw, tool)
     note = "" if note is None else "\n" + note
     return ToolSpec(name, description[:MAX_TOOL_DESCRIPTION_CHARS - len(note)] + note, _schema(tool, grant), handle)
 

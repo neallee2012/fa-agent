@@ -89,8 +89,8 @@ def test_the_facts_of_an_alert_queued_behind_an_open_question_name_it_and_how_to
         "告警「cpu-high」（Sev3，觸發）\n\n"
         "助理在台北時間 10-02 17:00 問了你下面的問題，還在等你回答；這則告警排在後面，回答完才會開始查原因。"
         "沒回答的話，問題會在台北時間 10-03 17:00 過期。\n\n"
-        "問題：Which colour should the synthetic chart use?\n1. red\n2. blue\n\n"
-        "請到工作台回答；這段聊天若也顯示過這個問題，照那則訊息的說明回答也可以。"]
+        "問題：Which colour should the synthetic chart use?\n- red\n- blue\n\n"
+        "請到工作台回答；如果這段聊天之前就問過你這個問題，直接在這裡回答也可以。"]
 
 
 @pytest.mark.parametrize("asking", [{"status": "completed"}, {"hosted_session_id": "vm-before"}])
@@ -105,7 +105,7 @@ def test_a_long_question_is_quoted_up_to_the_preview_length(bare):
         update={"question": "Q" * 300})})
     asked = asked.model_copy(update={"question_digest": asked.question.sha256})
     assert post(bare, "/questions", asked, bare.agent).status_code == 200
-    assert "問題：" + "Q" * 199 + "…\n1. red" in facts_of(bare)[0]
+    assert "問題：" + "Q" * 199 + "…\n- red" in facts_of(bare)[0]
 
 
 @pytest.mark.parametrize("make,said", [
@@ -127,7 +127,7 @@ def test_a_slow_queue_lookup_never_spends_the_send_s_lease(facts):
         return SimpleNamespace(hosted_session_id="vm-one", status="started"), None
 
     facts.asking = slow
-    assert facts_of(facts)[0].endswith("照那則訊息的說明回答也可以。")
+    assert facts_of(facts)[0].endswith("直接在這裡回答也可以。")
 
 
 def test_a_settled_facts_row_reads_no_card_again(facts):

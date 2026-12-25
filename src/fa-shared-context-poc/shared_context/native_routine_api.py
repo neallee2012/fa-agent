@@ -74,6 +74,11 @@ def install_native_routine_routes(app, composition, *, enabled):
         command = await _body(request, NativeReminderQuery, max_body_bytes=1024)
         return await _reply(lambda: service.agent_reminders(principal, command))
 
+    @app.post(NATIVE_CAPABILITY_PREFIX + "/routine/definitions")
+    async def agent_routines(request: Request, principal=Depends(identity)):
+        command = await _body(request, NativeReminderQuery, max_body_bytes=1024)
+        return await _reply(lambda: service.agent_routines(principal, command))
+
     @app.post(PREFIX + "/reminders")
     async def reminders(request: Request, agent_id: str, principal=Depends(identity)):
         command = await _body(request, NativeReminderQuery, max_body_bytes=1024)

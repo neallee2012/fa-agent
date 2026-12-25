@@ -320,6 +320,11 @@ V2_ADDED_VALUES_OLD_IMAGES_NEVER_RECEIVE = frozenset({
     "native_hitl_wire.NativeHitlPending.command<NativeHitlPendingCreate>.wait: enum value 'detached' added",
     "native_hitl_wire.NativeHitlPendingCreate.wait: enum value 'detached' added",
     "native_hitl_wire.NativeHitlReadback.pending<NativeHitlPending>.command<NativeHitlPendingCreate>.wait: enum value 'detached' added",
+    # The assistant's read of its own schedules: the model writes the query and reads the answer as text inside one
+    # turn of one image; no request, stored item or API reply carries either model. After an ADR-0009 rollback a model
+    # that remembers the section is told the context could not be read; nothing is written.
+    "native_work_context.NativeWorkContextQuery.section: enum value 'routines' added",
+    "native_work_context.NativeWorkContext.section: enum value 'routines' added",
 })
 V1_ITEMS = {  # how a stored v1 item is decoded again; its canonical bytes must not move
     "submit": lambda text: NATIVE_REQUEST.validate_json(text),

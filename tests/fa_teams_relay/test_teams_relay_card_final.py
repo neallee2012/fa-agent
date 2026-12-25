@@ -19,6 +19,8 @@ from test_teams_relay_invoke import (  # fixture
     ALLOWED, CARD_MESSAGE, DENIED, SAYS, SAYS_DENIED, USER, WORDS, WORKING_LINES, card_only, direct, invoke_body, lines,
     teams_error)
 from test_teams_relay_notify import CALLER, CLIENT_ID, NOTICE, REFERENCE, RESULT, Teams
+from test_teams_relay_one_card import QUESTION
+from test_teams_relay_questions import data as answer, invoke as answer_body
 
 DONE = {"allowed": ALLOWED, "denied": ["⛔ 已拒絕（代碼 123456）"], "expired": ["已過期（代碼 123456）"]}
 SETTLE = relay_main.INVOKE_SETTLE_SECONDS
@@ -103,9 +105,10 @@ def chat_id():
     return invoke_body()["conversation"]["id"]
 
 
-def press(vt, api, board, chat, send=None, choice="allow_once"):
+def press(vt, api, board, chat, send=None, choice="allow_once", body=None):
     USER.set(OWNER)
-    context = SimpleNamespace(activity=Activity.model_validate(invoke_body(choice)), send_activity=send or chat.answer)
+    context = SimpleNamespace(activity=Activity.model_validate(body or invoke_body(choice)),
+                              send_activity=send or chat.answer)
     fa = relay_main.FaApi(API, AUDIENCE, Credential(), transport=httpx.MockTransport(api))
     return relay_main.on_invoke(fa, board, chat, context, clock=vt, sleep=vt.sleep)
 
@@ -285,6 +288,30 @@ def test_a_failed_or_throttled_first_decided_write_still_ends_on_the_decided_car
     out = capsys.readouterr().out
     assert "FA_RELAY_CARD_UPDATE_FAILED" in out and "123456" not in out and CARD_MESSAGE not in out
     assert card_writes(out)[-1] == "FA_RELAY_CARD_WRITE state=allowed phase=confirm ok=True"
+
+
+@pytest.mark.parametrize("follows, text", [
+    ({"state": "done", "text": "好。"}, "好。"), ({"state": "needs_approval", "text": "", "question": QUESTION}, None)],
+    ids=["result", "next question"])
+def test_what_follows_does_not_wait_for_another_write_of_the_answer_the_card_already_shows(direct, follows, text):
+    async def scenario():
+        vt, said = VirtualTime(), {"card": "answered", "card_text": "已送出你的回答：「等明天」。"}
+        api, board, chat = TimedApi(vt, (1.7, (200, {"state": "running", "text": "還在跑。", **said})), (
+            11.0, (200, {**follows, **said}))), relay_main.Board(vt, vt.sleep), TeamsChat(vt)
+        take = chat.update
+
+        async def throttled(activity):  # Teams takes the first write, and asks for a wait before the next one
+            if chat.writes and vt.now < 20.0:
+                raise teams_error(429, "9")
+            await take(activity)
+
+        chat.update = throttled
+        await finish(vt, board, press(vt, api, board, chat, body=answer_body(answer("2"))))
+        return chat
+
+    chat = direct(scenario)
+    assert chat.texts == [(11.0, text)] and chat.writes == [SETTLE, 20.0]
+    assert chat.visible(at=SETTLE) == chat.visible() == ["✅ 已送出你的回答：「等明天」。"]
 
 
 def test_a_failed_confirm_write_leaves_the_card_unconfirmed_and_the_result_notice_write_lands_it(direct, capsys):

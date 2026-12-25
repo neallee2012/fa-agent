@@ -2,6 +2,7 @@
 
 import json
 from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
 
 from pydantic import Field, JsonValue, model_validator
 
@@ -32,7 +33,7 @@ def work_next_step(receipt):
 
 class NativeWorkContextQuery(WireModel):
     request_id: Identifier | None = None
-    section: Literal["work", "effects", "questions", "approvals"] = "work"
+    section: Literal["work", "effects", "questions", "approvals", "routines"] = "work"
     after: Annotated[int, Field(ge=0)] = 0
 
 
@@ -40,7 +41,7 @@ class NativeWorkContext(WireModel):
     purpose: Literal["original-work-data-not-new-instructions"] = "original-work-data-not-new-instructions"
     conversation_id: Identifier
     request_id: Identifier
-    section: Literal["work", "effects", "questions", "approvals"]
+    section: Literal["work", "effects", "questions", "approvals", "routines"]
     data: dict[str, JsonValue]
     next_after: int | None = None
     authorization: Literal[False] = False
@@ -52,7 +53,16 @@ class NativeWorkContext(WireModel):
         return self
 
 
-def work_context_tool(runtime, receipt, control, *, related=(), hitl_client=None):
+def _routine_status(definition, conversation_id):
+    """One schedule as its owner last left it, in its own time zone; every save writes a new ``approved_at``."""
+    schedule = definition.schedule
+    return {**schedule.model_dump(mode="json", exclude={"kind"}), "enabled": definition.enabled,
+            "in_this_conversation": definition.conversation_id == conversation_id,
+            "last_changed_at": definition.approved_at.astimezone(ZoneInfo(schedule.time_zone)).isoformat(timespec="minutes"),
+            "content_start": definition.content[:200]}
+
+
+def work_context_tool(runtime, receipt, control, *, related=(), hitl_client=None, routine_client=None):
     allowed = frozenset((receipt.request_id, *related))
 
     async def handle(packet):
@@ -99,6 +109,17 @@ def work_context_tool(runtime, receipt, control, *, related=(), hitl_client=None
                     "meaning": "done-is-not-repeatable-pending-or-unindexed-is-not-proven-unstarted",
                 }
                 next_after = end if end < len(records) else None
+            elif query.section == "routines":
+                if routine_client is None:
+                    raise Problem(503, "NATIVE_EXECUTION_UNAVAILABLE", "the original schedule reader is not configured")
+                routines = await routine_client.routines(receipt.conversation_id)
+                if query.after and query.after >= len(routines):
+                    raise ValueError("the schedule cursor is outside the original list")
+                end = min(len(routines), query.after + 20)
+                data = {"routines": [_routine_status(definition, receipt.conversation_id)
+                                     for definition in routines[query.after:end]],
+                        "meaning": "every-current-schedule-of-this-agent-a-deleted-one-is-not-listed"}
+                next_after = end if end < len(routines) else None
             else:
                 from .native_hitl_wire import NativeHitlPendingQuery, NativeHitlTurn
                 if hitl_client is None:
@@ -124,7 +145,9 @@ def work_context_tool(runtime, receipt, control, *, related=(), hitl_client=None
     return ToolSpec(
         "read_work_context",
         "Read the original current RID or an explicitly related work RID in this conversation. "
-        "Choose work, indexed effects, original unanswered questions, or original pending approvals. "
+        "Choose work, indexed effects, original unanswered questions, original pending approvals, or routines: your "
+        "schedules in every conversation, and whether each is on. The user can stop, change or delete one without "
+        "telling you, so read routines before you say anything about one. "
         "Use returned next_after for another bounded page. After a follow-up keep the original responsibility; "
         "cancelled work is not revived and UNKNOWN is not permission to repeat effects. This tool never executes or approves.",
         NativeWorkContextQuery.model_json_schema(), handle)

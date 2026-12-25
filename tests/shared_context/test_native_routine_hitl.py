@@ -14,7 +14,11 @@ from test_native_routine_wire import routine_origin
 
 
 def routine_gate(hitl, tmp_path):
-    case = setup_gate(hitl, tmp_path)
+    return as_routine(hitl, setup_gate(hitl, tmp_path))
+
+
+def as_routine(hitl, case):
+    """The same turn as a scheduled one, with a new gate."""
     original = case.context.receipt
     source = routine_origin().model_copy(update={
         "agent_id": original.agent_id, "conversation_id": original.conversation_id,
@@ -26,7 +30,7 @@ def routine_gate(hitl, tmp_path):
         agent_id=original.agent_id, hosted_session_id=original.hosted_session_id, request_id=source.request_id,
         conversation_id=source.conversation_id, command=command, capture=original.capture, routine=source,
         submit_digest=submitted.sha256, capture_digest=original.capture_digest, status="started", turn_number=1)
-    case.runtime.receipt = case.context.receipt = receipt
+    case.context.runtime.receipt = case.context.receipt = receipt
     case.gate = NativeHitlRuntime(
         case.context, case.client, NativeAutoReview(case.sender), clock=lambda: hitl.now, poll_seconds=0.005,
         human_inputs=lambda: ("Owner append: only read the synthetic input.",))

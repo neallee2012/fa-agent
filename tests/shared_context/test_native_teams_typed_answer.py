@@ -6,6 +6,7 @@ Signed local HTTP into the real HITL routes and the question notice route; the r
 ``TeamsRelay`` with Hosted's receipts and submit as offline doubles. No Teams, relay, model or Azure."""
 
 from datetime import timedelta
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -83,13 +84,14 @@ def chat(sent, monkeypatch):
         relay._read, relay._submit = read, submit
         return relay
 
-    def post(activity, text, *, personal=True, steps=False):
+    def post(activity, text, *, personal=True, steps=False, one_card=False):
         return service().turn(RELAY, RelayTurn(activity_id=activity, chat_id=CHAT, user_oid=HUMAN_OID, text=text),
-                              catch_up=personal, steps=steps)
+                              catch_up=personal, steps=steps or one_card, one_card=one_card)
 
     c.post = post
-    c.press = lambda activity, qid, pick: service().answer(RELAY, RelayAnswer(
-        activity_id=activity, chat_id=CHAT, user_oid=HUMAN_OID, notice=question_notice_key(qid), pick=pick))
+    c.press = lambda activity, qid, pick, one_card=False: service().answer(RELAY, RelayAnswer(
+        activity_id=activity, chat_id=CHAT, user_oid=HUMAN_OID, notice=question_notice_key(qid), pick=pick),
+        steps=one_card, one_card=one_card)
     c.reset = lambda: service().reset(RELAY, RelayReset(activity_id="act-reset", chat_id=CHAT, user_oid=HUMAN_OID))
     return c
 
@@ -120,6 +122,34 @@ def test_other_text_is_an_own_reply_only_where_the_question_allows_one(chat):
     assert report(c, c.qid).status_code == 202
     assert c.post("act-2", "Use teal").state == "running"
     assert saved(c) is None and sent_as_turn(c, "act-2", "Use teal", "cid-rid-two")
+
+
+@pytest.mark.parametrize("choices,text,answer,freeform", [
+    (("7 天", "30 天"), "2", "2", True),  # 2 days: nothing numbers these choices
+    (("1", "3", "7"), "3", "3", False),  # the choice 3, not the third one
+    (("1", "3", "7", *"abcd"), "3", "3", False),  # also among numbered choices
+    (("1", "3", "7", *"abcd"), "4", "a", False)])
+def test_a_typed_number_is_a_choice_s_only_where_the_owner_sees_numbers(chat, choices, text, answer, freeform):
+    c = chat
+    c.qid = question(c, call_id="ask-user-local-2", request_id="question-two", rid="rid-two", choices=choices)
+    assert report(c, c.qid).status_code == 202
+    assert c.post("act-1", text, one_card=True) == typed(answer)
+    assert (saved(c).answer, saved(c).was_freeform) == (answer, freeform)
+
+
+def test_a_number_nobody_showed_goes_on_as_usual_where_only_a_choice_answers(chat):
+    c = chat
+    c.qid = question(c, call_id="ask-user-local-2", request_id="question-two", rid="rid-two", freeform=False)
+    assert report(c, c.qid).status_code == 202
+    assert c.post("act-1", "2", one_card=True).state == "running"
+    assert saved(c) is None and sent_as_turn(c, "act-1", "2", "cid-rid-two")
+
+
+@pytest.mark.parametrize("choices,numbers", [
+    ("a" * 6, False), ("a" * 7, True), (["中" * 16], False), (["中" * 16 + "a"], True), (["a" * 32, "a" * 33], True),
+    (["\u202e" * 5], False), (["\u202e" * 6], True)])  # a hidden character shows as six
+def test_the_api_and_the_relay_number_the_same_questions(choices, numbers):
+    assert (native_teams_relay.numbered(choices), relay_source().numbered(choices)) == (numbers, numbers)
 
 
 @pytest.mark.parametrize("text", ["/2", "/foundry_new_preview"])
@@ -309,8 +339,8 @@ def answer_of(c, qid):
     return NativeHitlQuestionReadback.model_validate_json(read_question(c, qid).content).answer
 
 
-SHOWN = ("助理有問題要問你：\n\nWhich colour should the synthetic chart use?\n\n1. red\n2. blue\n\n"
-         "直接回覆選項編號或你的回答就會送出你的回答，也可以到工作台回答。")
+SHOWN = ("助理有問題要問你：\n\nWhich colour should the synthetic chart use?\n\n- red\n- blue\n\n"
+         "直接回覆其中一個選項或你自己的回答就會送出，也可以到工作台回答。")
 
 
 @pytest.fixture
@@ -374,6 +404,63 @@ def test_a_press_of_a_shown_choice_answers_it_and_its_polls_bring_what_the_turn_
     assert c.press("press-3", second, "1") == HANDLED  # the same choice pressed again: the result is not sent twice
 
 
+# Neal 2026-12-25: a relay whose card says the question, and then the answer, gets as text only what neither says.
+
+
+def test_a_relay_whose_card_says_the_question_gets_it_whole_and_no_text(own):
+    c = own
+    reply = c.post("act-0", "幫我畫圖", one_card=True)
+    asked = relay_source().Choices.model_validate(reply.question.model_dump(mode="json"))  # the relay's own reading of it
+    assert (reply.state, reply.text) == ("needs_approval", "")
+    assert (asked.notice, asked.choices, asked.question, asked.allow_freeform, asked.text) == (
+        question_notice_key(c.first), ["red", "blue"], "Which colour should the synthetic chart use?", True, SHOWN)
+
+
+def test_a_question_whose_card_lists_numbers_has_them_in_its_text_too(own):
+    c = own
+    c.post("act-0", "幫我畫圖")
+    c.press("press-1", c.first, "1")
+    interactive_question(c, "own-2", choices=tuple("abcdefg"))
+    assert "\n\n1. a\n2. b\n" in c.post("act-0", "幫我畫圖", one_card=True).question.text
+
+
+def test_a_press_whose_card_says_the_answer_leaves_the_text_to_what_the_turn_does_next(own):
+    c = own
+    c.post("act-0", "幫我畫圖", one_card=True)
+    said, press = "已送出你的回答：「{}」。".format, partial(c.press, one_card=True)
+    reply = press("press-1", c.first, "2")
+    assert (reply.state, reply.card, reply.card_text) == ("running", "answered", said("blue")) and "已送出" not in reply.text
+    second = interactive_question(c, "own-2")
+    reply = press("press-1", c.first, "2")
+    assert (reply.state, reply.card_text, reply.text) == ("needs_approval", said("blue"), "")
+    assert reply.question.notice == question_notice_key(second) and press("press-2", second, "1").state == "running"
+    turn = NativeHitlTurn(agent_id="native-a", conversation_id="cid-one", request_id=rid("act-0"))
+    assert hitl_post(c, "/end", NativeHitlEnd(request_id="end-one", turn=turn), c.agent).status_code == 200
+    c.status = "completed"
+    done = press("press-2", second, "1")
+    assert (done.state, done.card_text, done.text) == ("done", said("red"), "畫好了，用藍色。")
+
+
+def test_a_typed_answer_has_no_pressed_card_so_the_text_says_it_was_sent(own):
+    c = own
+    c.post("act-0", "幫我畫圖", one_card=True)
+    assert c.post("act-1", "blue", one_card=True).text.startswith(typed("blue").text + "\n\n")
+    interactive_question(c, "own-2")
+    reply = c.post("act-1", "blue", one_card=True)
+    assert (reply.state, reply.text, reply.card_text, reply.question.text) == (
+        "needs_approval", typed("blue").text, None, SHOWN)
+
+
+def test_a_question_without_choices_has_no_card_so_it_stays_a_text(own):
+    c = own
+    c.post("act-0", "幫我畫圖")
+    c.press("press-1", c.first, "1")
+    interactive_question(c, "own-2", choices=())
+    reply = c.post("act-0", "幫我畫圖", one_card=True)
+    assert reply == c.post("act-0", "幫我畫圖") and reply.question is None
+    assert reply.text.endswith("\n\n直接打字回答就會送出，也可以到工作台回答。")
+
+
 def test_a_group_chat_and_a_question_without_choices_get_no_buttons(own):
     c = own
     shown = c.post("act-0", "幫我畫圖", personal=False)
@@ -385,15 +472,18 @@ def test_a_group_chat_and_a_question_without_choices_get_no_buttons(own):
     assert shown.state == "needs_approval" and shown.question is None
 
 
-def test_the_step_a_typed_answer_leads_to_reaches_a_relay_that_shows_it(own):
+def test_the_step_a_typed_answer_leads_to_follows_what_was_sent_and_is_on_its_card_where_the_relay_shows_it(own):
     c = own
     c.post("act-0", "幫我畫圖")
-    assert c.post("act-1", "2").state == "running"
+    assert c.post("act-1", "blue").state == "running"
     pending(c, "native-a", c.agent, rid("act-0"), wait="interactive")
-    plain, stepped = c.post("act-1", "2"), c.post("act-1", "2", steps=True)
-    assert plain.state == stepped.state == "needs_approval"
-    assert plain.approvals[0].step is None and "參數：" in plain.text and "參數：" not in stepped.text
-    assert stepped.approvals[0].step.tool == "shell"
+    plain, stepped, whole = (c.post("act-1", "blue", **relay) for relay in ({}, {"steps": True}, {"one_card": True}))
+    assert plain.state == stepped.state == whole.state == "needs_approval"
+    sent = typed("blue").text
+    assert plain.text.startswith(sent + "\n\n這一步需要你批准，") and "參數：" in plain.text
+    assert stepped.text == sent + "\n\n這一步需要你批准，請按下面卡片的「允許」或「拒絕」；卡片沒出現時，請到工作台處理。"
+    assert whole.text == sent
+    assert plain.approvals[0].step is None and stepped.approvals[0].step.tool == whole.approvals[0].step.tool == "shell"
 
 
 def test_a_group_chat_shows_the_question_but_answers_only_in_the_workbench(own):

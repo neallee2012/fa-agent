@@ -413,9 +413,9 @@ def watch_related(monkeypatch):
 
     seen, original = [], native_work_context.work_context_tool
 
-    def spy(runtime, receipt, control, *, related=(), hitl_client=None):
+    def spy(*args, related=(), **kwargs):
         seen.append(set(related))
-        return original(runtime, receipt, control, related=related, hitl_client=hitl_client)
+        return original(*args, related=related, **kwargs)
 
     monkeypatch.setattr(native_work_context, "work_context_tool", spy)
     return seen

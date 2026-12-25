@@ -781,6 +781,31 @@ def test_closed_observations_do_not_fill_the_first_agent_reminder_page(routine_a
     assert observed.json()["next_after"] is None
 
 
+def test_an_agent_reads_all_its_own_schedules_as_the_owner_last_left_them(routine_api):
+    case = routine_api
+
+    def save(request_id, **changes):
+        saved = case.client.post(case.routine_prefix + "/definitions", headers=case.headers,
+                                 json=daily_definition(request_id, **changes))
+        assert saved.status_code == 200, saved.text
+        return saved.json()
+
+    def read(headers=case.agent_headers, **query):
+        return case.client.post("/work-policy/v1/native-capabilities/routine/definitions", headers=headers,
+                                json={"conversation_id": "native-cid", **query})
+    for number in range(20):  # a full page of reminders sorts first
+        save(f"reminder-{number}", routine_id=f"a-{number:02}", kind="reminder", content="", related_request_id="human-seed")
+    save("definition-1", enabled=True)
+    case.c.h.time += timedelta(hours=1)
+    stopped = save("definition-2", expected_version_id="definition-1", enabled=False)
+    others = [save(f"other-{number}", routine_id=f"e-{number:02}") for number in range(20)]
+    first = read()
+    assert first.status_code == 200, first.text
+    assert first.json() == {"definitions": [stopped, *others[:19]], "next_after": "e-18"}
+    assert read(after="e-18").json() == {"definitions": others[19:], "next_after": None}
+    assert read(case.headers).status_code == 403
+
+
 def interval_case(case, every_minutes, *, first=None, request_id="definition-1"):
     """An interval routine (Neal 2026-12-01) whose first slot is ``first``, a minute from now unless given."""
     first = first or case.c.h.time.replace(second=0, microsecond=0) + timedelta(minutes=1)

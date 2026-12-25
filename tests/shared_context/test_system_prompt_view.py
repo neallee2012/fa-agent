@@ -235,6 +235,7 @@ def test_every_turn_is_told_the_reply_principle_exactly_as_the_conventions_state
     assert ORIGIN_ADDENDUMS[0] == ORIGIN_ADDENDUM and ORIGIN_ADDENDUM.endswith(REPLY_PRINCIPLE)
     # Saved turns keep only these hashes: a new text goes in front, and the ones already sent stay as they are.
     assert [sha(text) for text in ORIGIN_ADDENDUMS] == [
+        "a6a68831ff4a0638e8f2e4fbbb2def013cd06ad4edc00610a69a7a7c27e874b4",
         "69d63a622f61cb47876e1e9f0b171f701027efbb93f42f6223a37364d820603f",
         "ab4a20da34e05f4dc00d63ee0fd24edaab552eb0ce2f854e7c441c3e7febbfd7"]
 

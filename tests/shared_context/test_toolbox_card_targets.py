@@ -2,7 +2,9 @@
 
 from types import SimpleNamespace
 
-from shared_context.toolbox_card_targets import arm_resource_hint, arm_resource_id, toolbox_target_lines
+from shared_context.toolbox_card_targets import (
+    arm_resource_hint, arm_resource_id, arm_resource_names, toolbox_target_lines,
+)
 
 
 SUB = "00000000-0000-4000-8000-000000000001"
@@ -45,10 +47,17 @@ def test_nested_segments_and_subscription_scope():
         {"resourceType": "extensions", "resourceName": "enablevmaccess"},
     ]}
     assert arm_resource_id(nested).endswith("/virtualMachines/vm-fa-demo2/extensions/enablevmaccess")
+    assert arm_resource_names(nested) == ("vm-fa-demo2", "enablevmaccess")
     assert arm_resource_hint(nested) == "enablevmaccess，rg-fa-demo-dev"
     only_group = {"scope": SCOPE}
     assert arm_resource_id(only_group) == f"/subscriptions/{SUB}/resourceGroups/rg-fa-demo-dev"
     assert arm_resource_hint(only_group) == f"/subscriptions/{SUB}/resourceGroups/rg-fa-demo-dev"
+    assert arm_resource_names(only_group) == ("rg-fa-demo-dev",) and arm_resource_names({"scope": {"subscriptionId": SUB}}) == ()
+
+
+def test_a_guid_or_an_overlong_name_is_not_one_the_owner_would_know():
+    for name in (SUB, "v" * 101):
+        assert arm_resource_names({**REQUEST, "resourceSegments": [{"resourceType": "x", "resourceName": name}]}) == ()
 
 
 def test_teams_summary_adds_the_vm_name_and_resource_group():

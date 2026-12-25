@@ -12,7 +12,7 @@ from test_m3_auth import jwk_client, signing_key
 from test_native_hitl import change, hitl, post, read
 from test_native_hitl_attention import attention, pending
 
-NO_CARD = RelayReply(state="failed", text="這段聊天裡找不到這個代碼的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。")
+NO_CARD = RelayReply(state="failed", text="找不到對應的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。")
 
 
 def decision(code, choice="allow_once", activity_id="act-2"):
@@ -76,7 +76,7 @@ def test_a_lost_commit_on_a_still_pending_card_asks_for_the_message_again(attent
 
     c.table.submit_transaction = unrelated_write_wins_the_decision_commit
     assert relay._decide(c.owner, "native-a", "cid-one", decision(code), personal=True) == (RelayReply(
-        state="failed", text="這次沒有送成，請再傳一次同樣的指令。"), False)
+        state="failed", text="這次沒有送成，請再試一次。"), False)
     assert read(c, a["pending_id"]).json()["status"] == "pending"
     c.table.submit_transaction = submit
     with pytest.raises(Problem) as unknown:

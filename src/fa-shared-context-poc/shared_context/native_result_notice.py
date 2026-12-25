@@ -10,6 +10,7 @@ The result text never goes into a log line or into the row: the row keeps only t
 """
 
 import hashlib
+import unicodedata
 from datetime import datetime, timedelta
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
@@ -211,11 +212,13 @@ FACTS_QUEUED = ("助理在{asked} {what}，還在等你{act}；這則告警排�
 WAITS_ON = {"question_required": ("問了你下面的問題", "回答", "問題"),
             "approval_required": ("有一步要你批准", "處理", "這一步"),
             "connect_required": ("要你完成連線", "處理", "連線要求")}
-# A question shown in a Teams chat says there how to answer it (typing or the workbench); cards are workbench-only here.
-FACTS_UNBLOCK = {"question_required": "請到工作台回答；這段聊天若也顯示過這個問題，照那則訊息的說明回答也可以。"}
+# A question this chat has shown is answered by typing here too; approvals and connections are workbench-only here.
+FACTS_UNBLOCK = {"question_required": "請到工作台回答；如果這段聊天之前就問過你這個問題，直接在這裡回答也可以。"}
 FACTS_UNBLOCK_CARD = "請到工作台處理。"
 # How much of a question a message quotes when it is not the reply that answers it.
 QUESTION_PREVIEW_CHARS = 200
+# The relay's own numbers (``numbered``): Teams shows at most six buttons, and one of about this width whole.
+MAX_BUTTONS, BUTTON_WIDTH = 6, 32
 # Its first line under this one already says 「狀態：<how>」 (``close_out_text``).
 CLOSE_OUT_HEADING = "告警「{rule}」{details}"
 REFUSED = ("告警「{rule}」{details}沒有交給助理，這則不會自動補查。常見原因是助理的設定或 skill 改過，請到工作台確認；"
@@ -272,11 +275,25 @@ def preview(text, cut=QUESTION_PREVIEW_CHARS):
     return text if len(text) <= cut else text[:cut - 1] + "…"
 
 
+def numbered(choices):
+    """The relay's rule: a question shows its ``choices`` with numbers only when their buttons may not show them all,
+    whole. A full-width character counts as two."""
+    return len(choices) > MAX_BUTTONS or any(
+        sum(2 if unicodedata.east_asian_width(char) in "WF" else 1 for char in visible(choice)) > BUTTON_WIDTH
+        for choice in choices)
+
+
+def choice_lines(choices):
+    """A question's ``choices``, one a line, with numbers only where its card has them too (``numbered``): a number the
+    owner sees is one they may type."""
+    numbers = numbered(choices)
+    return "\n".join(f"{n}. {choice}" if numbers else f"- {choice}" for n, choice in enumerate(choices, 1))
+
+
 def _queued(item):
     said = [waiting_on(FACTS_QUEUED, item)]
     if item.type == "question_required":
-        said.append("\n".join(("問題：" + preview(item.text),
-                               *(f"{n}. {choice}" for n, choice in enumerate(item.choices, 1)))))
+        said.append("\n".join(filter(None, ("問題：" + preview(item.text), choice_lines(item.choices)))))
     return [*said, FACTS_UNBLOCK.get(item.type, FACTS_UNBLOCK_CARD)]
 
 

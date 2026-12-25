@@ -785,6 +785,20 @@ def test_a_teams_write_create_entity_carries_the_message_body_note_and_other_too
                        tool_notes={"fetch": "Use the full path."})
 
 
+def test_only_a_page_reader_that_can_fetch_live_says_when_to():
+    meta = {"tool_configuration": {"type": "mcp", "server_label": "WebIQ", "require_approval": "never"}}
+    live = {"type": "object", "properties": {"liveCrawl": {"type": "string", "enum": ["none", "fallback"]}}}
+
+    def description(schema):
+        return bind(Toolbox([
+            {"name": "WebIQ___web", "description": "Search the web", "inputSchema": SCHEMA, "_meta": meta},
+            {"name": "WebIQ___browse", "description": "Browse a page", "inputSchema": schema, "_meta": meta},
+        ]), context())["WebIQ-browse"][0].description
+    assert description(live) == "Browse a page\n" + native_toolbox.LIVE_CRAWL_NOTE
+    assert description({"type": "object"}) == "Browse a page"
+    assert description({"type": "object", "properties": {"liveCrawl": {"type": "boolean"}}}) == "Browse a page"
+
+
 def test_arm_write_resource_tools_carry_the_verified_scope_shape_notes():
     from pydantic import ValidationError
 

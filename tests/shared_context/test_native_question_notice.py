@@ -298,13 +298,13 @@ def test_a_question_with_no_choice_and_no_own_reply_gives_up_at_once(asked):
 # The press on the card: /teams-relay/v1/answers.
 
 
-def relay(c, relay_oid=RELAY):
+def relay(c, relay_oid=RELAY, one_card=False):
     service = TeamsRelay(c.composition, {RELAY: "native-a", OTHER_RELAY: "native-a"}, c.records,
                          hitl=c.app.state.native_hitl, card_notice=True)
     service._scope = lambda agent_id: SimpleNamespace(tenant_id=TENANT, team_id=c.agent.team, human_oid=HUMAN_OID)
     return lambda pick="2", text=None, **extra: service.answer(relay_oid, RelayAnswer(**{
         "activity_id": "act-1", "chat_id": "a:personal", "user_oid": HUMAN_OID, "notice": c.notice, "pick": pick,
-        **({} if text is None else {"text": text}), **extra}))
+        **({} if text is None else {"text": text}), **extra}), one_card=one_card)
 
 
 @pytest.fixture
@@ -347,6 +347,16 @@ def test_an_own_reply_is_written_stripped_and_only_where_the_question_allows_one
     with pytest.raises(Problem) as refused:
         relay(c)("other", "Use teal")
     assert refused.value.body["error"]["code"] == "TEAMS_ANSWER_INVALID" and saved(c) is None
+
+
+@pytest.mark.parametrize("pick,text,shown", [
+    ("2", None, "blue"), ("other", "改用\n  {answer}\u202e", "改用 {answer}\\u202e"),
+    ("other", "長" * 201, "長" * 199 + "…")])
+def test_a_card_that_says_it_all_says_which_answer_was_sent_on_one_short_line(sent, pick, text, shown):
+    """Neal 2026-12-25: the pressed card showed only that some answer was sent."""
+    press = relay(sent, one_card=True)
+    answered = ANSWERED.model_copy(update={"text": f"已送出你的回答：「{shown}」，助理會接著做。"})
+    assert press(pick, text) == answered and press("1") == HANDLED
 
 
 @pytest.mark.parametrize("pick,text", [("3", None), ("10", None), ("other", "   ")])

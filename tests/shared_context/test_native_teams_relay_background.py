@@ -30,13 +30,13 @@ from test_native_hitl_h2 import human_decide, pending_view, permit
 from test_native_routine_hitl import routine_gate
 
 WORKBENCH = "這一步需要你批准，請到工作台處理。"
-AGAIN = "又有一步需要你批准，內容和代碼會另外送到這裡；也可以到工作台處理。"
+AGAIN = "又有一步需要你批准，內容會另外送到這裡；也可以到工作台處理。"
 DENIED = "已拒絕，這一步沒有執行。"
 RUNNING = "助理還在做，做完的結果會在工作台。"
 RUNNING_CATCH_UP = "助理還在做；做完後，回覆會附在你下一則訊息的回覆前面，也可以先到工作台看。"
-NO_CARD = "這段聊天裡找不到這個代碼的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。"
+NO_CARD = "找不到對應的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。"
 HANDLED = "這張卡已經處理過了。"
-RETRY = "這次沒有送成，請再傳一次同樣的指令。"
+RETRY = "這次沒有送成，請再試一次。"
 AT = datetime(2026, 12, 4, tzinfo=timezone.utc)
 ROWS = {
     "sent": {"state": "sent", "attempts": 1, "relay_oid": RELAY, "shown": True, "sent_at": AT},

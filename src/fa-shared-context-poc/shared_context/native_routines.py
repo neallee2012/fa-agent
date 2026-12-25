@@ -552,6 +552,17 @@ class NativeRoutineService:
             self._project_reminder(read, definition)
         return read.page()
 
+    def agent_routines(self, principal, command):
+        """The calling Agent's own schedules, on or off, read only. Reminders share the index and are left out before the
+        page is cut, so a page of them never reads as no schedules."""
+        command = NativeReminderQuery.model_validate_json(command.model_dump_json())
+        scope = NativeAgentRelayGateway(self.owner, enabled=self.enabled)._sender_scope(principal)
+        control = self.owner.for_agent(scope.target.agent_id).runtime.work_policy
+        routines = [definition for definition, _ in self._reminder_sources(control, scope.target.agent_id)
+                    if definition.kind == "routine" and (command.after is None or definition.routine_id > command.after)]
+        return NativeRoutineList(definitions=tuple(self._view(definition) for definition in routines[:20]),
+                                 next_after=routines[19].routine_id if len(routines) > 20 else None)
+
     def _reminder_sources(self, control, agent_id):
         def definitions():
             self._current(control)

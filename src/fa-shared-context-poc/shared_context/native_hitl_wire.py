@@ -26,10 +26,10 @@ PURPOSE_CHARS, REASON_CHARS = 200, 600
 EXPLANATION_FIELDS = {
     "fa_purpose": {"type": "string", "maxLength": PURPOSE_CHARS, "description": (
         "For the owner's approval card, never sent to the tool; plain words in the owner's language. What this call "
-        "achieves, naming the resource and the effect. One sentence.")},
+        "achieves and its effect, with the resource's name and any time as in the arguments. One sentence.")},
     "fa_reason": {"type": "string", "maxLength": REASON_CHARS, "description": (
-        "Also for that card. Why it is needed now: what you found, with times or values, and what you have not "
-        "confirmed. One to three sentences.")},
+        "Also for that card. Why it is needed now, from what you found in this turn, with times or values. Look up the "
+        "current state before you call; if that failed, say what is still unknown. One to three sentences.")},
 }
 EXPLANATION_MISSING = "NATIVE_HITL_EXPLANATION_MISSING"
 NATIVE_HITL_PREFIX = "/native-hitl/v1"
@@ -63,11 +63,14 @@ NATIVE_HITL_FAILURE_GUIDANCE = {
     "NATIVE_HITL_CARRY_ONLY": (
         "這一輪要先執行主人在批准卡上允許的那一個動作（同一個工具、目標與參數）；這個呼叫不是那個動作，沒有出卡，也沒有執行。"
         "先照卡上的參數呼叫那個動作，之後才能提出其他要批准的動作。再照卡呼叫一次是安全的：卡只能用一次，已經用過（包括效果未確認）時只會回 `NATIVE_HITL_ALREADY_AUTHORIZED`、不會重做，這不算重送未知效果，之後就能提出；如果那個動作沒有照卡上的參數執行，在回覆裡寫「已批准、未執行」並說明原因。"),
-    # Once per turn and action (NativeHitlRuntime._allowed): the owner's card would not say what the action is for.
+    # Once per turn and action (NativeHitlRuntime._allowed): the owner's card would not say, or would say wrongly, what
+    # the action is for and why.
     EXPLANATION_MISSING: (
-        "這不是主人拒絕：這個動作要主人批准，但這次呼叫沒有寫好給主人看的說明，所以還沒有出卡，工具也沒有執行。"
-        f"請用同樣的參數再呼叫一次，並寫 fa_purpose（這個動作要達成什麼，{PURPOSE_CHARS} 字以內）和 "
-        f"fa_reason（為什麼現在需要，{REASON_CHARS} 字以內）；這不算重送。"
+        "這不是主人拒絕：這個動作要主人批准，但這次呼叫給主人看的說明還不能用，所以還沒有出卡，工具也沒有執行。"
+        "這一輪還沒查過這個目標現在的狀態，就先查；查完如果不用做了，就不必再呼叫。"
+        "還需要的話，用同樣的參數再呼叫一次，並寫好兩欄："
+        f"fa_purpose 寫這個動作要達成什麼，目標的名稱和時間照參數寫（{PURPOSE_CHARS} 字以內）；"
+        f"fa_reason 寫為什麼現在需要，依據是這一輪查到的狀況，查不到的就寫是哪一點（{REASON_CHARS} 字以內）。這不算重送。"
         # Dev 2026-12-25: without this, a card's reason told the owner about the call that was sent back.
         "主人沒有看到這次呼叫；說明只寫這個動作本身，和它為什麼需要。"),
     # ADR-0028 step 2: refused before the card exists, so the owner never sees it.
@@ -384,7 +387,9 @@ class NativeHitlReview(WireModel):
 
 
 class NativeHitlExplanation(WireModel):
-    """What the assistant wrote for the owner about its own call. Nobody checked it, and the review never sees it."""
+    """What the owner's card says about a call, in the assistant's words. ``NativeHitlRuntime`` checks the target and
+    time in ``purpose`` against the call's arguments, puts its own words where the assistant's are no use, and starts
+    ``reason`` with a sentence when an alert or scheduled turn has not read the target. The review never sees either."""
 
     purpose: Annotated[str, Field(pattern=r"\S", max_length=PURPOSE_CHARS)]
     reason: Annotated[str, Field(pattern=r"\S", max_length=REASON_CHARS)]

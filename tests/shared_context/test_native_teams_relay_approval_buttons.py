@@ -145,7 +145,7 @@ def test_a_background_card_gets_no_button_here_its_notice_has_them(responses_api
     assert c.post().json()["state"] == "running"
     c.hitl.card("a" * 64, rid("act-1"), wait="background")
     assert c.post().json() == {"state": "needs_approval",
-                               "text": "又有一步需要你批准，內容和代碼會另外送到這裡；也可以到工作台處理。"}
+                               "text": "又有一步需要你批准，內容會另外送到這裡；也可以到工作台處理。"}
 
 
 def test_a_carried_earlier_message_waiting_for_a_card_gets_no_button(chat):
@@ -349,6 +349,49 @@ def test_with_the_buttons_off_the_text_still_shows_what_would_run(responses_api,
     c.hitl.card("a" * 64, rid("act-1"), arguments={"command": "ls"})
     reply = c.post().json()
     assert "approvals" not in reply and '參數：{"command":"ls"}' in reply["text"]
+
+
+# Neal 2026-12-25: a relay whose cards say the whole step gets nothing beside them.
+def test_cards_that_say_the_whole_step_leave_no_text_for_a_message_or_a_decision(relay):
+    relay.acks = relay.steps = relay.one_card = True
+    reply, listed = waiting(relay, {"arguments": {"command": "ls"}}, {"category": "routine", "arguments": ROUTINE})
+    assert (reply["state"], reply["text"]) == ("needs_approval", "") and all(item.step for item in listed)
+    decided = relay.decide("301355").json()
+    assert (decided["state"], decided["text"], decided["card"]) == ("needs_approval", "", "allowed")
+    assert [item["code"] for item in decided["approvals"]] == ["066836"]
+
+
+@pytest.mark.parametrize("acks,steps,buttons", [(True, False, "1"), (False, True, "1"), (False, False, "1"), (True, True, "0")])
+def test_the_one_card_header_changes_nothing_without_the_other_two_or_the_buttons(
+        responses_api, signing_key, monkeypatch, acks, steps, buttons):
+    c = relay_case(responses_api, signing_key, monkeypatch,
+                   environ=environ(responses_api, **{APPROVAL_BUTTONS_ENV: buttons}))
+    c.acks, c.steps = acks, steps
+    assert c.post().json()["state"] == "running"
+    c.hitl.card("a" * 64, rid("act-1"), arguments={"command": "ls"})
+    without = c.post().json()
+    c.one_card = True
+    assert c.post().json() == without and without["text"]
+
+
+def test_one_card_without_its_step_keeps_the_text(relay):
+    relay.acks = relay.steps = True
+    without, listed = waiting(relay, {"arguments": {"script": "x" * 62_000}}, {"arguments": {"script": "中" * 2_000}})
+    assert [item.step is None for item in listed] == [False, True] and without["text"].startswith(POINTS)
+    relay.one_card = True
+    assert relay.post().json() == without
+
+
+def test_beside_a_card_that_says_the_rest_an_earlier_reply_is_the_whole_text(chat):
+    assert chat.post("act-1", "今天的待辦？").json()["state"] == "running"
+    chat.later()
+    chat.finish("act-1", "三件事。")
+    chat.steps = chat.one_card = True
+    assert chat.post("act-2", "清一下？").json()["state"] == "running"
+    chat.hitl.card("a" * 64, rid("act-2"))
+    reply = chat.post("act-2", "清一下？").json()
+    assert (reply["state"], reply["text"]) == ("needs_approval", "先前的回覆（剛完成）：\n\n「今天的待辦？」\n\n三件事。")
+    assert rid("act-1") in reply["confirm"]
 
 
 def test_a_decision_whose_turn_waits_for_a_next_card_gives_its_step_too(relay):

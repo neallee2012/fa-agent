@@ -5,8 +5,11 @@ Workbench and Teams both show the same lines. The ARM id is built from ``request
 without opening the full arguments JSON.
 """
 
+import re
+
 TOOLBOX_TARGET_KEYS = ("parentUrl", "entityUrl", "actionUrl", "functionUrl")
 TARGET_PREFIX = "目標（路徑／ID，未換成名稱）："
+_GUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", re.IGNORECASE)
 
 
 def arm_resource_id(request):
@@ -38,6 +41,16 @@ def arm_resource_id(request):
             return None
         parts.extend([kind, name])
     return "/".join(parts)
+
+
+def arm_resource_names(request):
+    """The names in an ARM target that its owner would know: each resource's, or the group's when the target is the whole
+    group. Left out: GUIDs, and names too long for the one sentence the assistant writes for the owner."""
+    if arm_resource_id(request) is None:
+        return ()
+    segments = request.get("resourceSegments")
+    names = [segment["resourceName"] for segment in segments] if segments else [request["scope"]["resourceGroupName"]]
+    return tuple(name for name in names if len(name) <= 100 and not _GUID.fullmatch(name))
 
 
 def arm_resource_hint(request, shape="{name}，{group}"):

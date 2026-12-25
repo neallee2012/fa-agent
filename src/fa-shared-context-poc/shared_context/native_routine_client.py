@@ -2,7 +2,9 @@
 
 from .errors import Problem
 from .native_capability_tools import NativeCapabilityClient
-from .native_routine_wire import NativeReminderQuery, NativeRoutineCheck, NativeRoutineCurrent, NativeWorkReminders
+from .native_routine_wire import (
+    NativeReminderQuery, NativeRoutineCheck, NativeRoutineCurrent, NativeRoutineList, NativeWorkReminders,
+)
 
 
 class NativeRoutineClient(NativeCapabilityClient):
@@ -13,6 +15,19 @@ class NativeRoutineClient(NativeCapabilityClient):
                 or value.next_after is not None and after is not None and value.next_after <= after):
             raise Problem(403, "NATIVE_ROUTINE_SCOPE", "the reminders belong to another conversation or cursor")
         return value
+
+    async def routines(self, conversation_id):
+        """Every schedule of this Agent, on or off. An API without this route fails here, so it never reads as none."""
+        found, after = [], None
+        while True:
+            page = await self._post(
+                "/routine/definitions", NativeReminderQuery(conversation_id=conversation_id, after=after), NativeRoutineList)
+            found += [view.definition for view in page.definitions]
+            if page.next_after is None:
+                return found
+            if after is not None and page.next_after <= after:
+                raise Problem(403, "NATIVE_ROUTINE_SCOPE", "the schedules answered another cursor")
+            after = page.next_after
 
     async def check(self, source):
         query = NativeRoutineCheck(

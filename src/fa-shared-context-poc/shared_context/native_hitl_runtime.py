@@ -15,6 +15,7 @@ import inspect
 import json
 import logging
 import os
+import re
 import secrets
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -43,10 +44,11 @@ from .native_hitl_wire import (
     NATIVE_HITL_HTTP_BYTES, NativeHitlControlReceipt, NativeHitlQuestion, NativeHitlQuestionCreate,
     NativeHitlQuestionReadback, ConnectorConsentCreate, ConnectorConsentReadback,
     NATIVE_HITL_FAILURE_GUIDANCE, native_hitl_failure_feedback, native_hitl_effect_material,
-    EXPLANATION_MISSING, NativeHitlExplanation,
+    EXPLANATION_MISSING, REASON_CHARS, NativeHitlExplanation,
     MAX_RULES, RULE_REASON_CHARS, RuleReason, CARD_NOTICE_ENV, CARD_NOTICE_PATH, DETACHED_ENV, RESULT_NOTICE_PATH,
     QUESTION_NOTICE_PATH, unattended_ask_seconds,
 )
+from .toolbox_card_targets import arm_resource_names
 
 _log = logging.getLogger(__name__)
 CAPABILITY_TOOL_GUIDANCE.update(NATIVE_HITL_FAILURE_GUIDANCE)
@@ -599,12 +601,52 @@ class NativeAutoReview:
                                    reason="review_unavailable")
 
 
-def _explanation(said):
-    """What the assistant wrote for the owner, or None when it left it out or wrote it past the bounds."""
+# The hour from which each word counts its twelve hours: 中午 11:30 is before noon, 晚上 12:00 is midnight.
+_HALF_DAY = {"凌晨": 0, "清晨": 0, "早上": 0, "上午": 0, "中午": 10, "下午": 12, "傍晚": 12,
+             "晚上": 17, "晚間": 17, "每晚": 17, "半夜": 20}
+# A clock time in a sentence, with such a word before it; not the 08:00 of UTC+08:00.
+_CLOCK_TIME = re.compile(rf"({'|'.join(_HALF_DAY)})?\s*(?<![\d+-])(\d{{1,2}})[:：](\d{{2}})(?!\d)", re.ASCII)
+UNCLEAR = NativeHitlExplanation(purpose="沒有寫清楚要做什麼。", reason="沒有寫清楚為什麼要做。")
+UNREAD = "提出這個動作之前，沒有查到 {name} 目前的狀態。"
+
+
+def _mentions(text, names):
+    """Whether one of ``names`` is in ``text``; vm-10 is not vm-1."""
+    return any(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", text, re.ASCII | re.IGNORECASE) for name in names)
+
+
+def _hours(word, hour):
+    """The hours of the day ``word`` and ``hour`` can mean; without a word, 3:30 is also 15:30."""
+    if not 0 < hour < 13:
+        return {hour % 24}
+    return {((hour - start) % 12 + start) % 24 for start in ((_HALF_DAY[word],) if word else (0, 12))}
+
+
+def _names_its_own(purpose, action):
+    """Whether ``purpose`` names the Azure resource in the arguments and, for a schedule, no other time instead."""
+    names = arm_resource_names(action.arguments.get("request"))
+    if names and not _mentions(purpose, names):
+        return False
+    said, own = (_CLOCK_TIME.findall(text) for text in (purpose, str(action.arguments.get("local_time"))))
+    if action.category != "routine" or not said or not own:
+        return True
+    hour, minute = int(own[0][1]), own[0][2]
+    return any(hour in _hours(word, int(said_hour)) and said_minute == minute for word, said_hour, said_minute in said)
+
+
+def _explanation(said, action, unread):
+    """What the owner's card says about the call, and whether the call goes back once first: the assistant left some of
+    it out, wrote it past the bounds or named another target or time, or nothing in this turn has shown ``unread``, its
+    target."""
     try:
-        return NativeHitlExplanation(**{key.removeprefix("fa_"): value for key, value in (said or {}).items()})
+        value = NativeHitlExplanation(**{key.removeprefix("fa_"): value for key, value in said.items()})
     except ValidationError:
-        return None
+        value = UNCLEAR
+    if not _names_its_own(value.purpose, action):
+        value = UNCLEAR
+    if unread is None:
+        return value, value is UNCLEAR
+    return value.model_copy(update={"reason": (UNREAD.format(name=unread) + value.reason)[:REASON_CHARS]}), True
 
 
 @dataclass
@@ -624,9 +666,24 @@ class _Call:
     noticed: bool = False
     # ADR-0028 step 2: the detached card's full reference when this call is the action that card allowed.
     carried: NativeHitlApprovalReference | None = None
-    # What the assistant wrote for the owner; ``unexplained``: its tool has the fields and this call left them out.
+    # What the card will say; ``unexplained``: the call goes back once before that, to be written or looked up.
     explanation: NativeHitlExplanation | None = None
     unexplained: bool = False
+
+    def may_show(self, names):
+        """Whether the model may have read one of ``names`` in this call's result. One FA cannot see whole counts, so a
+        card says a target was not read only when that is sure."""
+        if self.external_sdk or self.action.category == "delegation":
+            return self.dispatched
+        record = self.claim.record
+        if record.status != "done" or '"is_error":true' in record.result["text"]:
+            return False
+        text = record.result["text"]
+        # A failed command shows what it printed, not what it asked for.
+        asked = "" if re.search(r'"exit_code":-?[1-9]', text) else json.dumps(self.action.arguments, ensure_ascii=False)
+        # In JSON a line break or a quote right before a name ends in a letter or a digit.
+        seen = re.sub(r"\\(?:u[\da-fA-F]{4}|[nrt])", " ", asked + text)
+        return "image" in record.result or '"truncated":true' in text or _mentions(seen, names)
 
 
 class NativeHitlRuntime:
@@ -650,7 +707,7 @@ class NativeHitlRuntime:
         self.card_notice = os.environ.get(CARD_NOTICE_ENV) == "1"
         self.unattended_ask = timedelta(seconds=unattended_ask_seconds() if self.card_notice else 0)
         self.calls = {}
-        # The actions already refused once for their missing explanation, each with the review that asked for the owner.
+        # The actions already sent back once for their explanation, each with the review that asked for the owner.
         self._unexplained = {}
         # B1 PA-11: a fresh local ID per runtime, so a restarted turn never reopens an old question or its answer.
         self._wait_id, self._questions, self._consents, self._connects = secrets.token_hex(16), 0, 0, 0
@@ -812,6 +869,15 @@ class NativeHitlRuntime:
         await self._save(call, prior.model_copy(update={"reviews": (*prior.reviews, reviewed)}))
         return rules, reviewed
 
+    def _unread(self, action):
+        """The Azure resource ``action`` names, when this is an alert or scheduled turn and nothing in it has shown that
+        resource; None otherwise. A turn that goes on from another one is never asked: that one's reads are not here."""
+        receipt, names = self.context.receipt, arm_resource_names(action.arguments.get("request"))
+        if (receipt.routine is None or self.carry is not None or receipt.continuation is not None or not names
+                or any(call.may_show(names) for call in self.calls.values())):
+            return None
+        return names[-1]
+
     async def _view(self, call):
         reference = call.claim.record.hitl.pending
         if reference is None:
@@ -862,7 +928,7 @@ class NativeHitlRuntime:
                 if self.carry is not None and not self.used:
                     raise Problem(409, "NATIVE_HITL_CARRY_ONLY", "an executor turn runs its card's action first")
                 if call.unexplained and call.action.detached_sha256 not in self._unexplained:
-                    # Only once: if the repeat has none either, the owner still gets the card, which says so.
+                    # Only once: if the repeat is no better, the owner still gets the card, which says so.
                     self._unexplained[call.action.detached_sha256] = review
                     raise Problem(409, EXPLANATION_MISSING, "the owner's card needs the call's purpose and reason")
                 command = NativeHitlPendingCreate(
@@ -991,8 +1057,8 @@ class NativeHitlRuntime:
                     return False, "NATIVE_HITL_ALREADY_AUTHORIZED"
                 # Only a tool that ``explains`` has it (m2_copilot._own_arguments).
                 said = getattr(request, "explanation", None)
-                call.explanation = _explanation(said)
-                call.unexplained = said is not None and call.explanation is None
+                if said is not None:
+                    call.explanation, call.unexplained = _explanation(said, action, self._unread(action))
                 if direct:
                     # _authorize runs _allowed itself.
                     call.external_sdk = True

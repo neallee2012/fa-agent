@@ -914,14 +914,10 @@ class NativeSdkExecutor:
     async def _execute(self, receipt, scope, previous, control, accounting):
         self.preflight(receipt.capture, adopted=control.adopted)
         if receipt.routine is not None:
-            from .native_routine_client import NativeRoutineClient
             from .native_routine_wire import native_routines_enabled
-            client = self.routine_client
+            client = self._routine_client()
             if client is None:
-                if self.api_token_provider is None:
-                    raise Problem(503, "NATIVE_ROUTINE_UNCONFIRMED", "the original routine needs its Agent API credential")
-                client = NativeRoutineClient(self.api_url, self.api_token_provider)
-
+                raise Problem(503, "NATIVE_ROUTINE_UNCONFIRMED", "the original routine needs its Agent API credential")
             if not native_routines_enabled():
                 raise Problem(403, "NATIVE_ROUTINES_DISABLED", "native routines are disabled")
             await client.check(receipt.routine)
@@ -1044,7 +1040,8 @@ class NativeSdkExecutor:
         recall = await self._early_recall(receipt, previous, control, stack)
         from .native_routine_wire import native_routines_enabled
         routines = native_routines_enabled()
-        reminder_read = self._start_reminders(receipt, stack, timed) if routines else None
+        routine_client = self._routine_client() if routines else None
+        reminder_read = self._start_reminders(routine_client, receipt, stack, timed)
         with phase_timing("native_bind_capabilities", job_id=timed):
             bindings = await bind_capabilities(
                 context, self.capability_providers, stack, agent_messages=self.agent_tools is not None)
@@ -1052,7 +1049,7 @@ class NativeSdkExecutor:
         capability_results = {"read_tool_output": NativeToolOutputPage}
         if routines:
             system_message += await self._routine_tools(
-                context, receipt, control, accounting, tools, capability_results, reminder_read)
+                context, receipt, control, accounting, tools, capability_results, reminder_read, routine_client)
         system_message = _bound_tools(bindings, tools, capability_results, accounting, system_message)
         # agent-role v2 puts the Team's role text after every FA section but a recovery's continuation, which follows it.
         if instruction.role_prompt is not None and instruction.prompt_profile in SHARED_ROLE_PROFILES:
@@ -1123,11 +1120,13 @@ class NativeSdkExecutor:
             stack.push_async_callback(_settle_recall, recall)
         return recall
 
-    def _start_reminders(self, receipt, stack, timed):
+    def _routine_client(self):
         from .native_routine_client import NativeRoutineClient
-        client = self.routine_client
-        if client is None and self.api_token_provider is not None:
-            client = NativeRoutineClient(self.api_url, self.api_token_provider)
+        if self.routine_client is None and self.api_token_provider is not None:
+            return NativeRoutineClient(self.api_url, self.api_token_provider)
+        return self.routine_client
+
+    def _start_reminders(self, client, receipt, stack, timed):
         if client is None:
             return None
 
@@ -1141,13 +1140,14 @@ class NativeSdkExecutor:
         stack.push_async_callback(_settle_recall, reminder_read)
         return reminder_read
 
-    async def _routine_tools(self, context, receipt, control, accounting, tools, results, reminder_read):
+    async def _routine_tools(self, context, receipt, control, accounting, tools, results, reminder_read, client):
         """Adds the work-context, writing-style and proposal tools; returns the reminder text for the system message."""
         from .native_work_context import NativeWorkContext, NativeWritingStyle, work_context_tool, writing_style_tool
         related = _related_work(receipt)
         suffix = await _reminder_suffix(reminder_read, receipt, accounting, related)
         tools.append(guard_native_tool(context, work_context_tool(
-            self.reader, receipt, control, related=related, hitl_client=self.hitl_client)))
+            self.reader, receipt, control, related=related, hitl_client=self.hitl_client,
+            routine_client=client)))
         results["read_work_context"] = NativeWorkContext
         # Human and scheduled turns offer the same tools; each refuses outside a person's own turn.
         # The pinned runtime tells the model a tool it used earlier is "no longer available" when a later turn

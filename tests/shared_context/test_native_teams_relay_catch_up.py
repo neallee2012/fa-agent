@@ -311,7 +311,7 @@ def test_a_fixed_decision_answer_is_never_buried_under_earlier_replies(chat):
     chat.later()
     chat.finish("act-1", "三件事。")
     no_card = chat.decide("999999", activity="act-2").json()
-    assert no_card == {"state": "failed", "text": "這段聊天裡找不到這個代碼的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。"}
+    assert no_card == {"state": "failed", "text": "找不到對應的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。"}
     assert chat.pending() == [rid("act-1")]
 
 
@@ -341,7 +341,7 @@ def test_an_approval_code_carried_into_a_new_conversation_works_there(chat):
     chat.hitl.card("a" * 64, rid("act-1"))  # A card of conv_teams_a's conversation.
     shown = ask(chat, "act-2", "新對話", "這裡是 B。", chat="conv_teams_b")
     assert shown["text"] == f"先前的訊息還在等你處理：\n\n「寄信給 Neal？」\n\n{APPROVAL}\n\n——\n\n這裡是 B。"
-    # 「允許 301355」 typed where the code was shown decides that card, not 「找不到這個代碼的批准卡」.
+    # 「允許 301355」 typed where the code was shown decides that card, not 「找不到對應的批准卡」.
     assert chat.decide("301355", activity="act-3", chat="conv_teams_b").json() == {"state": "running", "text": RUNNING, "card": "allowed"}
     [(_, command)] = chat.hitl.submitted
     assert command.pending_id == "a" * 64 and command.choice == "allow_once"
@@ -407,7 +407,7 @@ def test_a_card_neither_in_this_conversation_nor_recorded_is_still_not_found(cha
     assert chat.post("act-1", "今天的待辦？").json()["state"] == "running"
     chat.hitl.card("c" * 64, rid("act-9"), conversation_id="conv-someone-else")
     no_card = chat.decide("698122", activity="act-2").json()
-    assert no_card == {"state": "failed", "text": "這段聊天裡找不到這個代碼的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。"}
+    assert no_card == {"state": "failed", "text": "找不到對應的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。"}
     assert chat.decide("698122", activity="act-3", chat="conv_teams_c").json() == no_card
     assert chat.hitl.submitted == []
 

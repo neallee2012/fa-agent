@@ -123,7 +123,8 @@ def relay_case(env, signing_key, monkeypatch, environ=None, real=False):
                   token(signing_key, {"oid": oid, "idtyp": "app"}, remove=("scp", "appid")))
         # A relay older than catch-up sends no acknowledgement header (this module's default); see the catch-up tests.
         headers = {"Authorization": "Bearer " + signed, **({"X-FA-Relay-Ack": "1"} if fixture.acks else {}),
-                   **({"X-FA-Relay-Steps": "1"} if fixture.steps else {})}
+                   **({"X-FA-Relay-Steps": "1"} if fixture.steps else {}),
+                   **({"X-FA-Relay-One-Card": "1"} if fixture.one_card else {})}
         return env.case.client.post(path, json=body, headers=headers)
 
     def post(activity="act-1", text="今天的待辦？", *, chat="conv_teams_a", user=owner, oid=RELAY, delegated=False,
@@ -147,7 +148,8 @@ def relay_case(env, signing_key, monkeypatch, environ=None, real=False):
         return sign(body, RESETS_PATH, oid, delegated)
 
     fixture = SimpleNamespace(env=env, records=records, post=post, decide=decide, ack=ack, reset=reset, owner=owner,
-                              waits=waits, seen=seen, hitl=hitl, now=now, acks=False, steps=False)
+                              waits=waits, seen=seen, hitl=hitl, now=now, acks=False, steps=False,
+                              one_card=False)
     return fixture
 
 
@@ -261,6 +263,16 @@ def test_the_final_reply_carries_the_rolled_back_notice_without_the_no_files_sen
                                    "environment_notice": {"kind": "environment_rolled_back", "without_files": True}}
     assert store.read(target.agent_id).switch_notice is None
     assert relay.post().json() == {"state": "done", "text": "三件事。"}
+
+
+def test_beside_a_card_that_says_the_rest_the_notice_is_the_whole_text(relay, monkeypatch):
+    store, target = switched(relay, monkeypatch)
+    store._update(target.agent_id, lambda current: current.model_copy(update={"switch_notice": "rolled_back"}))
+    relay.acks = relay.steps = relay.one_card = True
+    relay.post()
+    relay.hitl.card("a" * 64, rid("act-1"))
+    reply = relay.post().json()
+    assert (reply["state"], reply["text"], len(reply["approvals"])) == ("needs_approval", ROLLED_BACK, 1)
 
 
 def test_a_teams_reply_whose_clear_failed_shows_the_notice_again(relay, monkeypatch):
@@ -811,11 +823,11 @@ def test_a_message_whose_rid_is_missing_and_whose_send_was_not_dispatched_is_nev
 
 
 WORKBENCH = "這一步需要你批准，請到工作台處理，批准後結果會在工作台。"
-NO_CARD = "這段聊天裡找不到這個代碼的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。"
+NO_CARD = "找不到對應的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。"
 
 
 @pytest.mark.parametrize("kind,text", [
-    ("question", "助理有問題要問你：\n\n要看最近 1 小時還是 24 小時？\n\n1. 1 小時\n2. 24 小時\n\n請到工作台回答，結果會在工作台。"),
+    ("question", "助理有問題要問你：\n\n要看最近 1 小時還是 24 小時？\n\n- 1 小時\n- 24 小時\n\n請到工作台回答，結果會在工作台。"),
     ("consent", "助理要用的服務還沒連線。請到工作台完成連線，結果也會在那裡。")])
 def test_a_question_shows_its_text_and_choices_and_a_connect_card_points_to_the_workbench(relay, kind, text):
     relay.waits.append(kind)
@@ -1079,7 +1091,7 @@ def test_a_lost_commit_right_after_a_rules_change_asks_for_the_message_again(wai
 
     monkeypatch.setattr(relay.hitl, "rules", lambda principal: next(rules))
     monkeypatch.setattr(relay.hitl, "submit", rules_change_then_lost_commit)
-    assert relay.decide("301355").json() == {"state": "failed", "text": "這次沒有送成，請再傳一次同樣的指令。"}
+    assert relay.decide("301355").json() == {"state": "failed", "text": "這次沒有送成，請再試一次。"}
     assert [revision for _, revision in sent] == [0, 1] and sent[0][0] != sent[1][0]
     assert errors == [] and relay.hitl.cards["a" * 64].status == "pending"
 
@@ -1155,7 +1167,7 @@ def test_a_card_of_another_conversation_is_not_found(waiting):
 def test_a_repeated_code_asks_for_the_workbench(waiting):
     waiting.hitl.card("b" * 64, rid("act-1"))
     waiting.hitl.collide = True
-    assert waiting.decide("301355").json() == {"state": "failed", "text": "代碼重複，請到工作台處理。"}
+    assert waiting.decide("301355").json() == {"state": "failed", "text": "分不出是哪一張批准卡，請到工作台處理。"}
     assert waiting.hitl.submitted == []
 
 

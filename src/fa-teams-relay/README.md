@@ -15,7 +15,8 @@
    `streaming_response.is_streaming_channel` 為真；直接呼叫的 `expectReplies` 為假）改送串流的 informative 更新「助理正在處理這則訊息。」，
    最終回覆帶 `streamInfo`（`streamType: final`、`streamId`）關掉同一個串流。SDK 一看到帶 `streamInfo` 的 activity 就停掉每 3 秒的
    輸入中提示，所以個人聊天等待時看到的是這行狀態。Teams 拒收這個 final（串流已被關掉：逾時或主人按停止）時，記
-   `FA_RELAY_STREAM_CLOSED`，同一段文字改用一般訊息再送一次。串流 activity 由 relay 自己送，不用 SDK 的 `StreamingResponse`：
+   `FA_RELAY_STREAM_CLOSED`，同一則改用一般訊息再送一次。回覆只有卡片時（見下面「一張卡」），由第一張 Teams 收下的卡片帶同樣的
+   `streamInfo` 收尾，`text` 是空字串（2026-12-25；離線測試，還沒在 Teams 看過）。串流 activity 由 relay 自己送，不用 SDK 的 `StreamingResponse`：
    它在串流被關掉時吞掉錯誤，最終回覆沒送到也不會拋例外，relay 就會誤 ack。
 3. 平台沒帶 `x-agent-user-id`（SDK 的 `get_request_context().user_id`）就回「這個助理只回應它的主人。」，不呼叫 FA API。
    只收文字：沒有文字、或附件不是 Teams 自動附上的 `text/html` 副本（圖片、檔案等），回「這則沒有送給助理：這裡只能傳文字，檔案和圖片請到工作台傳。」，不呼叫 FA API。
@@ -38,31 +39,34 @@
      `RelayDecision` body；`value` 裡的其他欄位（Teams 可能加的、或冒充的 `user_oid`、工具名、pending id）一律不讀。`user_oid`
      仍只取平台的 `x-agent-user-id`。不符合的 `value` 當作沒有：沒有文字就回「這則沒有送給助理：這裡只能傳文字，檔案和圖片請到工作台傳。」，不呼叫 API。文字和按鈕資料同時有時，
      文字完全符合上面的指令就照文字，否則用按鈕資料。
-   - 按鈕按下後（個人聊天、有 `replyToId` 才做）：一收到就呼叫 API，同時把被按的那則卡片訊息改成「處理中…（代碼 …）」加打字的那一行、
+   - 按鈕按下後（個人聊天、有 `replyToId` 才做）：一收到就呼叫 API，同時把被按的那則卡片訊息改成「處理中…」加「如果一直沒有更新，請到工作台查看。」、
      拿掉按鈕（一次、最多 5 秒；API 先回了已允許、已拒絕或已過期就略過）；任何一次輪詢回覆帶 `card` 就立刻改成「✅ 已允許」「⛔ 已拒絕」「已處理過」「已過期」
      （沒有按鈕），不等 280 秒；最終回覆時卡片已是那個狀態就不再改。輪詢確認過的 `card` 不會被之後沒有 `card` 的回覆（舊 API
      replica）或 4xx 收回。沒有 `card`（重送、錯誤、無法確認、舊 API）就把按鈕還回去；API 回 `refused`（非主人、已退休）時卡片
-     維持「處理中」與打字那一行，不還按鈕，記 `FA_RELAY_CARD_REFUSED`。每次更新最多 8 秒、失敗再試一次；失敗只記
+     維持「處理中」那張，不還按鈕，記 `FA_RELAY_CARD_REFUSED`。每次更新最多 8 秒、失敗再試一次；失敗只記
      `FA_RELAY_CARD_UPDATE_FAILED error=<類別>`，回覆與 ack 照舊。一般回覆照打字的流程送；打字不更新卡片。打字指令附檔案（非
      `text/html`）照舊回「這則沒有送給助理：這裡只能傳文字，檔案和圖片請到工作台傳。」。
-   - 回覆帶 `card_only: true` 時（`text` 只說這張卡後來怎麼了，例如已拒絕、已過期），決定後的卡片改寫 `text`：第一句加代碼當標題（已允許前面加 ✅，已拒絕加 ⛔），
+   - 回覆帶 `card_only: true` 時（`text` 只說這張卡後來怎麼了，例如已拒絕、已過期），決定後的卡片改寫 `text`：第一句當標題（已允許前面加 ✅，已拒絕加 ⛔），
      其餘另起一行，動作的內容照樣留著。`Action.Execute` 的按下就不再另外送訊息，
      15 秒後（`LATE_ANSWER_SECONDS`）把同一張卡再寫一次：「處理中」晚到而蓋掉說明時，沒有文字可以看（停用排程的結果卡也一樣）。
      Teams 沒收下卡片更新，或卡片記的不是這段說明（例如另一次按下的決定），才把 `text` 當訊息送出，再試寫一次卡片。
      打字的指令沒有卡片可寫、`submit` 模式要用訊息收掉串流，都照舊送。舊 API 不帶這個欄位，卡片和訊息都和以前一樣。
+   - 回覆帶 `card_text` 時（按下提問的選項，而回合還有話要說；2026-12-25）：卡片寫 `card_text`（「✅ 已送出你的回答：「…」。」），訊息只送 `text`，
+     兩邊不重複。所以先寫卡片、再送訊息：Teams 8 秒內（`UPDATE_SECONDS`）沒收下，或卡片寫的是別次按下的結果時，訊息才補上這一句，卡片之後再寫一次。
+     卡片在輪詢期間已經寫好這一句時不必再等，直接送。舊 API 不帶它，整段都在訊息裡。
    - `Action.Execute` 的按下是 `adaptiveCard/action` invoke（`value.action.verb` 必須是 `fa_decide`，資料在 `value.action.data`，
      驗證和上面一樣）。它走同一個 `answer()`，送出和打字完全相同的 `/decisions` body。invoke 不等 API：同一個人（平台
      user oid）、同一個代碼在同一張卡片上已經有 API 給過的決定（已允許／已拒絕／已過期／已處理過）時，直接回那張決定後的卡片，
-     不再呼叫 API；其他情況都送 API，並立刻回「處理中」卡片（沒有按鈕、有打字那一行）。沒有 user oid、別人、別的代碼或別張卡片
+     不再呼叫 API；其他情況都送 API，並立刻回「處理中」卡片（沒有按鈕）。沒有 user oid、別人、別的代碼或別張卡片
      的按下一律送 API。之後由每個第一次按下的一個追蹤中的 task（最多 300 秒，錯誤都在 task 裡記 `FA_RELAY_FOLLOW_UP_FAILED`）用 `continue_conversation` 送回覆、ack，
      再把卡片改成決定後的樣子。handler 回傳不代表 Teams 已收到 invoke 的回應：Teams 在回應到達用戶端時才套上那張「處理中」，
      比它早送的卡片更新會被蓋掉（dev 2026-12-04 16:25Z，卡片停在「處理中」）。所以 handler 結束後（含例外或被取消）再等
      2 秒（`INVOKE_SETTLE_SECONDS`，也是追蹤中的 task，不拖慢 invoke 的回應），task 才會改卡片；只有卡片寫入等這 2 秒，回覆文字
-     在 API 決定後就送；要整則寫在卡片上的回覆（`card_only`、停用排程）例外，等寫過卡片才知道要不要送。這之前 API 給的決定先記進 relay 記憶，等滿 2 秒時若那次 API 呼叫還沒結束就寫一次（`phase=early`），不必等到 follow-up 結束；
+     在 API 決定後就送；要寫在卡片上的回覆（`card_only`、`card_text`、停用排程）例外，等寫過卡片才知道還要送什麼。這之前 API 給的決定先記進 relay 記憶，等滿 2 秒時若那次 API 呼叫還沒結束就寫一次（`phase=early`），不必等到 follow-up 結束；
      這段時間內的結果通知也不補寫這張卡片。決定一記進記憶，排隊中的「處理中」或按鈕寫入就不會再送出。
-     回覆送完、ack 完之後，task 不管卡片是不是已經寫過同一個決定，都再寫一次（確認寫入，同樣的卡片、同樣的重試與 `Retry-After` 規則），
-     成功就在記憶裡把那張卡片記成已確認。invoke 一律回 200 加卡片（群組聊天回一段文字、不改卡片）；handler 內任何例外都記
-     `FA_RELAY_INVOKE_FAILED`，回「暫時無法確認」加打字那一行。API `refused` 時卡片維持「處理中」與打字那一行、不還按鈕；
+     回覆和下一張卡送完、ack 完之後，task 再寫一次（確認寫入，同樣的卡片、同樣的重試與 `Retry-After` 規則），輪詢期間已經寫過同一個決定也一樣；
+     只有後面還有東西要送、剛才已經寫成的那次不再重寫。成功就在記憶裡把那張卡片記成已確認。invoke 一律回 200 加卡片（群組聊天回一段文字、不改卡片）；handler 內任何例外都記
+     `FA_RELAY_INVOKE_FAILED`，回「暫時無法確認」。API `refused` 時卡片維持「處理中」那張、不還按鈕；
      什麼都沒決定或決定失敗時，task 把按鈕寫回去。每次 invoke 記一行 `FA_RELAY_INVOKE_TIMING ms=<handler 毫秒>
      outcome=<cached|decided|working|failed|refused|text> first=<True|False>`（不含任何 ID）。task 的每次送出與卡片更新
      都在 callback 裡接住錯誤、出了 `continue_conversation` 再丟出，所以 SDK 的 `on_turn_error` 不會把「Exception caught : …」（含網址）貼進聊天，
@@ -86,7 +90,7 @@
      `update_activity`、Teams 實際的 `Retry-After` 值。這些都只有離線測試。
 5. 用 relay 自己的 managed identity 取 `BEHAVIOR_API_AUDIENCE` 的 token，`POST {BEHAVIOR_API_URL}/teams-relay/v1/turns`。
    同一則訊息每次送一樣的 body。個人聊天（`conversation.conversation_type` 為 `personal`）的每個請求都帶 header `X-FA-Relay-Ack: 1`，
-   告訴 API 這個 relay 會 ack，和 `X-FA-Relay-Steps: 1`，告訴 API 這個 relay 會自己畫出要批准的動作（舊 API 會忽略它們）。群組、頻道，以及 Copilot 視窗的一對一（線上是 `groupChat`，E1）都不帶，API 就不記錄、
+   告訴 API 這個 relay 會 ack，和 `X-FA-Relay-Steps: 1`，告訴 API 這個 relay 會自己畫出要批准的動作，以及 `X-FA-Relay-One-Card: 1`，告訴 API 這個 relay 的卡片自己把話說完（舊 API 會忽略它們）。群組、頻道，以及 Copilot 視窗的一對一（線上是 `groupChat`，E1）都不帶，API 就不記錄、
    不附加先前的回覆。訊息進哪段 FA 對話由 API 決定：個人聊天在告警結果或提問卡之後 30 分鐘內打的字（提問卡從送出起算到 `answer_by` 後 30 分鐘），接在那次告警的對話
    （ADR-0020 補充 `alert-follow`）；relay 不用改。
    `/turns` 的請求在 Teams 有給時區時另帶 header `X-FA-Time-Zone`：先取 activity 的 `localTimezone`，沒有就取 `clientInfo` 的
@@ -120,22 +124,27 @@
 每則記一行 `FA_RELAY_IMAGES count=… sent=… resized=… failed=…`（不含 ID 或內容）。需要 Pillow（`requirements.txt`，沒有相依套件）。
 stage 2026-12-05 在個人聊天送出一張縮過的圖，主人看得到（[ADR-0021 紀錄](../../docs/adr/0021-teams-reply-images.md#deploy-1205)）；單則多大會被拒、多張、桌面版與手機版的顯示都還沒看過。離線測試在 `tests/fa_teams_relay/test_teams_relay_images.py`。
 
+**一張卡（ADR-0020 補充 [`one-card`](../../docs/adr/0020-pending-card-notify.md#one-card)，2026-12-25；離線測試，還沒在 Teams 看過）。** 提問和批准各只出一張卡，訊息只說卡片沒說的。個人聊天的請求帶
+`X-FA-Relay-One-Card: 1`，API 就把卡片會說的從 `text` 拿掉，所以 `text` 可以是空字串；空的就不送文字訊息，只送卡片，有 `confirm` 時照樣 ack。
+`text` 有字時（先前的回覆、工作環境通知）先送它，再送卡片。`text` 是空的、卡片的格式又不對時，送「助理在等你處理，但這裡顯示不出來，請到工作台處理。」。
+舊 API 不認得這個標頭，`text` 照舊有整段內容，relay 照舊先送文字、再送卡片。測試在 `tests/fa_teams_relay/test_teams_relay_one_card.py`。
+
 **自己回合的批准按鈕（ADR-0020 補充）。** relay 沒有自己的旗標：API 沒設 `FA_TEAMS_RELAY_APPROVAL_BUTTONS=0`（2026-12-08 起預設開）時，
 `needs_approval` 回覆才會帶 `approvals`（`[{"code": "六位數字", "summary": "…", "step"?}]`）；舊 API 不帶，relay 就只送文字。只有個人聊天
-（會帶 `X-FA-Relay-Ack` 的聊天）理會它，文字照原本流程送出、ack 完之後才送卡片，每張卡一則：
+（會帶 `X-FA-Relay-Ack` 的聊天）理會它，文字（有的話）照原本流程送出、ack 完之後才送卡片，每張卡一則：
 - **有 `step`（Neal 2026-12-24）**：認得 `X-FA-Relay-Steps: 1` 的 API 會把要執行的動作放在 `step`（欄位和下面 card_notice 的卡一樣，
-  少了 `code` 與 `minutes_left`；助理提議新排程時多一個 `schedule`），文字不再重複內容。每張都送，沒有張數上限：標題「助理想執行這個動作，等你批准」，接目的、原因、工具、目標、參數，最後「也可以回覆「允許 代碼」或「拒絕 代碼」。」，
+  少了 `code` 與 `minutes_left`；助理提議新排程時多一個 `schedule`），文字不再重複內容。每張都送，沒有張數上限：標題「助理想執行這個動作，等你批准」，接目的、原因、工具、目標、參數，
   按鈕是「允許」「拒絕」「顯示原始 JSON」；畫法和按下後留著內容都和下面的卡片通知相同。放不進 24,000 bytes 或 Teams 沒收下的那張，改送同樣內容的文字
-  （一行一項；太長就把參數寫成一行 JSON；還是太長就留目的、原因、工具與目標，並寫「參數太長，這裡放不下，請到工作台看完整內容。」），後面跟一張小按鈕卡。
+  （一行一項；太長就把參數寫成一行 JSON；還是太長就留目的、原因、工具與目標，並寫「參數太長，這裡放不下，請到工作台看完整內容。」；最後一行「請按下面的「允許」或「拒絕」；按鈕沒出現時，請到工作台處理。」），後面跟一張小按鈕卡。
 - **`step` 有 `schedule`**（助理提議新排程，白話的時間）：標題「助理想建立這個排程，等你批准」，接目的、原因、「排程：…」「內容：…」（`arguments` 的 `content`），不寫工具、目標、參數，因為主人要決定的是什麼時候做什麼；
   「顯示原始 JSON」照舊放真正的參數。文字也放不下時，內容那一行寫「內容太長，這裡放不下，請到工作台看完整內容。」。
-- **沒有 `step`**（舊 API、步驟太大的那張）：前 3 張（`MAX_APPROVAL_CARDS`）各送一則小卡，內容「這一步需要你批准（…）（代碼 …）。」與「允許」「拒絕」；
-  超過 3 張時，文字會列出每張的打字指令。小卡沒送出的，補一則文字列出打字指令。
+- **沒有 `step`**（舊 API、步驟太大的那張）：前 3 張（`MAX_APPROVAL_CARDS`）各送一則小卡，內容「這一步需要你批准（…）（代碼 …）。」與「允許」「拒絕」，代碼用來對應它前面的文字；
+  超過 3 張時，文字會列出每張的打字指令。小卡沒送出的，補一則文字「批准（…）的按鈕卡可能沒送到，請到工作台處理。」。
 
-兩種卡都用同一個 `FA_TEAMS_RELAY_BUTTON_MODE`。群組與頻道只送文字。`approvals` 形狀不對記 `FA_RELAY_APPROVALS_INVALID`，當作沒有。卡片最多 15 秒，沒送出的再給 15 秒送文字；
+兩種卡都用同一個 `FA_TEAMS_RELAY_BUTTON_MODE`。群組與頻道只送文字。`approvals` 形狀不對記 `FA_RELAY_APPROVALS_INVALID`，當作沒有。卡片最多等 15 秒；沒送出的改送文字，文字和回覆一樣不限時，它後面的小按鈕卡也最多等 15 秒。
 送失敗只記 `FA_RELAY_APPROVAL_CARD_FAILED`（補的文字失敗記 `FA_RELAY_APPROVAL_TYPED_FAILED`），不影響回覆文字與 ack；每則記一行 `FA_RELAY_APPROVAL_CARDS count=… sent=…`。文字送不出就不送卡片。
 按下去走既有的按鈕流程（`/decisions`，body 和打字完全相同）；`Action.Execute` 按下後的 follow-up 送出回覆文字時，
-回覆若又在等新的批准卡，也照樣跟著送那張卡。新卡在被按的卡寫成已允許／已拒絕之後才送；同一張卡在決定進行中又被按
+回覆若又在等新的批准卡，也照樣跟著送那張卡。新卡接在回覆文字後面送，不等被按的批准卡寫成已允許／已拒絕，因為 Teams 忙線時卡片更新可能要等幾十秒（按下的是提問時先等它最多 8 秒，見上面的 `card_text`）；同一張卡在決定進行中又被按
 （連按，或 `Action.Execute` 和它的 `Action.Submit` 備援）共用一次決定，新卡只由第一下送一次。
 
 **停用排程的勾選卡（Neal 2026-12-24；只有離線測試，沒在 Teams 看過）。** 主人在個人聊天傳「停用排程」或「停用所有排程」時，API 的 `done` 回覆多帶
@@ -162,18 +171,23 @@ API 沒有給結果（連不上、4xx、等到上限；relay 內部失敗另記 
 **告警回合的提問卡（Neal 2026-12-06）。** relay 沒有自己的旗標：告警或排程回合呼叫 `ask_user` 時，API 送一則
 `{"kind": "question", "reference", "notice"（`qn-`＋40 位小寫十六進位）, "question"（1～2,000 字）, "choices"（0～10 項，每項 1～200 字）,
 "allow_freeform", "minutes_left"（1～60）}`；`choices` 空而 `allow_freeform` 是 false 回 422。relay 送成一則 Adaptive Card（`execute` 模式 1.5，`submit` 模式 1.4，`submit` 模式同樣資料改用 `Action.Submit`）：
-開頭「助理有問題要問你，請在約 m 分鐘內回答：」、問題（API 在前面寫明是哪則告警、哪個排程或你允許的那一步；最多 20 行，其餘接在最後一行；每行照 `visible()` 轉寫）、每個選項一行與一個按鈕
-（資料只有 `{fa_answer: notice, pick: "k"}`，不帶選項文字，由 API 依編號對回存的選項；verb `fa_answer`），`allow_freeform` 時再加輸入框 `fa_answer_text`（必填，最多 2,000 字）與
-「送出我的回答」（資料 `{fa_answer: notice, pick: "other"}`）；最後一行「沒回答的話，助理會先用手上的資料做完。」。按下只收個人聊天、格式不對就當沒按（回「這則沒有送給助理：這裡只能傳文字，檔案和圖片請到工作台傳。」、不呼叫 API）、同一張卡在送出中又被按就共用一次，
+標題「助理有問題要問你，請在約 m 分鐘內回答」（粗體）、問題（API 在前面寫明是哪則告警、哪個排程或你允許的那一步；最多 20 行，其餘接在最後一行；每行照 `visible()` 轉寫；成對的 `**` 畫成粗體、行內程式碼用等寬字，記號不顯示，其他 Markdown 照原文）、每個選項一個按鈕
+（verb `fa_answer`，送出的是 `{fa_answer: notice, pick: "k"}`，由 API 依編號對回存的選項），`allow_freeform` 時再加輸入框 `fa_answer_text`（必填，最多 2,000 字）與
+「送出我的回答」（資料 `{fa_answer: notice, pick: "other"}`）；按鈕前面一行淡色字「沒回答的話，助理會先用手上的資料做完。」。
+按鈕可能看不到或看不全時（`numbered`，標準見 [ADR-0020 補充](../../docs/adr/0020-pending-card-notify.md#one-card)），才在卡片上逐項列出「1. …」並讓按鈕帶編號；其他時候選項只在按鈕上。API 有同一條規則，決定打編號算不算回答。
+按鈕資料另有 `fa_shown`（問題、選項、`allow_freeform`、分鐘數），只用來在按下後把問題留在卡片上，不送給 API，格式不對就當沒有。
+按下只收個人聊天、格式不對就當沒按（回「這則沒有送給助理：這裡只能傳文字，檔案和圖片請到工作台傳。」、不呼叫 API）、同一張卡在送出中又被按就共用一次，
 合格就輪詢 `POST /teams-relay/v1/answers`，body 是 `activity_id`、`chat_id`、`user_oid`、（個人聊天的）`reference`、`notice`、`pick`，以及「送出我的回答」時的 `text`（去頭尾空白）。
-告警和排程回合的回覆只有文字，不帶圖片或批准卡；`card` 是 `answered`、`handled` 或 `expired` 時卡片拿掉按鈕，API 都帶 `card_only`，所以寫的是 API 的說明（例如「✅ 已送出你的回答，助理會接著做。」），
-不另外送訊息；舊 API 沒帶時寫「✅ 已送出你的回答。」「已處理過」「已過期」，訊息照送。其他結果卡片原樣保留。按鈕不帶選項文字，所以問題 2,000 字加 10 個 200 字選項的卡片在 `execute` 模式也在 24,000 bytes（UTF-16）之內。
-主人沒按鈕、直接在個人聊天打選項編號或文字（dev 2026-12-07）時，relay 照一般訊息送 `/turns`，不用改。API 會把它寫成這張卡的回答，回「✅ 已送出你的回答：「…」。」（`done`，不帶 `card`），所以卡片本身不會改成已送出。
+告警和排程回合的回覆只有文字，不帶圖片或批准卡；`card` 是 `answered`、`handled` 或 `expired` 時卡片拿掉按鈕，API 都帶 `card_only`，所以寫的是 API 的說明（例如「✅ 已送出你的回答：「…」，助理會接著做。」），
+不另外送訊息；舊 API 沒帶時寫「✅ 已送出你的回答。」「已處理過」「已過期」，訊息照送。其他結果把原本的卡（含按鈕）放回去。
+`fa_shown` 讓卡片超過 24,000 bytes（UTF-16）時就不帶：問題 2,000 字加 10 個 200 字選項也放得進一張卡，只是按下後的卡片只剩結果。粗體和程式碼很多、還是放不下時，就不分樣式。
+主人沒按鈕、直接在個人聊天打選項文字或畫面上的編號（dev 2026-12-07）時，relay 照一般訊息送 `/turns`，不用改。API 會把它寫成這張卡的回答，回「✅ 已送出你的回答：「…」。」（`done`，不帶 `card`），所以卡片本身不會改成已送出。
 
-**主人自己回合的提問按鈕（2026-12-25）。** 個人聊天的 `needs_approval` 回覆帶 `question`（`{"notice"（同上）, "choices"（1～10 項，每項 1～200 字）}`）時，
-relay 先送文字，再送一則只有選項按鈕的卡（「按一下就會送出你的回答：」）；整題和怎麼打字回答都在文字裡，所以卡片沒送到也能回答。按鈕資料和上面的提問卡相同，
-也輪詢 `/answers`，但這則回覆會接著帶那個回合的後續：回合還在跑，卡片就先改成「✅ 已送出你的回答。」；之後的結果、截圖、下一題的按鈕和批准卡，都照 `/turns` 的回覆處理。
-`question` 格式不對就不送卡，記 `FA_RELAY_QUESTION_INVALID`；卡片送出記 `FA_RELAY_QUESTION_CARD count=…`，Teams 沒收下記 `FA_RELAY_QUESTION_CARD_FAILED`。
+**主人自己回合的提問按鈕（2026-12-25）。** 個人聊天的 `needs_approval` 回覆帶 `question`（`{"notice"（同上）, "choices"（1～10 項，每項 1～200 字）, "question"?, "allow_freeform"?, "text"?}`）時，
+relay 送一張卡，畫法和上面的提問卡相同（`question_card`）：標題「助理有問題要問你」、問題、可以自己回答時一行淡色字「也可以直接打字回答。」、每個選項一個按鈕，沒有輸入框。
+卡片放不進 24,000 bytes 或 Teams 15 秒內沒收下時，改送 `text`（同一題寫成文字，不限時），再送一則只有選項按鈕的卡（「按一下就會送出你的回答：」）。舊 API 不帶 `question` 裡的後三個欄位，整題在回覆的 `text`，relay 就只送這張按鈕卡。
+按下後卡片先寫「正在送出你的回答：「…」…」（沒有按鈕），也輪詢 `/answers`，但這則回覆會接著帶那個回合的後續：回合還在跑，卡片就先改成「✅ 已送出你的回答：「…」。」；之後的結果、截圖、下一題的按鈕和批准卡，都照 `/turns` 的回覆處理。
+`question` 格式不對就不送卡，記 `FA_RELAY_QUESTION_INVALID`；卡片送出記 `FA_RELAY_QUESTION_CARD count=… whole=是不是整題都在卡上`，Teams 沒收下記 `FA_RELAY_QUESTION_CARD_FAILED`。
 
 **主動送訊（ADR-0020 第三片，`/invocations`）。** 沒設 `FA_TEAMS_RELAY_NOTIFY_CALLER` 時不掛 handler，`/invocations` 照舊回 501。
 設了以後：
@@ -194,14 +208,14 @@ relay 先送文字，再送一則只有選項按鈕的卡（「按一下就會�
      `{"serviceUrl", "bot": {"id"}, "conversation": {"id", "tenantId", "conversationType": "personal"}}`。relay 補上
      `channelId: "msteams"`，組成 SDK 的 conversation reference。
 3. card_notice 每張卡各送一則 Adaptive Card，重點、內容和按鈕都在同一張（Neal 2026-12-24）：第一行「助理想執行 1 個動作，等你批准（約剩 m 分鐘）」
-   （多張時寫「助理想執行 N 個動作，等你批准：第 k 個（約剩 m 分鐘）」，也是訊息的 `summary`）、目的、原因、工具、目標、參數、打字指令，以及「允許」「拒絕」「顯示原始 JSON」；有工作台網址時多一個「到工作台」按鈕，
-   沒有時打字指令那行寫「…，或到工作台處理。」。所有放工具參數的訊息（這裡、上面自己回合的卡、下面的結案卡）共用 `Shown`、`step_lines`、`argument_rows`，不各寫一份。
+   （多張時寫「助理想執行 N 個動作，等你批准：第 k 個（約剩 m 分鐘）」，也是訊息的 `summary`）、目的、原因、工具、目標、參數，以及「允許」「拒絕」「顯示原始 JSON」；有工作台網址時多一個「到工作台」按鈕，
+   沒有時最後一行寫「也可以到工作台處理。」。所有放工具參數的訊息（這裡、上面自己回合的卡、下面的結案卡）共用 `Shown`、`step_lines`、`argument_rows`，不各寫一份。
    - 目的與原因照助理寫的顯示（換行收成空格）；沒有 `explanation` 時寫「助理沒有寫這個動作的目的和原因。」，按下後的卡（已允許、已拒絕、已處理過、已過期）就不提。
    - 「目標」先寫 `subject`，再寫 `target`；`target` 只是重複工具名（`<server>/<server>-<tool>`）時不寫，兩個都沒有就沒有這一行。完整資源 ID 仍在參數裡。
    - 參數攤平成一行一項，每一項都直接看得到：名稱是完整路徑（`scope.type`、`b[0].name`），因為上層的鍵會改變意思；只有包住全部參數的外層鍵改寫在標題一次（「參數（request）」）。空的清單與物件也列。字串原樣顯示（連續空格也保留），會和其他值混淆的才加引號（`"5"`、`""`）。
      有換行的字串（多行指令）一行一行顯示：名稱自己一行，值的每一行前面加「│ 」（`labelled`），值裡寫的「目標：…」就不會被當成卡片的欄位。
      規則不分工具。`arguments` 的完整 JSON 放在 `Action.ShowCard` 裡，點「顯示原始 JSON」才展開。
-   - 按鈕資料多一個 `fa_shown`（工具、目標、參數 JSON，有的話再加 `subject`、目的、原因、`schedule`），只用來在按下後把內容留在卡片上，不參與決定、不送給 API；格式不對就當沒有。`Action.Submit` 備援不帶它，那種按下後的卡片只剩狀態。
+   - 按鈕資料多一個 `fa_shown`（工具、目標、參數 JSON，有的話再加 `subject`、目的、原因、`schedule`），只用來在按下後把內容留在卡片上，不參與決定、不送給 API；格式不對就當沒有。內容已經用文字送出的小按鈕卡只帶一個名稱（`subject`）。`Action.Submit` 備援不帶它，那種按下後的卡片只剩狀態。
    - `more` 大於 0 時，最後一張卡多一行「另外 K 步放不進這則訊息，請到工作台處理。」。
    - 卡片 JSON 以 UTF-16 計超過 24,000 bytes（沒有目的與原因時，實測參數約 2,000 個英文字以上、或約 45 項以上；多行的值每行約算一項，每行 60 個英文字約 29 行），或 Teams 沒收下的卡，改送下面的文字加小按鈕卡，內容一樣完整。
      全部的卡都由卡片或文字送到才回 `sent`；整張卡這一段最多用掉 60 秒的三分之二，留時間給文字。部分送到、其餘失敗時回 `failed`，API 之後重試會讓主人多收到一次已送到的卡；同一個代碼只能決定一次。在回 `sent` 之前，已送到的卡按了也不會生效（API 只認 `sent` 的通知），可以到工作台處理。
@@ -209,19 +223,20 @@ relay 先送文字，再送一則只有選項按鈕的卡（「按一下就會�
 
    文字形式由 relay 用固定模板組（`main.py` 的 `NOTICE_*`），不收呼叫者給的整段文字，內容和卡片一樣，也是參數一行一項；超過 24,000 bytes 時才把參數寫成一行 JSON，API 算大小用的就是這個最短的寫法。以下是它的模板。
    段落之間空一行：開頭「助理有 N 步在等你批准。」（N＝張數＋`more`）；每張
-   「k. 目的：…／原因：…／工具：…／目標：…／參數：<arguments 的 JSON，非 ASCII 原樣>／約剩 m 分鐘。回「允許 代碼」執行這一步一次；回「拒絕 代碼」不執行。」
+   「k. 目的：…／原因：…／工具：…／目標：…／參數：<arguments 的 JSON，非 ASCII 原樣>／約剩 m 分鐘。請按下面的「允許」或「拒絕」；按鈕沒出現時，請到工作台處理。」
    （斜線處是換行；沒有 `explanation` 時前兩行換成「助理沒有寫…」）；`more` 大於 0 時「另外 K 步放不進這則訊息，請到工作台處理。」；最後「也可以到工作台處理：<網址>」，沒有網址就
    「也可以到工作台處理。」。目的、原因、工具名、目標與參數裡的控制字元與格式字元（換行、bidi 覆寫等，Unicode 類別 Cc、Cf）寫成
    `\uXXXX`，模型給的值就假造不出一行、也改不了顯示順序；API 算大小時也要照這樣換。這則訊息用 `textFormat: xml` 送：文字先做 HTML 跳脫，換行寫成 `<br/>`，連續空格保留，所以參數不會被當成 Markdown 或 HTML 改掉
    （原本用 `plain`，dev 2026-12-24 看到 Teams 把換行全部收掉；`xml` 的畫面 dev 還沒看過）。加上標記後超過 24,000 bytes 就改送原本的 `plain` 文字，內容一樣完整。
    組好的（`plain`）文字以 UTF-16 計超過 24,000 bytes 回 422、不送。
-   文字之後，文字裡的每張卡另送一則小的按鈕卡（`execute` 模式 1.5，`submit` 模式 1.4）：「k. 工具：…（約剩 m 分鐘）」「也可以回覆「允許 代碼」或「拒絕 代碼」。」
+   文字之後，文字裡的每張卡另送一則小的按鈕卡（`execute` 模式 1.5，`submit` 模式 1.4）：「k. 工具：…（約剩 m 分鐘）」
    與「允許」「拒絕」兩個按鈕，放得下時再加「顯示原始 JSON」，資料 `{"fa_choice": "allow_once"|"deny", "code": "代碼"}`。`FA_TEAMS_RELAY_BUTTON_MODE`
    決定按鈕種類：`execute`（預設，`Action.Execute`，verb `fa_decide`）或 `submit`（舊的 `Action.Submit`）；其他值啟動失敗。
    Universal Actions 需要卡片 1.5；`execute` 模式每個按鈕帶 `fallback`：同標題、同資料的 `Action.Submit`，不支援的舊用戶端按下去就是一則訊息。
+   有按鈕的批准卡和提問卡都帶 `fallbackText`「這張卡在這裡顯示不出來，請到工作台處理。」，畫不出這個版本的用戶端會顯示它。
    兩種按下都收，所以切換前送出的卡片照樣能按。每張卡自己一則訊息，因為更新被按的卡會換掉整則訊息，文字與別張卡才不受影響。工具名一樣經過
    `\uXXXX` 轉寫，而且放在 `TextRun`（不渲染 Markdown）。卡片 JSON 以 UTF-16 計超過 24,000 bytes 的那張不送
-   （`FA_RELAY_NOTIFY_BUTTONS_DROPPED`），文字照送，仍可打字批准。
+   （`FA_RELAY_NOTIFY_BUTTONS_DROPPED`），文字照送，主人照文字寫的到工作台處理。
 
    帶 `steps` 的結果（告警結案）送成一張卡：`text` 的各段（第一段和最後一段粗體；最後一段是下面動作的標題，例如「處置」），接每個動作的目的、原因、工具、目標、參數，按鈕是「顯示原始 JSON」和「到工作台」。只有一個動作時沒有小標；多個時各有「第 k 個動作」，
    `uncertain` 的寫「第 k 個動作（不確定有沒有執行）」。助理沒寫目的和原因就不提。放不下或 Teams 拒收時改送同樣內容的文字，再放不下就只留工具與目標，並寫「參數太長，這裡放不下，請到工作台看完整內容。」。

@@ -25,7 +25,7 @@
 | 批次 | 結果 |
 |---|---|
 | [ADR-0019 V1～V6](../progress.md#adr0019-v1-v6-1203) | dev跑完：V1、V2、V6過；V3、V4、V5部分通過（寫入入口取秘密沒真環境驗到；ARM runCommand進不了AKS）。跨RG磁碟沒被擋，Neal 12-04接受風險（[ADR](../adr/0019-owner-approved-remediation.md#known-risk-cross-rg-disk)）。 |
-| [客戶上線](../progress.md#onboarding-dev-1222) | [手冊](../customer-onboarding.md)；[新環境到結案](../progress.md#onboarding-fresh-1223)過；復原未跑。[第76版](../progress.md#release-76-dev-1224)dev過，Teams剩2項；停用卡待dev；[回覆原則](../progress.md#reply-principle-dev-1224)dev有、stage無；[提問按鈕](../progress.md#ask-buttons-1225)未部署 |
+| [客戶上線](../progress.md#onboarding-dev-1222) | [手冊](../customer-onboarding.md)；[新環境到結案](../progress.md#onboarding-fresh-1223)過；復原未跑。[第77版](../progress.md#release-77-1225)含relay已上stage，手機畫面沒看過；[先查證](../progress.md#verify-first-1225)未部署；#1601讀網頁修正待dev |
 | 第44～64版 | [63～64](../progress.md#stage-v63-1202)間隔排程、依規則放行、B撞TPM修正；62模型分頁；61～50見[progress](../progress.md#stage-v50-1119)；[44、45](../progress.md#stage-v44-v45-1107)真人回合待Neal。 |
 
 ## 下一步

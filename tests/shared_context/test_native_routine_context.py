@@ -9,6 +9,7 @@ import pytest
 from shared_context import native_sdk
 from shared_context.behavior_native_turn_wire import NativeSubmit, NativeTurnCapture
 from shared_context.m2_copilot import ToolFailure
+from shared_context.native_routine_wire import NativeRoutineDefinition, NativeRoutineList, NativeRoutineView
 from shared_context.sdk_pin import RUNTIME_VERSION
 from test_native_routine_turns import routine_request
 from test_native_responses import response_submit, responses
@@ -58,10 +59,18 @@ def test_only_the_scheduled_sdk_input_carries_its_original_occurrence_and_starte
     assert parts["routines"].source_sha256 == "a" * 64
 
 
-def routine_client(active=lambda: True, *, checked=None):
+def routine_client(active=lambda: True, *, checked=None, schedules=None):
     from shared_context.native_routine_client import NativeRoutineClient
 
     def reply(request):
+        if request.url.path == "/work-policy/v1/native-capabilities/routine/definitions":
+            if schedules is None:
+                return httpx.Response(404, json={"detail": "Not Found"})
+            after = json.loads(request.content)["after"]
+            left = [item for item in schedules if after is None or item.routine_id > after]
+            return httpx.Response(200, content=NativeRoutineList(
+                definitions=tuple(NativeRoutineView(definition=item, definition_sha256=item.sha256) for item in left[:20]),
+                next_after=left[19].routine_id if len(left) > 20 else None).model_dump_json())
         if request.url.path == "/work-policy/v1/native-capabilities/routine/reminders":
             return httpx.Response(200, json={
                 "purpose": "attention-only-not-turn-dispatch", "reminders": [], "next_after": None})
@@ -147,6 +156,57 @@ def test_work_context_reads_the_original_rid_instead_of_inventing_a_new_work(har
     assert observed[0]["data"]["content"] == "Keep working on the original report."
     assert observed[0]["data"]["source_kind"] == "human"
     assert observed[0]["authorization"] is False
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_the_assistant_reads_whether_its_schedules_are_on_and_an_older_api_never_reads_as_none(
+        harness, monkeypatch, tmp_path, known):
+    monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
+
+    def schedule(number, content, enabled, conversation_id="another-cid"):
+        return NativeRoutineDefinition.model_validate_json(json.dumps({
+            "request_id": f"version-{number}", "routine_id": f"daily-{number:02}", "conversation_id": conversation_id,
+            "schedule": {"kind": "daily", "time_zone": "Asia/Taipei", "local_time": "09:10"}, "content": content,
+            "enabled": enabled, "tenant_id": "tenant", "team_id": "team", "agent_id": "agent", "owner_oid": "owner",
+            "approved_at": "2026-12-24T08:03:11Z"}))
+    # Control characters take the most room in JSON: the fullest page still fits.
+    schedules = [*(schedule(number, "\x01" * 300, True) for number in range(20)), schedule(20, "整理文章。", False)]
+    pages = []
+
+    async def sdk(**options):
+        tool = next(item for item in options["tools"] if item.name == "read_work_context")
+
+        async def read(after=0):
+            return json.loads((await tool.handler({
+                "arguments": {"section": "routines", "after": after}, "session_id": options["sdk_session_id"],
+                "tool_call_id": "read-schedules"})).text)
+        if known:
+            pages.append(await read())
+            schedules[20] = schedule(20, "整理文章。", False, pages[0]["conversation_id"])
+            pages.append(await read(20))
+        with pytest.raises(ToolFailure, match="could not be read"):
+            await read(21 if known else 0)
+        return await sdk_answer(options)
+
+    monkeypatch.setattr(native_sdk, "run_copilot", sdk)
+    executor = native_sdk.NativeSdkExecutor(
+        root=tmp_path / "schedules", runtime_path=tmp_path / "OFFLINE-not-executed",
+        api_url="https://api.offline.invalid",
+        model_url="https://offline-fixture.services.ai.azure.com/api/projects/offline/openai/v1",
+        token_provider=lambda: "OFFLINE", routine_client=routine_client(schedules=schedules if known else None))
+    executor.reader = harness.runtime
+    harness.runtime.executor, harness.runtime.preflight = executor, executor.preflight
+    assert harness.invoke(submit("human-first")).status_code == 202
+    harness.wait("human-first", "completed")
+    if known:
+        assert [len(page["data"]["routines"]) for page in pages] == [20, 1]
+        assert [page["next_after"] for page in pages] == [20, None]
+        elsewhere = pages[0]["data"]["routines"][0]
+        assert elsewhere["content_start"] == "\x01" * 200 and not elsewhere["in_this_conversation"]
+        assert pages[1]["data"]["routines"] == [{
+            "time_zone": "Asia/Taipei", "local_time": "09:10", "enabled": False, "in_this_conversation": True,
+            "last_changed_at": "2026-12-24T16:03+08:00", "content_start": "整理文章。"}]
 
 
 def test_a_completed_work_stopped_too_late_reads_as_a_saved_result_not_cancelled_work():

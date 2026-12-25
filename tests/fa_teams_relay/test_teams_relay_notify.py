@@ -198,10 +198,10 @@ def test_the_card_notice_is_the_relays_fixed_template(relay):
     assert shown(chat.teams.sent[0]) == (
         "助理有 4 步在等你批准。\n\n"
         f"1. {UNSAID}\n工具：shell\n目標：/srv/fa/files\n參數\ncommand：rm 舊檔.txt\n"
-        "約剩 9 分鐘。回「允許 123456」執行這一步一次；回「拒絕 123456」不執行。\n\n"
+        "約剩 9 分鐘。請按下面的「允許」或「拒絕」；按鈕沒出現時，請到工作台處理。\n\n"
         f"2. 目的：{WHY['purpose']}\n原因：{WHY['reason']}\n"
         "工具：mcp_github_create_issue\n目標：github:fa/ops\n參數\nlabels[0]：ops\ntitle：週報\n"
-        "約剩 8 分鐘。回「允許 654321」執行這一步一次；回「拒絕 654321」不執行。\n\n"
+        "約剩 8 分鐘。請按下面的「允許」或「拒絕」；按鈕沒出現時，請到工作台處理。\n\n"
         "另外 2 步放不進這則訊息，請到工作台處理。\n\n"
         "也可以到工作台處理：https://workbench.example.test/")
 
@@ -232,7 +232,7 @@ def test_a_notice_whose_markup_does_not_fit_goes_as_the_plain_text_the_api_sized
     script = "<" * 9_000
     assert chat.invoke({**NOTICE, "cards": [{**CARD, "arguments": {"script": script}}]}).json() == {"state": "sent"}
     message = chat.teams.sent[0]
-    assert message.text_format == "plain" and script in message.text and "回「允許 123456」" in message.text
+    assert message.text_format == "plain" and script in message.text and "請按下面的「允許」或「拒絕」" in message.text
     assert relay_main.size(message) <= relay_main.TEXT_UTF16_BYTES
 
 
@@ -413,25 +413,29 @@ def test_each_card_gets_its_own_button_message_after_the_full_text(relay, mode, 
     chat = relay(mode=mode)
     assert chat.invoke({**NOTICE, "cards": [CARD, OTHER_CARD], "more": 1}).json() == {"state": "sent"}
     text, *buttons = chat.teams.sent
-    assert "回「允許 123456」執行這一步一次；回「拒絕 123456」不執行。" in text.text
-    assert "回「允許 654321」執行這一步一次；回「拒絕 654321」不執行。" in text.text
+    assert text.text.count("請按下面的「允許」或「拒絕」；按鈕沒出現時，請到工作台處理。") == 2
     assert not text.attachments and len(buttons) == 2
     for message, index, card in zip(buttons, (1, 2), (CARD, OTHER_CARD)):
         content = adaptive(message)
         assert json.loads(raw(content)) == card["arguments"]
         content["actions"].pop()  # the exact JSON; the two buttons stay
         assert [action["type"] for action in content["actions"]] == [kind] * 2
-        # Universal Actions need 1.5; an older client presses the Action.Submit fallback with the same title and data.
+        # Universal Actions need 1.5; an older client presses the Action.Submit fallback, which decides the same.
         assert content["version"] == ("1.5" if mode == "execute" else "1.4")
+        pressed = [("允許", {"fa_choice": "allow_once", "code": card["code"]}), ("拒絕", {"fa_choice": "deny", "code": card["code"]})]
         assert [action.get("fallback") for action in content["actions"]] == ([
-            {"type": "Action.Submit", "title": action["title"], "data": action["data"]} for action in content["actions"]]
+            {"type": "Action.Submit", "title": title, "data": data} for title, data in pressed]
             if mode == "execute" else [None, None])
         assert [action.get("verb") for action in content["actions"]] == ["fa_decide" if mode == "execute" else None] * 2
+        name = f"（{index}. {card['tool']}）"
         assert [(action["title"], action["data"]) for action in content["actions"]] == [
-            ("允許", {"fa_choice": "allow_once", "code": card["code"]}), ("拒絕", {"fa_choice": "deny", "code": card["code"]})]
+            (title, {**data, relay_main.SHOWN_KEY: {"subject": name}}) for title, data in pressed]
         assert [text for *_, text in runs(content)] == [
-            f"{index}. 工具：{card['tool']}（約剩 {card['minutes_left']} 分鐘）",
-            f"也可以回覆「允許 {card['code']}」或「拒絕 {card['code']}」。"]
+            f"{index}. 工具：{card['tool']}（約剩 {card['minutes_left']} 分鐘）"]
+        # Nothing in the text gives the code, so neither does the pressed card.
+        press = relay_main.button(SimpleNamespace(type="message", name=None, text=None, value=content["actions"][0]["data"]))
+        assert [texts(card.content)[0] for card in (press.working(), press.again(mode), press.done("allowed"))] == [
+            f"處理中…{name}", f"請按「允許」或「拒絕」{name}。", f"✅ 已允許{name}"]
         assert card["target"] not in json.dumps(content, ensure_ascii=False)
 
 
@@ -467,7 +471,7 @@ def test_an_oversized_button_card_is_dropped_and_the_text_still_goes(relay, monk
     long = {**CARD, "code": "111111", "tool": "工" * 256}
     assert chat.invoke({**NOTICE, "cards": [long, OTHER_CARD]}).json() == {"state": "sent"}
     text, *buttons = chat.teams.sent
-    assert "回「允許 111111」" in text.text and "回「允許 654321」" in text.text
+    assert "工" * 256 in text.text and OTHER_CARD["tool"] in text.text
     assert [adaptive(message)["actions"][0]["data"]["code"] for message in buttons] == ["654321"]
     out = capsys.readouterr().out
     assert "FA_RELAY_NOTIFY_BUTTONS_DROPPED reason=too_long count=1" in out and "buttons=1/1" in out
@@ -575,7 +579,7 @@ def test_a_card_is_one_message_with_every_argument_on_its_own_line_and_the_exact
         message.summary, UNSAID, "工具：" + ARM["tool"], "目標：/srv/fa/files", "參數（request）", "actionName：start", "force：true",
         "resourceSegments[0].resourceName：vm-1", "resourceSegments[0].resourceType：virtualMachines",
         "scope.resourceGroupName：rg-1", "scope.type：ResourceGroup",
-        "tags：[]", "也可以回覆「允許 123456」或「拒絕 123456」。"]
+        "tags：[]"]
     assert json.loads(raw(content)) == ARM["arguments"]
     allow, deny, _, workbench = content["actions"]
     assert [(action["title"], action["data"]["fa_choice"], action["data"]["code"]) for action in (allow, deny)] == [
@@ -600,7 +604,7 @@ def test_a_card_says_why_first_then_the_tool_and_what_it_acts_on(relay):
     assert {run["type"] for block in content["body"] for run in block["inlines"]} == {"TextRun"}
     press = relay_main.button(SimpleNamespace(type="message", name=None, text=None, value=json.loads(json.dumps(
         content["actions"][0]["data"]))))
-    assert texts(press.working().content)[1:-1] == texts(content)[1:-1]
+    assert texts(press.working().content)[1:-1] == texts(content)[1:]
 
 
 @pytest.mark.parametrize("tool,target,subject,line", [
@@ -624,9 +628,8 @@ def test_several_cards_are_numbered_and_the_last_one_counts_the_rest(relay):
     first, second = [texts(adaptive(message)) for message in chat.teams.sent]
     assert first[0] == "助理想執行 2 個動作，等你批准：第 1 個（約剩 9 分鐘）"
     assert second[0] == "助理想執行 2 個動作，等你批准：第 2 個（約剩 8 分鐘）"
-    assert first[-1] == "也可以回覆「允許 123456」或「拒絕 123456」，或到工作台處理。"
-    assert second[-2:] == ["也可以回覆「允許 654321」或「拒絕 654321」，或到工作台處理。",
-                           "另外 2 步放不進這則訊息，請到工作台處理。"]
+    assert first[-1] == "也可以到工作台處理。"
+    assert second[-2:] == ["也可以到工作台處理。", "另外 2 步放不進這則訊息，請到工作台處理。"]
 
 
 @pytest.mark.parametrize("arguments,wrapper,rows", [
@@ -693,8 +696,8 @@ def test_a_card_too_large_to_go_whole_goes_as_its_text_and_buttons(relay):
     assert chat.invoke({**NOTICE, "cards": [large, OTHER_CARD]}).json() == {"state": "sent"}
     whole, text, buttons = chat.teams.sent
     assert adaptive(whole)["actions"][0]["data"]["code"] == "654321"
-    assert "x" * 4_000 in text.text and "回「允許 123456」" in text.text and "654321" not in text.text
-    assert adaptive(buttons)["actions"][0]["data"] == {"fa_choice": "allow_once", "code": "123456"}
+    assert "x" * 4_000 in text.text and OTHER_CARD["tool"] not in text.text
+    assert adaptive(buttons)["actions"][0]["data"]["code"] == "123456"
 
 
 def test_a_card_teams_refuses_is_covered_by_its_text(relay):
@@ -702,7 +705,7 @@ def test_a_card_teams_refuses_is_covered_by_its_text(relay):
     assert chat.invoke({**NOTICE, "cards": [CARD, OTHER_CARD]}).json() == {"state": "sent"}
     whole, text, buttons = chat.teams.sent
     assert adaptive(whole)["actions"][0]["data"]["code"] == "123456"
-    assert "回「允許 654321」" in text.text and "123456" not in text.text
+    assert OTHER_CARD["tool"] in text.text and "rm 舊檔.txt" not in text.text
     assert adaptive(buttons)["actions"][0]["data"]["code"] == "654321"
 
 
@@ -723,7 +726,7 @@ def test_a_hung_card_leaves_time_for_its_text(relay, monkeypatch):
     monkeypatch.setattr(Teams, "send_activities", hang_on_cards)
     chat = relay()
     assert chat.invoke(NOTICE).json() == {"state": "sent"}
-    assert "回「允許 123456」" in chat.teams.sent[0].text
+    assert "command：rm 舊檔.txt" in chat.teams.sent[0].text
 
 
 def test_the_pressed_card_keeps_the_step_it_showed_and_the_api_never_gets_it(relay):
@@ -734,12 +737,12 @@ def test_the_pressed_card_keeps_the_step_it_showed_and_the_api_never_gets_it(rel
         "action": {"verb": relay_main.VERB, "data": json.loads(json.dumps(shown_card["actions"][1]["data"]))}}))
     assert press.body() == ({"choice": "deny", "code": "123456"}, relay_main.DECISIONS_PATH)
     assert press.same == ("deny", "123456") and press.key == "123456"
-    unsaid, *step = texts(shown_card)[1:-1]
+    unsaid, *step = texts(shown_card)[1:]
     assert unsaid == UNSAID
     for card, lines in ((press.done("denied"), step), *(
             (waits, [unsaid, *step]) for waits in (press.working(), press.again("execute"), press.failed("x")))):
         assert texts(card.content)[1:1 + len(lines)] == lines and json.loads(raw(card.content)) == ARM["arguments"]
-    assert texts(press.done("denied").content)[0] == "⛔ 已拒絕（代碼 123456）"
+    assert texts(press.done("denied").content)[0] == "⛔ 已拒絕"
     assert [action["type"] for action in press.done("denied").content["actions"]] == ["Action.ShowCard"]
     again = press.again("execute").content["actions"][1]["data"]
     assert again == shown_card["actions"][1]["data"]

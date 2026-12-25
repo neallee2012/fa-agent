@@ -14,6 +14,7 @@ KEY = "qn-" + "b" * 40
 CHOICES = ["先停 vm-a", "等明天‮再看"]
 NOTICE = {"kind": "question", "reference": REFERENCE, "notice": KEY, "question": "要先停 vm-a 嗎？\n\n還是等\u202e明天？",
           "choices": CHOICES, "allow_freeform": True, "minutes_left": 7}
+SHOWN = {key: NOTICE[key] for key in ("question", "choices", "allow_freeform", "minutes_left")}
 ANSWERED = ["✅ 已送出你的回答。"]
 TEXT = "已送出你的回答，助理會接著做。"
 
@@ -52,26 +53,28 @@ def test_the_question_is_one_card_with_a_button_per_choice_and_a_box_for_the_own
     content = sent_card(chat)
     assert content["version"] == ("1.5" if mode == "execute" else "1.4")
     lines = [run["text"] for block in content["body"] if block["type"] == "RichTextBlock" for run in block["inlines"]]
-    assert lines == ["助理有問題要問你，請在約 7 分鐘內回答：", "要先停 vm-a 嗎？", "還是等\\u202e明天？",
-                     "1. 先停 vm-a", "2. 等明天\\u202e再看", "沒回答的話，助理會先用手上的資料做完。"]
+    assert lines == ["助理有問題要問你，請在約 7 分鐘內回答", "要先停 vm-a 嗎？", "還是等\\u202e明天？",
+                     "沒回答的話，助理會先用手上的資料做完。"]
     [box] = [block for block in content["body"] if block["type"] == "Input.Text"]
     assert (box["id"], box["isMultiline"], box["maxLength"], box["isRequired"], box["errorMessage"]) == (
         "fa_answer_text", True, 2000, True, "請先輸入你的回答。")
     assert [action["type"] for action in content["actions"]] == (
         ["Action.Execute"] * 3 if mode == "execute" else ["Action.Submit"] * 3)
-    submits = [action.get("fallback", action) for action in content["actions"]]
-    assert [(action["title"], action["data"], action.get("associatedInputs")) for action in submits] == [
-        ("1. 先停 vm-a", data(), "none"), ("2. 等明天\\u202e再看", data("2"), "none"),
-        ("送出我的回答", {"fa_answer": KEY, "pick": "other"}, None)]
+    buttons = [("先停 vm-a", data(), "none"), ("等明天\\u202e再看", data("2"), "none"),
+               ("送出我的回答", {"fa_answer": KEY, "pick": "other"}, None)]
+    assert [(action["title"], action["data"], action.get("associatedInputs")) for action in content["actions"]] == [
+        (title, {**value, "fa_shown": SHOWN}, inputs) for title, value, inputs in buttons]
     if mode == "execute":
         assert {action["verb"] for action in content["actions"]} == {"fa_answer"}
+        submits = [action["fallback"] for action in content["actions"]]
+        assert [(action["title"], action["data"], action.get("associatedInputs")) for action in submits] == buttons
 
 
 def test_without_a_box_the_card_has_only_the_choice_buttons(relay):
     chat = relay()
     assert chat.invoke({**NOTICE, "allow_freeform": False}).json() == {"state": "sent"}
     content = sent_card(chat)
-    assert [block["type"] for block in content["body"]] == ["RichTextBlock"] * 6
+    assert [block["type"] for block in content["body"]] == ["RichTextBlock"] * 4
     assert [action["data"]["pick"] for action in content["actions"]] == ["1", "2"]
     assert all("associatedInputs" not in action for action in content["actions"])
 
@@ -80,21 +83,22 @@ def test_a_question_without_choices_is_the_box_alone(relay):
     chat = relay()
     assert chat.invoke({**NOTICE, "choices": []}).json() == {"state": "sent"}
     content = sent_card(chat)
-    assert [action["data"] for action in content["actions"]] == [{"fa_answer": KEY, "pick": "other"}]
+    assert [action["fallback"]["data"] for action in content["actions"]] == [{"fa_answer": KEY, "pick": "other"}]
 
 
-def test_a_long_choice_is_whole_in_the_card_and_its_button_names_only_its_number(relay):
+def test_a_long_choice_is_whole_in_the_card_and_cut_on_its_button_which_sends_its_number(relay):
     chat = relay()
     assert chat.invoke({**NOTICE, "choices": ["長" * 200]}).json() == {"state": "sent"}
     content = sent_card(chat)
     action = content["actions"][0]
-    assert action["data"] == data() and action["fallback"]["data"] == data()
+    assert action["data"] == {**data(), "fa_shown": {**SHOWN, "choices": ["長" * 200]}}
+    assert action["fallback"]["data"] == data()
     assert len(action["title"]) == relay_main.TITLE_CHARS and action["title"].endswith("…")
     assert "1. " + "長" * 200 in [run["text"] for block in content["body"] if block["type"] == "RichTextBlock"
                                   for run in block["inlines"]]
 
 
-@pytest.mark.parametrize("question", ["問" * 2000, "問\n" * 1000, "\r\n" * 900 + "問" * 200])
+@pytest.mark.parametrize("question", ["問" * 2000, "問\n" * 1000, "\r\n" * 900 + "問" * 200, "**問**題" * 333])
 @pytest.mark.parametrize("mode", ["execute", "submit"])
 def test_the_largest_question_the_api_sends_fits_one_card(relay, mode, question):
     chat = relay(mode=mode)
