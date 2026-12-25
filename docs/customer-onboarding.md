@@ -286,7 +286,7 @@ python deploy/azd/onboarding_check.py
 
 1. 停掉測試 VM：`az vm stop --ids "<測試 VM 的完整 resource ID>"`。
 2. 等規則觸發。`az vm stop` 的 VM 仍會計費，做完要啟動或解除配置。
-3. 主人在 Teams 看診斷結果。出現批准卡時，先核對資源名稱和參數，再按「允許」。卡片約 30 分鐘內有效。
+3. 主人在 Teams 看診斷結果。出現批准卡時，先看助理寫的目的和原因，再核對資源名稱和參數，然後按「允許」。卡片約 30 分鐘內有效。
 
 **讀回**：三件事都看到，才算完成。
 
@@ -315,7 +315,7 @@ python deploy/azd/onboarding_check.py
 | 建立 | 用一句話請助理排程，寫明時間和時區，例如「每天 09:00（台北時間）檢查 `<資源群組>` 的 VM 狀態」 |
 | 批准 | 核對批准卡上的時間、時區和內容，再按「允許」。沒按就不會建立 |
 | 看結果 | 每一輪結束後，結果會送到這個聊天。沒收到時，到工作台的對話選單看「排程」；送不出去的通知只重試幾次 |
-| 停用 | 傳「停用排程」列出生效中的排程和代碼，再傳「停用排程 <代碼>」 |
+| 停用 | 傳「停用排程」，在卡片上勾選後按「停用勾選的排程」，結果會寫在同一張卡上；要全部停用就傳「停用所有排程」，卡片會先全部勾選。停用後不能直接恢復，之後要用就請助理重新建立 |
 
 每一輪都是一個付費回合。升級到會送結果的版本後，**既有的排程也會開始把結果送到主人的 Teams**，不需要的先停用。
 
@@ -405,7 +405,7 @@ az containerapp logs show -g "rg-<環境名稱>" -n (azd env get-value FA_API_AP
 
 安裝檢查在作者的 dev 和 stage 環境唯讀跑過，2026-12-23 也在 `public` 的 azd 環境跑過。`private` 只有離線測試。
 
-「只用 Teams 管理排程」的四步，2026-12-23 在作者的 dev 環境走通一次（[紀錄](progress.md#routine-teams-dev-1223)），沒有在 `azd` 裝的環境跑過。結果通知只收過一次成功的；沒做完、助理太忙、出過批准卡的那幾種，只有離線測試。
+「只用 Teams 管理排程」的建立、批准和看結果，2026-12-23 在作者的 dev 環境走通一次（[紀錄](progress.md#routine-teams-dev-1223)），沒有在 `azd` 裝的環境跑過。停用當時是輸入代碼；現在的勾選卡只有離線測試，還沒有在 Teams 上看過。結果通知只收過一次成功的；沒做完、助理太忙、出過批准卡的那幾種，只有離線測試。
 
 拆除時自動刪除 Agent 的 Entra 身分，只有離線測試；2026-12-24 那次是手動刪的。
 
@@ -421,8 +421,8 @@ az containerapp logs show -g "rg-<環境名稱>" -n (azd env get-value FA_API_AP
 
 ## Verified against
 
-- 程式基準：`origin/main` `30e0f711`（2026-12-24 重核 `c249c709` 之後的差異：告警 app 擁有者、拆除、Teams 排程；其他段落沿用 `c249c709` 的核對）。
-- 已讀程式：`deploy/azd/fa_azd.py`（`preprovision`、`deploy`、`upgrade`、`window_ip`）、`teams.py`、`sre.py`、`alert-app-admin.ps1`、`profile.py`（`build`）、`onboarding_check.py`、`deploy/stage/seed_agents.py`；`infra/shared-context/foundation.bicep`；`src/fa-shared-context-poc/` 的 `shared_context/native_alerts.py`、`behavior_native_capture.py`、`native_hitl_wire.py`、`native_teams_relay.py`（`_stop_routine`）、`native_result_notice.py`（`routine_text`），以及 `web_test_console/index.html`、`alert_bindings.py`。
+- 程式基準：`origin/main` `30e0f711`（2026-12-24 重核 `c249c709` 之後的差異：告警 app 擁有者、拆除、Teams 排程；其他段落沿用 `c249c709` 的核對）。「停用」一列依 PR #1588 的勾選卡重核。
+- 已讀程式：`deploy/azd/fa_azd.py`（`preprovision`、`deploy`、`upgrade`、`window_ip`）、`teams.py`、`sre.py`、`alert-app-admin.ps1`、`profile.py`（`build`）、`onboarding_check.py`、`deploy/stage/seed_agents.py`；`infra/shared-context/foundation.bicep`；`src/fa-shared-context-poc/` 的 `shared_context/native_alerts.py`、`behavior_native_capture.py`、`native_hitl_wire.py`、`native_teams_relay.py`（`_stop_routine`、`stop_routines`）、`native_result_notice.py`（`routine_text`），以及 `web_test_console/index.html`、`alert_bindings.py`；`src/fa-teams-relay/main.py`（`routines_card`、`Stop`）。
 - 實際驗證：連結、錨點與 PowerShell 語法。步驟 5 查 redirect URI 的兩行，2026-12-22 在作者的 dev 環境唯讀跑過。2026-12-23～24 照本頁在全新環境跑過，範圍見[還沒有驗過的事](#never-run)。
 - 證據與限制：`private` 的實測來自 2026-12-15 與 12-16 的測試環境，兩個都已拆除。12-15 的原始紀錄沒有放進 repo。步驟 7 關於測試 VM 的指示，依據是 dev 的實測（[ADR-0028](adr/0028-sre-as-application.md)）。
 - 官方來源（2026-12-22 查閱，括號是頁面更新日）：

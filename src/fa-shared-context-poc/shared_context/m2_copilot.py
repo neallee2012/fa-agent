@@ -176,6 +176,9 @@ class ToolSpec:
     parameters: dict
     handler: Callable[[dict], Awaitable[ToolOutput]]
     is_terminal: bool = False
+    # Whether the model also writes ``native_hitl_wire.EXPLANATION_FIELDS``: always (True), if it likes (False) or no
+    # (None). ``parameters`` stays the tool's own schema.
+    explains: bool | None = None
 
 
 def _json_value(value):
@@ -1176,8 +1179,33 @@ def _model_route(turn):
     return httpx.URL(str(base).rstrip("/") + prefix + "/model/v1" + model_path), wire_api, model_path
 
 
+def _model_schema(schema, explains):
+    """``schema`` as the model sees it."""
+    if explains is None:
+        return schema
+    from .native_hitl_wire import EXPLANATION_FIELDS
+    return {**schema, "properties": {**schema.get("properties", {}), **EXPLANATION_FIELDS},
+            **({"required": [*schema.get("required", ()), *EXPLANATION_FIELDS]} if explains else {})}
+
+
+def _own_arguments(spec, call, field):
+    """``call`` with only ``spec``'s own arguments in ``field``; what the model wrote for the owner moves to its
+    ``explanation``, or is dropped where the tool does not ask for it. The first step for a call, so its digest, review,
+    journal and tool never see those fields."""
+    arguments = getattr(call, field, None)
+    if spec is None or not isinstance(arguments, dict):
+        return call
+    from .native_hitl_wire import EXPLANATION_FIELDS
+    call = copy.copy(call)
+    if spec.explains is not None:
+        call.explanation = {key: value for key, value in arguments.items() if key in EXPLANATION_FIELDS}
+    setattr(call, field, {key: value for key, value in arguments.items() if key not in EXPLANATION_FIELDS})
+    return call
+
+
 def _tool_specs(turn):
-    """``(specs, validators)`` by tool name, each spec owning its own copy of a checked schema."""
+    """``(specs, validators)`` by tool name: each spec with its own copy of a checked schema, as the model sees it; each
+    validator for the tool's own arguments."""
     specs, validators = {}, {}
     # Captured capability tools keep their "<entry>-<tool>" catalog names; other tool names stay unchanged.
     capability_names = set() if turn.capability_session is None else set(turn.capability_session.custom_tools)
@@ -1192,7 +1220,7 @@ def _tool_specs(turn):
             raise ValueError("Custom tools require an object JSON schema")
         _check_local_schema(schema)
         Draft202012Validator.check_schema(schema)
-        specs[supplied.name] = dataclasses.replace(supplied, parameters=schema)
+        specs[supplied.name] = dataclasses.replace(supplied, parameters=_model_schema(schema, supplied.explains))
         validators[supplied.name] = Draft202012Validator(schema)
     return specs, validators
 
@@ -1718,6 +1746,7 @@ class _TurnHandlers:
 
     def _custom_permission(self, request, invocation):
         turn = self.turn
+        request = _own_arguments(self.prepared.specs.get(getattr(request, "tool_name", None)), request, "args")
         approved, feedback, state_room = self._custom_admission(request, invocation)
         if approved and (turn.native_hitl is not None or turn.native_operations is not None):
             return self._reviewed_custom_decision(request, invocation)
@@ -1773,6 +1802,7 @@ class _TurnHandlers:
         name, call_id = invocation.tool_name, invocation.tool_call_id
         if invocation.session_id != self.turn.sdk_session_id or name not in self.prepared.validators:
             return self.tool_failure(name, call_id, "Invalid custom tool invocation")
+        invocation = _own_arguments(self.prepared.specs[name], invocation, "arguments")
         validation_error = _argument_error(self.prepared.validators[name], invocation.arguments)
         if validation_error:
             return self.tool_failure(name, call_id, validation_error, schema_error=True)

@@ -20,6 +20,8 @@ import hashlib
 import logging
 import math
 import os
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -34,6 +36,7 @@ from .behavior_native_turn_wire import NativeRead
 from .behavior_operations import _parse
 from .behavior_wire import Digest, Identifier, WireModel
 from .errors import Problem
+from .native_alert_watch import alert_facts
 from .native_card_notice import (
     _LOST, CAS_ATTEMPTS, LEASE, MAX_ATTEMPTS, RELAY_BUDGET, NotifyRelayClient, Reason, owner_reference,
 )
@@ -43,10 +46,15 @@ from .native_hitl_wire import (
 )
 from .native_responses_wire import NATIVE_RESPONSES_PROFILE
 from .native_result_event import _turns
+from .native_result_notice import _named, opening
 from .native_teams_reach import NOTIFY_RELAYS_ENV, notify_relays
 from .native_teams_relay import CHAT_PARTITION, Chat, follow_chat, teams_relay_agents
 
 LABEL = "FA_QUESTION_NOTICE"
+# How long after its read started a card waits for the name of the alert or schedule that asks; past it the question
+# goes out without one.
+NAME_SECONDS = 10
+_ASKING = ThreadPoolExecutor(max_workers=4, thread_name_prefix="fa-question-asking")
 log = logging.getLogger(__name__)
 
 
@@ -90,8 +98,8 @@ class QuestionNoticeReply(WireModel):
 
 
 class RelayQuestion(WireModel):
-    """The ``invocations`` body: the question as saved, the relay words the card itself. ``notice`` is the row's key,
-    which a press sends back."""
+    """The ``invocations`` body: the question as saved, after what it is about (``work_name``); the relay words the card
+    itself. ``notice`` is the row's key, which a press sends back."""
 
     kind: Literal["question"] = "question"
     reference: dict[str, JsonValue]
@@ -100,6 +108,18 @@ class RelayQuestion(WireModel):
     choices: tuple[ChoiceText, ...]
     allow_freeform: bool
     minutes_left: Annotated[int, Field(ge=1, le=60)]
+
+
+def work_name(turn):
+    """What ``turn`` works on, to put before its question: the alert (also when it carries out a step allowed for one),
+    the schedule or the step the owner allowed; "" for any other turn."""
+    routine = turn.routine
+    if routine is None:
+        return ""
+    if routine.alert is not None:
+        return f"告警「{_named(alert_facts(routine.trigger_data))[0]}」："
+    # An executor turn's message is FA's own instruction, not the schedule's.
+    return "你允許的那一步：" if routine.executes is not None else f"排程「{opening(turn.command.content)}」："
 
 
 def read_notice(records, partition, key):
@@ -203,18 +223,30 @@ class QuestionNotices:
             return True
         return False
 
-    def _point(self, asked, chat, key, answer_by):
+    def _asking(self, call):
+        """The turn that asks, read as its Agent's owner."""
+        gateway, owner = self.turns(call.agent_id)
+        return gateway.read(owner, NativeRead(request_id=call.request_id))[0]
+
+    @staticmethod
+    def _worded(asking, by, question):
+        """``question`` after the name of what it is about; alone when that is unknown at ``by`` or leaves no room."""
+        try:
+            named = work_name(asking.result(timeout=by - time.monotonic())) + question
+        except Exception as error:  # the question matters more than its name
+            log.warning("%s_UNNAMED code=%s", LABEL, type(error).__name__)
+            return question
+        return named if len(named) <= 2000 else question  # QuestionText's bound
+
+    def _point(self, asking, chat, key, answer_by):
         """Point ``chat`` at the card just sent (``key``) and at the asking turn's conversation when a Teams message
         can continue it (the Responses lane); the newest card or alert wins. Each failed write is only logged."""
         try:
             chat.ask(key, int(answer_by.timestamp()))
         except Problem as error:
             log.warning("%s_POINT_SKIPPED code=%s", LABEL, error.body["error"]["code"])
-        if self.turns is None:
-            return
         try:
-            gateway, owner = self.turns(asked.call.agent_id)
-            turn, _ = gateway.read(owner, NativeRead(request_id=asked.call.request_id))
+            turn = asking.result()
         except Problem as error:
             log.warning("FA_TEAMS_CHAT_FOLLOW_SKIPPED code=%s", error.body["error"]["code"])
             return
@@ -246,16 +278,18 @@ class QuestionNotices:
             if notice.answer_by <= now:
                 self._settle(principal, qid, attempt, state="gave_up", reason="expired")
                 return
+            asked = view.question.command.question
+            asking, by = _ASKING.submit(self._asking, asked.call), time.monotonic() + NAME_SECONDS
             token = self.sender.token(label=LABEL + "_RELAY")
             if token is None:
                 return
-            # The token can take seconds. A call started with less than RELAY_BUDGET of lease left could overlap the
-            # next claim's, and one at answer_by would show a card no answer can reach.
+            question = self._worded(asking, by, asked.question)
+            # Both can take seconds. A call started with less than RELAY_BUDGET of lease left could overlap the next
+            # claim's, and one at answer_by would show a card no answer can reach.
             now = self.hitl._now()
             if now - notice.lease_at > LEASE - RELAY_BUDGET or notice.answer_by <= now:
                 return
-            asked = view.question.command.question
-            body = RelayQuestion(reference=reference, notice=key, question=asked.question, choices=asked.choices,
+            body = RelayQuestion(reference=reference, notice=key, question=question, choices=asked.choices,
                                  allow_freeform=asked.allow_freeform,
                                  minutes_left=min(60, math.ceil((notice.answer_by - now).total_seconds() / 60)))
             state = self.sender.send(relay.invocations_url, body, token, label=LABEL + "_RELAY")
@@ -264,7 +298,7 @@ class QuestionNotices:
                 # A claim that lost its lease settles nothing and so points nowhere.
                 if self._settle(principal, qid, attempt, state="sent", relay_oid=relay.relay_oid,
                                 sent_at=self.hitl._now()):
-                    self._point(asked, Chat.in_partition(
+                    self._point(asking, Chat.in_partition(
                         self.records, self._partition(principal), agent_id, relay.relay_oid,
                         reference["conversation"]["id"]), key, notice.answer_by)
             elif state == "blocked":

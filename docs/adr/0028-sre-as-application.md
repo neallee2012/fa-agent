@@ -262,7 +262,7 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
    - 沒收到解除時，還有卡在等主人、或還有執行回合在跑，就是「待批准」。沒有卡在等、沒有回合在跑，而且有卡執行過，才開始等外部解除。一張都沒執行就照舊結案並註明。
    - 「待批准」和現在一樣沒有期限，靠每張卡 30 分鐘到期收尾。主人不理，最後一張卡到期時事件照「全部卡都被拒或逾時」結案；但已有卡執行過時，就改成開始等外部解除（例如檢查卡跑過、修復卡逾時）。
    - 同一個回合出的卡互為替代。其中一張執行了，同一回合的其他卡照舊關掉，保住「兩張替代修復只會跑一張」。之後的回合出的卡不受影響。
-   - 只讀的檢查也算執行過，所以結束後仍會等外部解除。修好沒有，看外部解除，不看卡的內容。結案訊息的「處置」列出全部執行過的動作，不只一張（`card_action`）。
+   - 只讀的檢查也算執行過，所以結束後仍會等外部解除。修好沒有，看外部解除，不看卡的內容。結案訊息的「處置」列出全部執行過的動作，不只一張；2026-12-24 起每個都有完整參數（[ADR-0023](0023-alert-incident-lifecycle.md#結案通知)）。
 3. **（先確認）自動放行的寫入也要等外部解除。** 現在主人設成自動放行的動作沒有卡，事件不知道有修過（下方「已知限制」）。SRE Agent 的 Autonomous 模式自動執行後照樣驗證（[run-modes](https://learn.microsoft.com/en-us/azure/sre-agent/run-modes)）。要先確認 API 讀得到告警對話裡自動放行的呼叫紀錄，讀不到就不做，不另加紀錄。現在只有出卡才開事件（`native_alerts.py`），這會多一條開事件的路，要一起評估。
 
 **「一張接一張」的界限。** 原本禁止它是怕停不下來。改後每一個要批准的動作仍要主人按一次允許。主人拒絕或不理，那張卡 30 分鐘後到期，這條路就停。每按一次允許，最多多一個付費回合。事件結案時開著的卡一起關掉。這和 SRE Agent 的 Review 模式相同，每個寫入各自核准。
@@ -295,8 +295,8 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
 - 刪掉：`disposition`、`_NOT_RUN`、`_NO_FIX`、`root_cause_of`、`cause_kind`、`action_of`、`_POINTS_BELOW`、`short_resources`、`status_line`、`ResultEvents.reply_text`、`teams_lines` 的標籤清單、`_alert_summary`（含 `SUGGESTIONS`、`SUGGESTIONS_BYTES`、`ALERT_OMITTED`），以及 `alert_ended`／`alert_text` 的 `status` 參數。`EXECUTED`、`DISPOSED`、`suggestions`、`Suggestion`、`TAGS`、`_without_outcome` 在這個分支上已經不在（「一起刪掉」刪過或從沒有這個名稱）。relay 那條回固定一句的舊建議卡路由（`/teams-relay/v1/suggestions`）是第 2 步留給舊卡的，沒動。
 - 程式淨刪 201 行（5 個檔，+69／−270）；測試 +131／−260（7 個檔）。
 - **沒有卡就不開觀察。** `_watch_ended` 只看這個回合出的 `detached` 卡：有卡照第 2 步建事件；沒有卡就什麼都不寫，回覆照原樣送 Teams。和第 2 步不同的地方：回覆寫「已執行」「不需修改」或只回報的回合，以前會取代還在待批准的卡片事件並關掉它的卡；現在不讀文字，所以不取代也不關卡，舊事件照自己的卡片紀錄往下走。
-- **結案通知只寫事實。** 「Azure Monitor：…」那行改成「解除：HH:MM（台北時間）」「解除：HH:MM（台北時間），在處置之前」「解除：到結案時還沒收到」；逾時原因改成「處置後 N 分鐘沒有收到解除」，拿掉「有些告警不會自動解除……」；根因行拿掉（不讀文字）；告警事實訊息改成「助理正在查原因，查完會把回覆傳給你。」，不再保證根因、證據和建議。這些字和來源無關，第 5 步的通用事件也用同一套。標題仍用告警規則名稱（通用事件顯示「未命名規則」），這個已知缺口沒處理。
-- **處置行。** `short_resources` 刪掉後，卡片的處置寫工具名加完整參數 JSON，ARM 資源 ID 不再縮成「名稱（資源群組）」；160 字截斷照舊，一個完整的 VM 資源 ID 就占掉大半，dev 上主人可能看到被截斷的 ID。
+- **結案通知只寫事實。** 「Azure Monitor：…」那行改成「解除：HH:MM（台北時間）」「解除：HH:MM（台北時間），在處置之前」（2026-12-25 起拿掉）「解除：到結案時還沒收到」；逾時原因改成「處置後 N 分鐘沒有收到解除」，拿掉「有些告警不會自動解除……」；根因行拿掉（不讀文字）；告警事實訊息改成「助理正在查原因，查完會把回覆傳給你。」，不再保證根因、證據和建議。這些字和來源無關，第 5 步的通用事件也用同一套。標題仍用告警規則名稱（通用事件顯示「未命名規則」），這個已知缺口沒處理。
+- **處置行。** `short_resources` 刪掉後，卡片的處置寫工具名加完整參數 JSON，ARM 資源 ID 不再縮成「名稱（資源群組）」；160 字截斷照舊，一個完整的 VM 資源 ID 就占掉大半，dev 上主人可能看到被截斷的 ID。（2026-12-24 起不再截斷，見 [ADR-0023](0023-alert-incident-lifecycle.md#結案通知)。）
 - **排版。** `teams_lines` 不比對標籤：程式碼區塊外，前一行和這一行都不是空行時中間補一個空行，已經空著的不再補，跑兩次結果相同。表格的連續列（前後兩行都以 `|` 開頭）不拆開，所以 Teams 照樣顯示成表格；行首不寫 `|` 的表格仍會被拆開。同一行裡開又關的 ``` 不算圍欄。清單每項之間會多一個空行。長回覆若截在程式碼區塊中間，截斷處補一行 ``` 關掉區塊，後面的說明與工作台連結不會變成程式碼。長回覆只送開頭加「（以上是開頭，完整內容在工作台）」，不再把「建議下一步」段搬到結尾。
 - **舊列。** 不遷移。第 3 步前存下的 `reported` 列照樣能讀：`state` 仍收 `reported`，但程式不再寫它；這種列的結案通知當時已隨告警結果送出（`closed_by` 有值），所以時鐘不會再送，之後的 Resolved 也不動它，下一則出卡的告警照常取代它。`root_cause` 改成只讀不寫的舊欄位（和 `every_seconds` 一樣），舊列讀得到、寫回時拿掉；`closed_by` 留著。第 3 步前開始、還在 `verifying` 的文字流程列照 `closing` 結案，處置行寫當時存下的 `action`，沒存就寫「沒有記錄」。退回這版之前的 API 讀新列沒有問題：新列沒有新欄位或新狀態。
 - 測試：`test_native_alert_watch.py`（沒有卡的五種回覆都不開觀察、照原樣送；`reported` 舊列）、`test_native_alert_cards.py`（沒有卡的新告警不取代待批准的事件；`reported` 舊列讓給下一個卡片事件）、`test_native_alert_two_step.py`、`test_native_alert_result_notice.py`（排版與長回覆）、`test_native_alert_facts_queued.py`、`test_native_alert_generic_event.py` 與 `test_native_teams_chat_follow.py`（改成直接存一筆 `verifying` 的觀察列）。原本釘住讀文字的測試（`disposition`、根因、動作、建議段）一起刪掉或改寫。旗標關時的告警說明逐字不變（`test_with_detached_cards_off_every_suffix_is_unchanged` 照舊通過）；`native_routine_wire.py` 只改了一行註解。
@@ -591,7 +591,7 @@ stage 第 73 版已含第 5 步的程式（#1502），沒有新旗標擋這條�
 | 19:22 | Logic App 改成 Disabled，VM 解除配置，兩項都讀回確認 |
 
 - 回覆先寫原因：19:15:42 的 `powerOff`（Activity Log，附 correlation ID）、Resource Health 的「Stopped by user」、Instance View 的 `stopped`，也寫出工單在關機之後才開。沒驗證的部分照實列出：有效網路規則、客體 OS、應用遙測、CPU 指標沒有資料點。查不到為什麼關機，就照實寫出。依綁定的背景判斷不是要保留的關機，只開一張卡，沒有重送，也沒有自稱已解決。
-- 腳本等 log 出現 `state=verifying` 才送 `resolved`；太早送會記成解除在處置之前。
+- 腳本等 log 出現 `state=verifying` 才送 `resolved`；太早送會記成解除在處置之前（2026-12-25 起結案通知不再寫先後）。
 - log 在 19:18:04.346 有一筆 `BEHAVIOR_REQUEST_FAILED`（`BEHAVIOR_CONFLICT`），比 `state=proposed` 早 3 毫秒；那個 request ID 不是事件也不是卡片的，來源沒查出來。之後只有一張卡、一個執行回合，事件照常結案，看不到影響。
 - 證明了：通用事件從外部經 Logic App 進來，和 Azure Monitor 那條路一樣走完診斷、批准卡、允許、執行、觀察、以 `correlation_id` 解除結案。這條組合之前只有一半有單元測試：`test_native_alert_generic_event.py` 的 `watched_generic` 先送事件、跑完回合，再手動種下 `verifying`，測解除與重開；通用事件出卡、允許到執行這段沒有測試，dev 第 5 步的綁定只查不寫，也沒出過卡。
 - 沒證明：在 Teams 按「允許」；Teams 畫面。依程式（`native_result_notice.py` 的 `ALERT_UNNAMED`），通用事件的結果通知標題是「告警「未命名規則」（觸發）處理結果：」，畫面沒看。這是第 5 步實作紀錄裡的已知缺口，12-24 已在程式修正（標題用 `correlation_id` 或 `id`），只有離線測試。

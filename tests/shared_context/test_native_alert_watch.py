@@ -125,14 +125,16 @@ def test_the_source_resolving_the_alert_closes_the_watch_at_the_next_tick_with_n
     assert len(alert_turns(case)) == 1 and len(texts(case)) == 3
 
 
-def test_an_alert_resolved_before_the_fix_says_so(watched):
+def test_a_resolve_that_came_before_the_clock_saw_the_fix_is_not_called_before_it(watched):
+    """dev 2026-12-25: the fix ran at 12:20, the resolve came at 12:21, the clock saw both at 12:22 and the close-out
+    said the alert had resolved before the fix. ``started_at`` is only when the clock saw the fix."""
     case = watched
     binding_id, rid = answered(case)
     seed(case, binding_id, rid, state="verifying", action="啟動 VM", resolved_at=START - timedelta(minutes=1),
          deadline=case.at() + timedelta(minutes=30))
     case.clock.tick()
     assert saved(case, binding_id).state == "resolved"
-    assert close_outs(case)[-1].startswith(CLOSE + "狀態：已解決\n\n解除：16:59（台北時間），在處置之前\n\n")
+    assert close_outs(case)[-1].startswith(CLOSE + "狀態：已解決\n\n解除：16:59（台北時間）\n\n")
 
 
 def test_a_window_with_no_resolved_hands_the_alert_to_the_owner_once_in_facts_alone(watched):
@@ -148,8 +150,8 @@ def test_a_window_with_no_resolved_hands_the_alert_to_the_owner_once_in_facts_al
     closed = saved(case, binding_id)
     assert (closed.state, closed.closed_by, closed.notified) == ("escalated", None, True)
     assert close_outs(case) == [
-        CLOSE + "狀態：需要你處理（升級）\n\n解除：到結案時還沒收到\n\n處置：啟動 VM\n\n原因："
-        "處置後 30 分鐘沒有收到解除。" + NO_MORE + "\n\n工作台：" + WORKBENCH]
+        CLOSE + "狀態：需要你處理\n\n原因：處置後 30 分鐘沒有收到解除。" + NO_MORE
+        + "\n\n解除：還沒收到告警解除的通知\n\n處置：啟動 VM\n\n工作台：" + WORKBENCH]
     assert "Azure Monitor" not in close_outs(case)[0]
     assert post(case, binding_id, alert(condition="Resolved")).status_code == 202
     at(case, 40)
@@ -169,8 +171,8 @@ def test_the_same_rule_firing_again_reopens_it_with_a_close_out_of_its_own_once(
     case.remote.completed(rid)
     case.clock.tick()
     close_out = texts(case)[-2]
-    assert close_out.startswith(CLOSE + "狀態：告警又觸發（重開）\n\n")
-    assert "\n\n原因：告警在觀察期內又觸發。我不會自動再改任何東西" in close_out
+    assert close_out.startswith(CLOSE + "狀態：告警又觸發\n\n")
+    assert "\n\n原因：告警在觀察期內又觸發。我不會再自動改任何東西" in close_out
     assert texts(case)[-1] == HEADING + "\n\n" + teams_lines("結論：VM 又被停止\n信心：高") + "\n\n工作台：" + WORKBENCH
     assert saved(case, binding_id).notified is True
     sent = len(texts(case))
@@ -194,7 +196,7 @@ def test_a_refire_while_the_binding_is_busy_reopens_it_even_after_the_old_alert_
     at(case, 6)
     case.clock.tick()
     assert saved(case, binding_id).state == "reopened"
-    assert len(close_outs(case)) == 1 and close_outs(case)[0].startswith(CLOSE + "狀態：告警又觸發（重開）\n\n")
+    assert len(close_outs(case)) == 1 and close_outs(case)[0].startswith(CLOSE + "狀態：告警又觸發\n\n")
 
 
 def test_a_report_only_watch_saved_before_step_3_reads_and_is_never_told_again(watched):

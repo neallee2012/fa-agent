@@ -46,7 +46,9 @@ from .native_result_notice import (
 )
 from .native_teams_reach import NOTIFY_RELAYS_ENV, TeamsReach, notify_relays, reach_key
 from .native_responses_wire import NATIVE_RESPONSES_PROFILE
-from .native_teams_relay import CHAT_PARTITION, TERMINAL, Chat, ended_reply, follow_chat, teams_relay_agents
+from .native_teams_relay import (
+    CHAT_PARTITION, TERMINAL, Chat, RelayStep, ended_reply, follow_chat, relay_step, teams_relay_agents,
+)
 
 # A workbench "allow by rule" is the owner's allow too.
 ALLOWED = frozenset({"allow_once", "allow_rule"})
@@ -64,12 +66,21 @@ class ResultNoticeReply(WireModel):
         default=None, exclude_if=lambda value: value is None)
 
 
+class RelayDone(RelayStep):
+    """An action a result says was carried out, or may have been (``uncertain``)."""
+
+    uncertain: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
 class RelayResult(WireModel):
-    """The ``invocations`` body: the API's words for the result, which the relay sends as they are."""
+    """The ``invocations`` body: the API's words for the result, which the relay sends as they are, then ``steps`` (an
+    alert's close-out), which it shows as an approval card does, under the text's last paragraph as their heading."""
 
     kind: Literal["result"] = "result"
     reference: dict[str, JsonValue]
     text: str
+    steps: tuple[RelayDone, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
+    workbench_url: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def _partition(principal):
@@ -193,7 +204,9 @@ class ResultEvents:
 
         def words(ended, reply):
             routine = ended.routine
-            if routine is None or routine.alert is not None or routine.executes is not None:
+            if routine is not None and routine.executes is not None:  # its message is FA's own instruction
+                return result_text("", reply.text, self.workbench, heading=EXECUTOR_HEADING)
+            if routine is None or routine.alert is not None:
                 return result_text(ended.command.content, reply.text, self.workbench)
             return routine_text(routine.occurrence, ended.command.content, reply, self.workbench)
 
@@ -247,8 +260,9 @@ class ResultEvents:
             follow_chat(chat, receipt.conversation_id, self.clock().timestamp())
 
     def _send_text(self, rid, agent_id, compose, label, about=None):
-        """``compose(gateway, owner)``'s text to the owner's chat once under its own ``ResultNotice`` row ``rid``:
-        claimed, leased and settled as ``_send`` does, with no ended turn to read; composed only while the row is not
+        """``compose(gateway, owner)``'s message to the owner's chat once under its own ``ResultNotice`` row ``rid``: the
+        ``RelayResult`` fields, then those an older relay takes when it refuses them. Claimed, leased and settled as
+        ``_send`` does, with no ended turn to read; composed only while the row is not
         settled; once sent, the chat follows turn ``about``. True once nothing more is owed (sent, given up, or no notify relay
         for the Agent); False leaves it to the next call. Never raises."""
         relay = self.relays.get(agent_id)
@@ -265,10 +279,10 @@ class ResultEvents:
             if existing is not None and existing.state in {"sent", "gave_up"}:
                 return True
             # Composed before the claim: reads it makes never spend the lease the send needs (``RELAY_BUDGET``).
-            text = compose(gateway, owner)
+            forms = compose(gateway, owner)
             notice, attempt = notices.claim(rid, self.clock(), (agent_id, relay.relay_oid))
             if attempt:
-                self._wake(notices, partition, gateway, owner, rid, attempt, text, label, about)
+                self._wake(notices, partition, gateway, owner, rid, attempt, forms, label, about)
                 notice, _ = notices.load(rid)
             return notice.state in {"sent", "gave_up"}
         except Problem as error:
@@ -277,8 +291,8 @@ class ResultEvents:
             log.warning("%s_UNSETTLED code=%s", label, type(error).__name__)
         return False
 
-    def _wake(self, notices, partition, gateway, owner, rid, attempt, text, label, about):
-        """Claim ``attempt``'s send of ``text``: settled on the relay's answer as in ``_send``."""
+    def _wake(self, notices, partition, gateway, owner, rid, attempt, forms, label, about):
+        """Claim ``attempt``'s send of ``forms``: settled on the relay's answer as in ``_send``."""
         notice = notices.current(rid, attempt, self.clock(), RELAY_BUDGET)
         if notice is None:
             log.warning("%s_LEASE_SPENT attempt=%d", label, attempt)
@@ -293,8 +307,10 @@ class ResultEvents:
         if notices.current(rid, attempt, self.clock(), RELAY_BUDGET) is None:
             log.warning("%s_LEASE_SPENT attempt=%d", label, attempt)
             return
-        state = self.sender.send(relay.invocations_url, RelayResult(reference=reference, text=text), token,
-                                 label=label + "_RELAY")
+        body, *words = (RelayResult(reference=reference, **form) for form in forms)
+        older = {"older": lambda: words[0] if notices.current(
+            rid, attempt, self.clock(), RELAY_BUDGET) is not None else None} if words else {}
+        state = self.sender.send(relay.invocations_url, body, token, label=label + "_RELAY", **older)
         log.warning("%s_WOKE agent_id=%s attempt=%d state=%s", label, notice.agent_id, attempt, state)
         if state == "sent":
             if notices.settle(rid, attempt, self.clock(), shape="full") and about is not None:
@@ -310,8 +326,8 @@ class ResultEvents:
     def facts(self, intent, agent_id, original):
         """ADR-0023 「告警事實訊息」: what fired, sent once per alert before its turn's result; True once settled.
         ``original``: the alert turn's receipt as sent."""
-        return self._send_text(message_id("facts", intent.request_id), agent_id, lambda gateway, owner: self._facts(
-            gateway, owner, alert_facts(intent.trigger_data), original), "FA_ALERT_FACTS")
+        return self._send_text(message_id("facts", intent.request_id), agent_id, lambda gateway, owner: [{
+            "text": self._facts(gateway, owner, alert_facts(intent.trigger_data), original)}], "FA_ALERT_FACTS")
 
     def _facts(self, gateway, owner, essentials, original):
         """The facts text, naming the open card (question, approval or Connect) of another live turn in the same Hosted
@@ -335,17 +351,31 @@ class ResultEvents:
             log.warning("FA_ALERT_FACTS_AHEAD_UNREAD code=%s", code)
         return facts_text(essentials)
 
-    def refused(self, intent, agent_id, code):
+    def refused(self, intent, agent_id):
         """ADR-0028: an alert refused before its first send, in a way every resend would meet, ends and says so once;
         True once settled."""
         return self._send_text(message_id("refused", intent.request_id), agent_id,
-                               lambda *_: refused_message(alert_facts(intent.trigger_data), code, self.workbench),
-                               "FA_ALERT_REFUSED")
+                               lambda *_: [{"text": refused_message(alert_facts(intent.trigger_data),
+                                                                    self.workbench)}], "FA_ALERT_REFUSED")
 
-    def close_out(self, watch, agent_id):
-        """ADR-0023 「結案通知」 of a watch no turn's result closed, once per watch and closing state."""
-        return self._send_text(message_id("close", watch.fix_rid, watch.state), agent_id,
-                               lambda *_: close_out_message(watch, self.workbench), "FA_ALERT_CLOSE_OUT", watch.fix_rid)
+    def close_out(self, watch, agent_id, ran):
+        """ADR-0023 「結案通知」 of a watch no turn's result closed, once per watch and closing state. ``ran()``: its
+        cards that ran or may have (``NativeAlertService._ran``), each shown in full. Without them (none ran, a card that
+        cannot be read, an older relay) the message says ``watch.action``."""
+
+        def forms(*_):
+            try:
+                steps = tuple(relay_step(command, RelayDone, uncertain=unsure) for command, unsure in ran())
+            except Exception as error:  # the words beat losing the close-out to one unreadable card
+                code = error.body["error"]["code"] if isinstance(error, Problem) else type(error).__name__
+                log.warning("FA_ALERT_CLOSE_OUT_STEPS_UNREAD code=%s", code)
+                steps = ()
+            words = {"text": close_out_message(watch, self.workbench)}
+            return [{"text": close_out_message(watch, self.workbench, stepped=True), "steps": steps,
+                     "workbench_url": self.workbench}, words] if steps else [words]
+
+        return self._send_text(message_id("close", watch.fix_rid, watch.state), agent_id, forms, "FA_ALERT_CLOSE_OUT",
+                               watch.fix_rid)
 
     def executor_result(self, rid, agent_id):
         """ADR-0028 step 2 (Neal 2026-12-11): the reply of an allowed detached card's executor turn ``rid`` to the

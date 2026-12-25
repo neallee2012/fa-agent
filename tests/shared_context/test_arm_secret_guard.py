@@ -120,7 +120,7 @@ def test_binding_registers_the_check_only_for_arm_tools():
     arm = arm_grant("arm_write", ("execute_resource_action",))
     registered = {}
     ctx = context(grants=(arm,))
-    ctx.hitl = SimpleNamespace(set_toolbox_approval=lambda name, approval: None,
+    ctx.hitl = SimpleNamespace(set_toolbox_approval=lambda name, approval: None, explains=lambda name: None,
                                refuse_toolbox_call=registered.__setitem__)
     bind(Toolbox(listed("arm_write", ("execute_resource_action",), "always")), ctx)
     [(name, check)] = registered.items()

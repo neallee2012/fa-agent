@@ -3,6 +3,7 @@
 import hashlib
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import httpx
 import pytest
@@ -23,7 +24,7 @@ from shared_context.native_assembly import AssemblyPart, NativeAssembly
 from shared_context.native_agent_tools import NOT_SELECTED_REASON
 from shared_context.native_capability_tools import approved_skills_provider
 from shared_context.native_routine_client import NativeRoutineClient
-from shared_context.native_sdk_profiles import ORIGIN_ADDENDUM
+from shared_context.native_sdk_profiles import ORIGIN_ADDENDUM, ORIGIN_ADDENDUMS, REPLY_PRINCIPLE
 from test_native_assembly import install_executor, offline_sdk, run_turn, skill_request
 from test_native_responses import response_submit, responses
 from test_native_turn_api import native_api, submit as api_submit
@@ -206,6 +207,36 @@ def test_turn_sections_hide_unpinned_text_and_old_turns_never_borrow_current_ver
     assert "segment_mismatch" in mismatch.reasons
     assert {s.kind: s.state for s in mismatch.segments}["fixed"] == "unverified"
     assert all(base not in (segment.text or "") for segment in mismatch.segments)
+
+
+@pytest.mark.parametrize("addendum", ORIGIN_ADDENDUMS)
+def test_a_saved_turn_shows_the_origin_text_it_was_sent_not_the_current_one(addendum):
+    receipt = receipt_for(with_profile(submit(), AGENT_ROLE_V4_PROFILE, origin=True), "completed")
+    base = assemble_role_v4_prompt().system_message
+
+    def view(section, teammates):
+        text = base + addendum + section + ROLE_SECTION + "\n\n" + ROLE_TEXT
+        assembly = NativeAssembly(state="recorded", capture_digest=receipt.capture_digest, parts=(
+            _part("base", base), _part("role", ROLE_TEXT), _part("origin", addendum), teammates,
+            _part("system_message", text)))
+        return text, check_turn_view(turn_view(receipt.model_copy(update={"assembly": assembly})))
+
+    unselected = AssemblyPart(name="teammates", state="omitted", reason="not_selected")
+    for section in ("", "\n\n" + NOT_SELECTED_REASON):
+        text, seen = view(section, unselected)
+        assert seen.state == "rebuilt" and seen.text == text
+    _, seen = view("\n\n## Teammates\nPeer directory", _part("teammates", "## Teammates\nPeer directory"))
+    assert [(s.state, s.text) for s in seen.segments if s.kind == "origin"] == [("verified", addendum)]
+
+
+def test_every_turn_is_told_the_reply_principle_exactly_as_the_conventions_state_it():
+    conventions = (Path(__file__).parents[2] / "docs/CONVENTIONS.md").read_text(encoding="utf-8")
+    assert f"\n> {REPLY_PRINCIPLE}\n" in conventions
+    assert ORIGIN_ADDENDUMS[0] == ORIGIN_ADDENDUM and ORIGIN_ADDENDUM.endswith(REPLY_PRINCIPLE)
+    # Saved turns keep only these hashes: a new text goes in front, and the ones already sent stay as they are.
+    assert [sha(text) for text in ORIGIN_ADDENDUMS] == [
+        "69d63a622f61cb47876e1e9f0b171f701027efbb93f42f6223a37364d820603f",
+        "ab4a20da34e05f4dc00d63ee0fd24edaab552eb0ce2f854e7c441c3e7febbfd7"]
 
 
 def test_current_view_refuses_a_version_this_build_cannot_rebuild_and_checks_are_strict():

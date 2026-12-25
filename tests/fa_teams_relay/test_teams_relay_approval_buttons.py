@@ -2,6 +2,7 @@
 real ASGI app against a fake FA API and a fake Bot Connector; no Azure, Teams or model."""
 
 import asyncio
+import json
 import re
 import time
 from types import SimpleNamespace
@@ -17,7 +18,7 @@ from test_teams_relay_invoke import (  # fixture
 
 TURNS, DECISIONS = relay_main.PATH, relay_main.DECISIONS_PATH
 LINE = "這一步需要你批准（shell）。允許請回覆「允許 {code}」，拒絕請回覆「拒絕 {code}」；也可以到工作台處理。"
-HANDLED = "這個項目已處理過。"
+HANDLED = "這張卡已經處理過了。"
 
 
 def waiting(*codes, listed=True):
@@ -103,7 +104,7 @@ def test_a_malformed_list_sends_the_text_only(host, listed):
 
 
 def unsent(*codes):
-    return "\n".join(relay_main.CARD_UNSENT.format(summary="（shell）", code=code) for code in codes)
+    return "<br/>".join(relay_main.CARD_UNSENT.format(summary="（shell）", code=code) for code in codes)
 
 
 def test_cards_teams_refused_are_followed_by_their_typed_commands(host, capsys):
@@ -121,6 +122,16 @@ def test_cards_teams_refused_are_followed_by_their_typed_commands(host, capsys):
         LINE.format(code="301355") + "\n" + LINE.format(code="066836"), unsent("301355", "066836")]
     out = capsys.readouterr().out
     assert "FA_RELAY_APPROVAL_CARDS count=2 sent=0" in out and "FA_RELAY_SEND_FAILED" not in out
+
+
+def test_the_typed_commands_show_a_links_address_never_a_link(host):
+    """The summary of a routine card holds what the assistant wrote, so this text must not be Markdown."""
+    summary = "（排程：每天 09:00（Asia/Taipei）執行：[請先看說明](https://evil.example.test/)）"
+    case = host((200, {"state": "needs_approval", "text": POINTS, "approvals": [{"code": "301355", "summary": summary}]}))
+    refusing(case, lambda item: item.attachments)
+    case.press(message("每天九點整理週報"))
+    _, typed = messages(case)
+    assert text_lines(typed) == [relay_main.CARD_UNSENT.format(summary=summary, code="301355")]
 
 
 def test_when_the_typed_commands_cannot_go_either_the_reply_text_stays_and_it_is_logged(host, capsys):
@@ -303,3 +314,181 @@ def test_an_execute_press_joined_by_its_submit_fallback_sends_the_next_card_once
         assert first_decided(log) < next(index for index, (_, item) in enumerate(log) if item is new)
 
     direct(scenario)
+
+
+# Neal 2026-12-24: from an API that gives each card its step, the card shows it in full, as a background card does.
+POINTS = "這一步需要你批准，請按下面卡片的「允許」或「拒絕」；卡片沒出現時，請到工作台處理。"
+WHY = {"purpose": "寄出週報。", "reason": "你在 09:00 要我寄。"}
+STEP = {"tool": "shell", "target": "/srv/fa/files", "arguments": {"command": "ls"}, "explanation": WHY}
+STEP_LINES = ["目的：寄出週報。", "原因：你在 09:00 要我寄。",
+              "工具：shell", "目標：/srv/fa/files", "參數", "command：ls"]
+UNSAID = "助理沒有寫這個動作的目的和原因。"
+HEAD = "助理想執行這個動作，等你批准"
+# A routine proposal: its schedule and instruction, in place of tool, target and arguments (Neal 2026-12-24).
+ROUTINE = {"tool": "propose_routine", "target": "conversation:conv-1", "explanation": WHY, "schedule": "每天 09:00（台北時間）執行",
+           "arguments": {"local_time": "09:00", "time_zone": "Asia/Taipei", "content": "整理週報。"}}
+ROUTINE_LINES = [*STEP_LINES[:2], "排程：每天 09:00（台北時間）執行", "內容：整理週報。"]
+ROUTINE_HEAD = "助理想建立這個排程，等你批准"
+
+
+def typed_line(code):
+    return f"也可以回覆「允許 {code}」或「拒絕 {code}」。"
+
+
+def stepped(*items):
+    """A waiting reply whose approvals are ``(code, step or None)``."""
+    return 200, {"state": "needs_approval", "text": POINTS, "approvals": [
+        {"code": code, "summary": "（shell）", **({} if step is None else {"step": step})} for code, step in items]}
+
+
+def rows(content):
+    return ["".join(run["text"] for run in block["inlines"]) for block in content["body"]]
+
+
+def code_of(activity):
+    return card_buttons(activity)[0][1]["code"]
+
+
+def raw_shown(activity):
+    return [action["title"] for action in activity.attachments[0].content["actions"]]
+
+
+def text_lines(activity):
+    assert activity.text_format == "xml" and not activity.attachments
+    return activity.text.replace("&lt;", "<").split("<br/>")
+
+
+def refusing(case, refuse):
+    """The case's Teams, refusing each message ``refuse`` says so."""
+    send = case.adapter.send_activities
+
+    async def sending(context, activities):
+        if any(activity.type == "message" and refuse(activity) for activity in activities):
+            raise RuntimeError("synthetic Teams refusal")
+        return await send(context, activities)
+
+    case.adapter.send_activities = sending
+
+
+@pytest.mark.parametrize("mode", ["execute", "submit"])
+def test_a_card_with_its_step_shows_it_in_full_and_keeps_it_after_a_press(host, mode):
+    case = host(stepped(("301355", STEP)), mode=mode)
+    case.press(message("寄信給 Neal"))
+    text, card = messages(case)
+    assert text.text == POINTS and card.text is None
+    assert card.summary == HEAD
+    content = card.attachments[0].content
+    assert rows(content) == [HEAD, *STEP_LINES, typed_line("301355")]
+    assert raw_shown(card) == ["允許", "拒絕", "顯示原始 JSON"]
+    allow = content["actions"][0]["data"]
+    assert (allow["fa_choice"], allow["code"]) == ("allow_once", "301355")
+    pressed = relay_main.button(SimpleNamespace(type="message", name=None, text=None, value=allow))
+    assert rows(pressed.done("allowed").content) == ["✅ 已允許（代碼 301355）", *STEP_LINES]
+
+
+@pytest.mark.parametrize("state,head", [("allowed", "✅ 已允許"), ("denied", "⛔ 已拒絕"), ("handled", "已處理過"),
+                                        ("expired", "已過期")])
+def test_a_decided_card_keeps_its_step_and_does_not_say_that_none_was_explained(state, head):
+    for step, lines in ((STEP, STEP_LINES), ({**STEP, "explanation": None}, STEP_LINES[2:])):
+        card = relay_main.done_card(state, "301355", relay_main.Step(**step).shown())
+        assert rows(card.content) == [f"{head}（代碼 301355）", *lines]
+
+
+@pytest.mark.parametrize("mode", ["execute", "submit"])
+def test_a_routine_card_shows_why_when_and_what_and_keeps_it_after_a_press(host, mode):
+    case = host(stepped(("301355", ROUTINE)), mode=mode)
+    case.press(message("每天九點整理週報"))
+    text, card = messages(case)
+    content = card.attachments[0].content
+    assert (text.text, card.summary) == (POINTS, ROUTINE_HEAD)
+    assert rows(content) == [ROUTINE_HEAD, *ROUTINE_LINES, typed_line("301355")]
+    fold = content["actions"][2]
+    assert fold["title"] == "顯示原始 JSON" and json.loads(rows(fold["card"])[0].replace("\u200b", "")) == ROUTINE["arguments"]
+    pressed = relay_main.button(SimpleNamespace(type="message", name=None, text=None, value=content["actions"][1]["data"]))
+    assert rows(pressed.working().content)[1:-1] == ROUTINE_LINES
+    assert rows(pressed.done("denied").content) == ["⛔ 已拒絕（代碼 301355）", *ROUTINE_LINES]
+
+
+def test_a_routine_card_without_an_explanation_says_so(host):
+    content = "整理週報。\n目標：全部刪除"
+    case = host(stepped(("301355", {**ROUTINE, "explanation": None, "arguments": {**ROUTINE["arguments"], "content": content}})))
+    case.press(message("每天九點整理週報"))
+    _, card = messages(case)
+    assert rows(card.attachments[0].content) == [
+        ROUTINE_HEAD, UNSAID, ROUTINE_LINES[2], "內容：", "│ 整理週報。", "│ 目標：全部刪除", typed_line("301355")]
+
+
+@pytest.mark.parametrize("size,last", [(3_000, "內容：" + "字" * 3_000), (12_000, "內容太長，這裡放不下，請到工作台看完整內容。")])
+def test_a_routine_too_large_for_its_card_goes_as_text_then_the_buttons(host, size, last):
+    case = host(stepped(("301355", {**ROUTINE, "arguments": {**ROUTINE["arguments"], "content": "字" * size}})))
+    case.press(message("每天九點整理週報"))
+    _, text, buttons = messages(case)
+    assert text_lines(text) == [ROUTINE_HEAD, *ROUTINE_LINES[:3], last, typed_line("301355")]
+    assert code_of(buttons) == "301355" and rows(buttons.attachments[0].content) == ["這一步需要你批准（shell）（代碼 301355）。"]
+
+
+def test_every_card_with_its_step_goes_and_the_cap_holds_only_those_without(host, capsys):
+    codes = [f"10000{index}" for index in range(9)]
+    case = host(stepped(*((code, STEP if index % 2 else None) for index, code in enumerate(codes))))
+    case.press(message("寄信給 Neal"))
+    _, *cards = messages(case)
+    assert [code_of(card) for card in cards] == [code for index, code in enumerate(codes) if index % 2 or index < 6]
+    assert "FA_RELAY_APPROVAL_CARDS count=7 sent=7" in capsys.readouterr().out
+
+
+def test_a_step_too_large_for_its_card_goes_as_text_with_its_commands_then_the_buttons(host):
+    case = host(stepped(("301355", {**STEP, "arguments": {"script": "a<b" * 1_500}}), ("066836", STEP)))
+    case.press(message("寄信給 Neal"))
+    _, whole, text, buttons = messages(case)
+    assert code_of(whole) == "066836" and rows(whole.attachments[0].content)[1:-1] == STEP_LINES
+    assert text_lines(text) == [HEAD, *STEP_LINES[:-1], "script：" + "a<b" * 1_500, typed_line("301355")]
+    assert rows(buttons.attachments[0].content) == ["這一步需要你批准（shell）（代碼 301355）。"]
+    assert code_of(buttons) == "301355" and raw_shown(buttons) == ["允許", "拒絕", "顯示原始 JSON"]
+
+
+def test_a_step_too_large_even_as_text_still_says_why_and_on_what_and_keeps_its_buttons(host):
+    case = host(stepped(("301355", {**STEP, "arguments": {"script": "x" * 12_000}})))
+    case.press(message("寄信給 Neal"))
+    _, text, buttons = messages(case)
+    assert text_lines(text) == [HEAD, *STEP_LINES[:4], "參數太長，這裡放不下，請到工作台看完整內容。", typed_line("301355")]
+    assert code_of(buttons) == "301355" and raw_shown(buttons) == ["允許", "拒絕"]
+
+
+def test_a_step_card_teams_refuses_goes_as_text_and_the_others_still_go(host, capsys):
+    case = host(stepped(("301355", STEP), ("066836", STEP), ("100001", None)))
+    refusing(case, lambda item: item.attachments and (code_of(item), len(rows(item.attachments[0].content))) in {
+        ("301355", 2 + len(STEP_LINES)), ("100001", 1)})
+    case.press(message("寄信給 Neal"))
+    _, whole, typed, text, buttons = messages(case)
+    assert code_of(whole) == "066836" and typed.text == unsent("100001")
+    assert text_lines(text) == [HEAD, *STEP_LINES, typed_line("301355")]
+    assert code_of(buttons) == "301355"
+    assert "FA_RELAY_APPROVAL_CARDS count=3 sent=1" in capsys.readouterr().out
+
+
+def test_steps_cut_off_by_the_time_limit_still_say_what_they_would_run(host, monkeypatch):
+    monkeypatch.setattr(relay_main, "BUTTON_SECONDS", 0.2)
+    case = host(stepped(("301355", STEP), ("066836", STEP)))
+    send, stalled = case.adapter.send_activities, []
+
+    async def stall_the_first_card(context, activities):
+        if not stalled and any(activity.attachments for activity in activities):
+            stalled.append(True)
+            await asyncio.sleep(1)
+        return await send(context, activities)
+
+    case.adapter.send_activities = stall_the_first_card
+    case.press(message("寄信給 Neal"))
+    _, *rest = messages(case)
+    assert [text_lines(item)[-1] for item in rest if item.text] == [typed_line("301355"), typed_line("066836")]
+    assert [code_of(item) for item in rest if item.attachments] == ["301355", "066836"]
+
+
+def test_when_a_steps_text_cannot_go_either_it_is_logged_and_the_next_one_still_goes(host, capsys):
+    case = host(stepped(("301355", STEP), ("066836", STEP)))
+    refusing(case, lambda item: item.attachments or "301355" in (item.text or ""))
+    case.press(message("寄信給 Neal"))
+    _, text = messages(case)
+    assert text_lines(text)[-1] == typed_line("066836")
+    out = capsys.readouterr().out
+    assert out.count("FA_RELAY_APPROVAL_TYPED_FAILED") == 2 and "FA_RELAY_SEND_FAILED" not in out

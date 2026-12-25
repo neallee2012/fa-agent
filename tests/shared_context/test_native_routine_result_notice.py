@@ -14,7 +14,6 @@ import pytest
 
 from conftest import InMemoryRepository
 from shared_context.behavior_team_registry import resolve_agent_scope
-from shared_context.native_hitl_attention import approval_code
 from shared_context.native_hitl_wire import RESULT_NOTICE_ENV, NativeHitlTurn
 from shared_context.native_result_event import install_result_notice_routes
 from shared_context.native_result_notice import MESSAGE_BYTES, ResultNotices, _size, routine_text
@@ -34,13 +33,18 @@ from test_native_routine_api import routine_api
 RESULT = "昨晚有 2 個錯誤。\n先看排程。"
 SENT = "昨晚有 2 個錯誤。\n\n先看排程。"
 MESSAGE = "Read the original work."
-FAILED = "這一輪沒有完成，請到工作台查看。\n\n工作台：" + WORKBENCH
-BUSY = "助理當時正忙，這一輪沒有執行。\n\n工作台：" + WORKBENCH
+FAILED = ("助理中途停了，這次沒有做完，也不會自動補做。要補做，請在這裡寫出要做什麼；做到哪裡，請到工作台看。\n\n工作台："
+          + WORKBENCH)
+BUSY = "助理當時正忙，這次沒有執行，也不會自動補做。要補做，請在這裡寫出要做什麼。\n\n工作台：" + WORKBENCH
 TEAMS_MESSAGE = "tr-" + "a" * 40
 
 
-def heading(due, message=MESSAGE):
-    return f"排程「{message}」（{due:%m-%d %H:%M}）的結果（停用請回覆「停用排程 {approval_code('daily-summary')}」）："
+STOP = "\n\n不需要這份排程時，請傳「停用排程」。"
+
+
+def wording(due, said):
+    """The whole message: the result first, how to stop the routine last."""
+    return f"排程「{MESSAGE}」（{due:%m-%d %H:%M}）的結果：\n\n{said}{STOP}"
 
 
 def notified(case, *, reach=True, **extra):
@@ -107,7 +111,7 @@ def test_a_turn_that_raised_no_card_sends_its_result_once_and_settles(routines, 
     ended(case, rid)
     later(case, minutes=1)
     assert case.calls == [(INVOCATIONS + "?api-version=v1", {
-        "kind": "result", "reference": REFERENCE, "text": heading(due) + "\n\n" + SENT})]
+        "kind": "result", "reference": REFERENCE, "text": wording(due, SENT)})]
     notice = case.notices.load(rid)[0]
     assert (notice.state, notice.via, notice.shape, notice.attempts) == ("sent", "proactive", "full", 1)
     assert owed(case) == []
@@ -198,7 +202,7 @@ def test_a_schedule_whose_card_hosted_reported_is_worded_as_a_schedule(routines)
     _, owner = events.turns(case.agent_id)
     events.deliver(owner, NativeHitlTurn(agent_id=case.agent_id, conversation_id=record.conversation_id,
                                          request_id=rid), attempt)
-    assert texts(case) == [heading(due) + "\n\n" + SENT]
+    assert texts(case) == [wording(due, SENT)]
 
 
 def test_a_teams_allow_holding_the_result_keeps_the_occurrence_until_its_reply_is_acknowledged(routines):
@@ -225,7 +229,7 @@ def test_a_recovered_turn_waits_for_its_continuation_and_sends_that_result_once(
     ended(case, child)
     later(case, minutes=1)
     later(case, minutes=1)
-    assert texts(case) == [heading(due) + "\n\n" + SENT]
+    assert texts(case) == [wording(due, SENT)]
     assert owed(case) == [] and case.notices.load(rid)[0].state == "sent"
 
 
@@ -237,7 +241,7 @@ def test_a_turn_that_did_not_finish_says_so(routines, status, sentence):
     due, rid = started(case)
     case.remote.records[rid] = case.remote.records[rid].model_copy(update=status)
     later(case, minutes=1)
-    assert texts(case) == [heading(due) + "\n\n" + sentence] and owed(case) == []
+    assert texts(case) == [wording(due, sentence)] and owed(case) == []
 
 
 def test_a_routine_disabled_while_its_turn_runs_sends_no_result(routines):
@@ -255,11 +259,18 @@ def test_the_heading_uses_the_schedules_zone_and_a_long_result_sends_its_opening
     occurrence = SimpleNamespace(routine_id="daily-summary", scheduled_for=datetime(2026, 12, 22, 17, 0, tzinfo=timezone.utc),
                                  time_zone="Asia/Taipei")
     message = "整理昨晚的錯誤，\n列出要處理的" + "一" * 40
-    title = "排程「整理昨晚的錯誤， 列出要處理的" + "一" * 15 + "…」（12-23 01:00）的結果（停用請回覆「停用排程 626207」）："
+    title = "排程「整理昨晚的錯誤， 列出要處理的" + "一" * 15 + "…」（12-23 01:00）的結果："
     done = SimpleNamespace(state="done", text="甲" * 900 + "\n" + "乙" * MESSAGE_BYTES)
     text, shape = routine_text(occurrence, message, done, WORKBENCH)
-    assert (text, shape) == (title + "\n\n" + "甲" * 900 + "\n\n（以上是開頭；完整內容在工作台：" + WORKBENCH + "）", "summary")
-    assert _size(text) <= MESSAGE_BYTES
+    assert (text, shape) == (
+        title + "\n\n" + "甲" * 900 + "\n\n（以上是開頭；完整內容在工作台：" + WORKBENCH + "）" + STOP, "summary")
+    # The message that just fits, and one character more: both end with how to stop the routine.
+    room = (MESSAGE_BYTES - _size(title + "\n\n" + STOP)) // 2
+    whole = "乙" * room
+    text, shape = routine_text(occurrence, message, SimpleNamespace(state="done", text=whole), WORKBENCH)
+    assert (text, shape, _size(text)) == (title + "\n\n" + whole + STOP, "full", MESSAGE_BYTES)
+    text, shape = routine_text(occurrence, message, SimpleNamespace(state="done", text=whole + "乙"), WORKBENCH)
+    assert (text, shape) == (title + "\n\n（結果太長，完整內容在工作台：" + WORKBENCH + "）" + STOP, "summary")
 
 
 def all_ended(case, *names):
@@ -374,7 +385,7 @@ def test_a_continuation_that_never_starts_ends_the_wait_and_the_next_slot_runs(r
     watched(case, 176)
     assert case.calls == [] and owed(case) == [rid]
     later(case, minutes=4)
-    assert texts(case) == [heading(due) + "\n\n" + FAILED] and owed(case) == []
+    assert texts(case) == [wording(due, FAILED)] and owed(case) == []
     case.c.h.time = due + timedelta(minutes=195, seconds=2)
     case.clock.tick()
     assert expected_rid(case, due + timedelta(minutes=195)) in routine_records(case) and len(case.calls) == 1
@@ -391,7 +402,7 @@ def test_time_the_clock_never_checked_is_not_waiting(routines):
     handed_off(case, rid, "admitted")
     ended(case, child)
     later(case, minutes=1)
-    assert texts(case) == [heading(due) + "\n\n" + SENT] and owed(case) == []
+    assert texts(case) == [wording(due, SENT)] and owed(case) == []
 
 
 def test_a_row_that_never_reads_ends_the_wait_without_a_message(routines, monkeypatch, caplog):
@@ -424,7 +435,7 @@ def test_a_slow_turn_or_continuation_is_never_cut_short(routines):
     assert case.calls == [] and rid in owed(case)
     ended(case, child)
     later(case, minutes=1)
-    assert texts(case) == [heading(due) + "\n\n" + SENT] and rid not in owed(case)
+    assert texts(case) == [wording(due, SENT)] and rid not in owed(case)
 
 
 def test_the_real_app_factory_gives_its_routine_clock_the_result_sender(native_api, monkeypatch):

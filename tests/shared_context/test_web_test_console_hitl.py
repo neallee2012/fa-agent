@@ -15,7 +15,7 @@ from shared_context.native_hitl_api import install_native_hitl_routes
 from shared_context.behavior_auth import BehaviorPrincipal
 from shared_context.behavior_team_registry import resolve_agent_scope
 from shared_context.native_hitl_wire import (
-    NativeHitlAction, NativeHitlCall, NativeHitlEnd, NativeHitlPending, NativeHitlPendingCreate,
+    NativeHitlAction, NativeHitlCall, NativeHitlEnd, NativeHitlExplanation, NativeHitlPending, NativeHitlPendingCreate,
     NativeHitlReview, NativeHitlTurn,
 )
 from web_test_console.adapter import ConsoleError
@@ -71,7 +71,7 @@ def rule_input(rules, *, operation="add", rule_id=None, text="Ask before changin
 
 
 def pending_call(c, *, call_id="original-call", arguments=None, text="Original native instruction", rule_reasons=None,
-                 wait="background"):
+                 wait="background", explanation=None):
     draft = first(c)
     if draft["request_id"] not in c.api.remote.records:
         assert send(c, draft, text=text).status_code == 200
@@ -90,7 +90,7 @@ def pending_call(c, *, call_id="original-call", arguments=None, text="Original n
         arguments=arguments or {"command": "echo <script>synthetic</script>"})
     rules = c.hitl.service.rules(c.hitl.owner)
     command = NativeHitlPendingCreate(
-        request_id="pending-" + call_id, action=action, action_digest=action.sha256, wait=wait,
+        request_id="pending-" + call_id, action=action, action_digest=action.sha256, wait=wait, explanation=explanation,
         review=NativeHitlReview(rules_revision=rules.revision, source="default", outcome="ask",
                                 rule_reasons=rule_reasons or {}))
     receipt = c.hitl.service.submit(agent, command)
@@ -195,6 +195,15 @@ def test_persisted_native_pending_joins_attention_and_three_owner_choices_keep_o
     assert len([item for item in c.calls if item[0] == "POST" and item[1] == "/native-hitl/v1/decisions"]) == 1
     assert len(c.hitl.service.rules(c.hitl.owner).rules) == int(choice == "allow_rule")
     assert progress(c, draft["thread_id"]).json()["composer"]["attention"] == []
+
+
+@pytest.mark.parametrize("explanation", [None, NativeHitlExplanation(purpose="恢復服務。", reason="15:47 告警。")])
+def test_the_bridge_reads_back_a_card_with_and_without_an_explanation(hitl_console, explanation):
+    c = hitl_console
+    _, pid = pending_call(c, explanation=explanation)
+    read = c.ui.client.get(route(c, "pending/" + pid))
+    assert read.status_code == 200, read.text
+    assert read.json()["readback"]["pending"]["command"].get("explanation") == (explanation and explanation.model_dump())
 
 
 @pytest.mark.parametrize("reason", [None, "這次是 shell 指令，和這條規則無關。"])

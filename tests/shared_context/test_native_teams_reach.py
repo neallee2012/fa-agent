@@ -50,7 +50,7 @@ def expected_key(case, relay_oid=RELAY):
 
 def test_an_owner_message_through_the_notify_relay_keeps_its_personal_chat_address(reach):
     response = reach.post(reference=reference())
-    assert response.json() == {"state": "running", "text": "這一輪還在跑，完成後結果在工作台。"}
+    assert response.json() == {"state": "running", "text": "助理還在做，做完的結果會在工作台。"}
     key = expected_key(reach)
     chat_partition = next(partition for (partition, row) in reach.records.data if row.startswith("tc-"))
     assert rows(reach.records) == {key: (chat_partition, {
@@ -65,7 +65,7 @@ def test_an_approval_command_keeps_the_address_too(reach):
 
 
 def test_the_body_without_a_reference_is_answered_as_before_and_writes_nothing(reach):
-    assert reach.post().json() == {"state": "running", "text": "這一輪還在跑，完成後結果在工作台。"}
+    assert reach.post().json() == {"state": "running", "text": "助理還在做，做完的結果會在工作台。"}
     assert reach.decide().status_code == 200
     assert rows(reach.records) == {}
 
@@ -118,7 +118,7 @@ def test_a_table_that_keeps_failing_never_changes_the_reply(reach, monkeypatch, 
     monkeypatch.setattr(reach.records, "get", lambda partition, key: refuse() if key.startswith("tz-")
                         else original_get(partition, key))
     caplog.set_level(logging.WARNING)
-    assert reach.post(reference=reference()).json() == {"state": "running", "text": "這一輪還在跑，完成後結果在工作台。"}
+    assert reach.post(reference=reference()).json() == {"state": "running", "text": "助理還在做，做完的結果會在工作台。"}
     assert "FA_TEAMS_REACH_SKIPPED code=TABLE_UNAVAILABLE" in caplog.text
 
 

@@ -40,10 +40,10 @@ from test_native_card_notice import notices, report, stored
 
 WORKBENCH = "https://workbench.offline.invalid/fa"
 INVOCATIONS = "https://project.offline.invalid/agents/relay-a/endpoint/protocols/invocations"
-LATER = "已允許，這一輪還在跑；完成後結果會送到這段聊天，也可以先到工作台看。"
-LATER_WORKBENCH = "已允許，這一輪還在跑，完成後結果在工作台。"
+LATER = "已允許，助理還在做；做完後結果會送到這段聊天，也可以先到工作台看。"
+LATER_WORKBENCH = "已允許，助理還在做，做完的結果會在工作台。"
 ELSEWHERE = "已允許。結果另外送到這段聊天。"
-HEADING = "先前批准的背景工作已完成（「今天的待辦？」）："
+HEADING = "你批准的工作「今天的待辦？」的結果："
 REFERENCE = {"serviceUrl": "https://smba.offline.invalid/teams/", "bot": {"id": "28:bot"},
              "conversation": {"id": "conv_teams_a", "tenantId": "tenant", "conversationType": "personal"}}
 TURN, CODE_A, CODE_B = rid("act-1"), approval_code("a" * 64), approval_code("b" * 64)
@@ -92,7 +92,7 @@ def test_a_long_result_with_no_line_or_sentence_end_is_never_cut_mid_sentence(wo
 def test_the_heading_names_the_turn_by_its_first_30_characters():
     message = "請 每天\n早上整理" + "一" * 40
     text, _ = result_text(message, "好。", None)
-    assert text == "先前批准的背景工作已完成（「請 每天 早上整理" + "一" * 21 + "…」）：\n好。"
+    assert text == "你批准的工作「請 每天 早上整理" + "一" * 21 + "…」的結果：\n好。"
 
 
 @pytest.mark.parametrize("fields", [
@@ -267,7 +267,7 @@ def test_a_row_the_event_took_answers_that_the_result_comes_on_its_own(results):
     assert c.results.claim(TURN, c.at())[1] == 1
     assert allow(c) == {"state": "running", "text": LATER, "card": "allowed"}
     complete(c.env, TURN, "三件事。")
-    assert allow(c) == {"state": "done", "text": ELSEWHERE, "card": "allowed"}
+    assert allow(c) == {"state": "done", "text": ELSEWHERE, "card": "allowed", "card_only": True}
     assert c.ack([TURN]).json() == {"cleared": 0} and row(c).state == "sending"
 
 
@@ -285,16 +285,16 @@ def test_a_long_result_reply_is_the_same_paragraph_the_proactive_send_will_use(r
 
 def test_n17_a_deny_in_teams_or_the_workbench_never_creates_a_result_notice(results):
     c = results
-    assert c.decide(CODE_A, "deny", reference=REFERENCE).json() == {"state": "done", "text": DENIED, "card": "denied"}
+    assert c.decide(CODE_A, "deny", reference=REFERENCE).json() == {"state": "done", "text": DENIED, "card": "denied", "card_only": True}
     complete(c.env, TURN, "好，我沒有做。")
-    assert c.decide(CODE_A, "deny", reference=REFERENCE).json() == {"state": "done", "text": DENIED, "card": "denied"}
+    assert c.decide(CODE_A, "deny", reference=REFERENCE).json() == {"state": "done", "text": DENIED, "card": "denied", "card_only": True}
     assert hr_rows(c) == [] and c.results.claim(TURN, c.at()) == (None, 0)
     # The workbench denies card b of another turn first; Teams' allow and deny only read that back.
     c.hitl.card("b" * 64, rid("act-9"), wait="background", status="deny")
     c.hitl.cards["b" * 64].decision = "deny"
     notify_route(c, "b" * 64)
     assert allow(c, CODE_B, "act-3") == {"state": "failed", "text": HANDLED, "card": "denied"}
-    assert c.decide(CODE_B, "deny", activity="act-4", reference=REFERENCE).json() == {"state": "done", "text": DENIED, "card": "denied"}
+    assert c.decide(CODE_B, "deny", activity="act-4", reference=REFERENCE).json() == {"state": "done", "text": DENIED, "card": "denied", "card_only": True}
     assert hr_rows(c) == [] and c.results.claim(rid("act-9"), c.at()) == (None, 0)
 
 

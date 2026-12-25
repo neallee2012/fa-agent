@@ -29,6 +29,18 @@ Team 主人以前只能直接呼叫 `/alerts/v1` 建立告警綁定。現在助�
 - 「告警回合在對話裡的樣子」另外核對：基準 `146a75c3` 加本次分支；已讀 `web_test_console/native.py`（`routine_runs`、`threads`）、`index.html`（`runKind`、`processingLine`、`namedSkill`）、`shared_context/behavior_assistant_progress.py`（`_tool_refused`）。測試是 `test_web_test_console_native.py` 與 `test_web_test_console_workbench.cjs`。替身 `standin.sh start 8797 --alerts` 看過告警分組、分隔線與觸發字樣（按鈕用 `.click()`）；處理步驟與 skill 名稱沒有在畫面上看過。
 - 限制：替身的假 Hosted 一定找得到對話，所以「找不到對話」的 404 是讀程式推論，測試用手寫的回應。真 API 部署、Entra、Azure Monitor 與 action group 都沒碰；`backend_origin` 等於 Azure 能連到的 API 網址是依設定推論，沒有實測。
 
+<a id="approval-explanation"></a>
+## 批准卡先寫目的與原因（Neal 2026-12-24，CODE/offline＋替身頁面操作，未部署）
+
+批准卡在「要執行：…」上面多兩行：目的、原因。2026-12-25 起不再有「目的和原因是助理寫的，系統沒有查證…」那一行（Neal）。
+助理沒寫時，等你決定的卡寫「助理沒有寫這個動作的目的和原因。」；已經處理過的卡有寫才顯示，沒寫就不提。助理的話當純文字顯示。
+
+- 資料就在原本讀回的 `pending.command.explanation`，沒有新路由；參數怎麼顯示沒有改。契約見[行為規格](../../../docs/FA-AGENT-BEHAVIOR-SPEC.md#approval-explanation)。
+- 舊 checkout 的本機工作台讀到帶說明的卡會回 `NATIVE_HITL_RECORD_INVALID`；Hosted 換到這一版後，接 dev／stage 的本機工作台要先更新。
+- 驗證：`test_web_test_console_workbench.cjs`（有說明、沒說明、排程卡、已處理的卡、HTML 只當文字）、`test_web_test_console_hitl.py`（bridge 原樣轉送）。
+- 替身（`standin.sh start 8797 --hitl`，真 bridge 與簽章 API、假 Hosted，說明是種進去的）：待批卡依序顯示目的、原因、說明行、要執行的指令；按「允許這次」後變成紀錄，重新整理後仍在。沒寫說明的待批卡照實說沒有。按鈕用滑鼠點，「連線」用 `.click()`。
+- 未驗：真模型寫的說明、dev 與手機畫面。
+
 <a id="team-models-tab"></a>
 ## Agent Team 設定的「模型」分頁（ADR-0015 第 2 階段，2026-11-30，CODE/offline＋替身頁面操作，未部署）
 
@@ -1635,7 +1647,7 @@ Neal 2026-10-04 晚間提出的工作台 UI 修正。全部只在瀏覽器端，
 |---|---|
 | FA 固定指示（例如 `fa-instruction-v4`、`fa-instruction-agent-role-v4`） | 版本常數；用模板保存的 `prefix_sha256` 核對 |
 | 能力／工具說明段落 | 目前選定且仍可用的能力（`fa-capability-addendum-v1`） |
-| 原生回合來源附註 | 模板有選 `fa-instruction-context-origin-v1` 時 |
+| 原生回合來源附註，和給使用者的回覆怎麼寫（[CONVENTIONS §9](../../../docs/CONVENTIONS.md#9-給使用者看的文字)） | 模板有選 `fa-instruction-context-origin-v1` 時 |
 | 角色段落標題＋Team 核准的角色說明原文 | 角色版本 head 的原文與 SHA-256（「＋」建立時填的內容） |
 
 每段與全文都附 bytes 和 SHA-256，「下載文字」只下載後端給的全文。同事名冊、群組、工作提醒、

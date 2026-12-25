@@ -5,14 +5,14 @@ import asyncio
 
 import pytest
 
-from test_teams_relay import CHAT, GROUP, OWNER, card_lines, relay_main
+from test_teams_relay import CHAT, GROUP, OWNER, card_buttons, card_lines, relay_main
 from test_teams_relay_approval_buttons import message
-from test_teams_relay_invoke import CARD_MESSAGE, host  # fixture
+from test_teams_relay_invoke import CARD_MESSAGE, Bot, SlowApi, direct, drain, host, start  # fixture
 from test_teams_relay_notify import REFERENCE, relay  # fixture
 
 KEY = "qn-" + "b" * 40
 CHOICES = ["先停 vm-a", "等明天‮再看"]
-NOTICE = {"kind": "question", "reference": REFERENCE, "notice": KEY, "question": "要先停 vm-a 嗎？\n還是等明天？",
+NOTICE = {"kind": "question", "reference": REFERENCE, "notice": KEY, "question": "要先停 vm-a 嗎？\n\n還是等\u202e明天？",
           "choices": CHOICES, "allow_freeform": True, "minutes_left": 7}
 ANSWERED = ["✅ 已送出你的回答。"]
 TEXT = "已送出你的回答，助理會接著做。"
@@ -52,8 +52,8 @@ def test_the_question_is_one_card_with_a_button_per_choice_and_a_box_for_the_own
     content = sent_card(chat)
     assert content["version"] == ("1.5" if mode == "execute" else "1.4")
     lines = [run["text"] for block in content["body"] if block["type"] == "RichTextBlock" for run in block["inlines"]]
-    assert lines == ["助理在告警處理中有問題要問你（約 7 分鐘內回答；沒回答時助理會先用手上的資料完成）：",
-                     "要先停 vm-a 嗎？\\u000a還是等明天？", "1. 先停 vm-a", "2. 等明天\\u202e再看"]
+    assert lines == ["助理有問題要問你，請在約 7 分鐘內回答：", "要先停 vm-a 嗎？", "還是等\\u202e明天？",
+                     "1. 先停 vm-a", "2. 等明天\\u202e再看", "沒回答的話，助理會先用手上的資料做完。"]
     [box] = [block for block in content["body"] if block["type"] == "Input.Text"]
     assert (box["id"], box["isMultiline"], box["maxLength"], box["isRequired"], box["errorMessage"]) == (
         "fa_answer_text", True, 2000, True, "請先輸入你的回答。")
@@ -71,7 +71,7 @@ def test_without_a_box_the_card_has_only_the_choice_buttons(relay):
     chat = relay()
     assert chat.invoke({**NOTICE, "allow_freeform": False}).json() == {"state": "sent"}
     content = sent_card(chat)
-    assert [block["type"] for block in content["body"]] == ["RichTextBlock"] * 4
+    assert [block["type"] for block in content["body"]] == ["RichTextBlock"] * 6
     assert [action["data"]["pick"] for action in content["actions"]] == ["1", "2"]
     assert all("associatedInputs" not in action for action in content["actions"])
 
@@ -94,12 +94,30 @@ def test_a_long_choice_is_whole_in_the_card_and_its_button_names_only_its_number
                                   for run in block["inlines"]]
 
 
+@pytest.mark.parametrize("question", ["問" * 2000, "問\n" * 1000, "\r\n" * 900 + "問" * 200])
 @pytest.mark.parametrize("mode", ["execute", "submit"])
-def test_the_largest_question_the_api_sends_fits_one_card(relay, mode):
+def test_the_largest_question_the_api_sends_fits_one_card(relay, mode, question):
     chat = relay(mode=mode)
-    largest = {**NOTICE, "question": "問" * 2000, "choices": ["選" * 200] * 10}
+    largest = {**NOTICE, "question": question, "choices": ["選" * 200] * 10}
     assert chat.invoke(largest).json() == {"state": "sent"}
     assert relay_main.size(chat.teams.sent[0]) <= relay_main.TEXT_UTF16_BYTES
+
+
+def test_a_long_address_can_wrap_and_an_indent_is_kept(relay):
+    chat = relay()
+    assert chat.invoke({**NOTICE, "question": "這台可以重開嗎？\n    " + "a" * 40}).json() == {"state": "sent"}
+    lines = [run["text"] for block in sent_card(chat)["body"] if block["type"] == "RichTextBlock"
+             for run in block["inlines"]]
+    assert lines[2] == " \u00a0 \u00a0" + "a" * 32 + "\u200b" + "a" * 8
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_lines_past_the_twentieth_run_on_in_the_last_one(relay, newline):
+    chat = relay()
+    assert chat.invoke({**NOTICE, "question": newline.join(f"第 {n} 行" for n in range(1, 24))}).json() == {"state": "sent"}
+    lines = [run["text"] for block in sent_card(chat)["body"] if block["type"] == "RichTextBlock"
+             for run in block["inlines"]]
+    assert lines[1:21] == [f"第 {n} 行" for n in range(1, 20)] + ["第 20 行 第 21 行 第 22 行 第 23 行"]
 
 
 @pytest.mark.parametrize("change", [
@@ -134,6 +152,14 @@ def test_a_press_sends_the_answer_and_the_card_says_answered(host, pick, text, t
     assert "actions" not in case.connector.updates[-1].attachments[0].content
 
 
+def test_a_reply_that_only_says_the_answer_was_sent_is_on_the_card_and_no_message_repeats_it(host):
+    status, said = reply()
+    case = host((status, {**said, "card_only": True}))
+    case.press(invoke(data()))
+    assert case.connector.texts() == []
+    assert [card_lines(update) for update in case.connector.updates] == [["✅ " + TEXT]] * 2
+
+
 @pytest.mark.parametrize("pick, text, typed", [("2", None, {}), ("other", "先查記憶體", {"fa_answer_text": "先查記憶體"})])
 def test_a_submit_press_sends_the_same_answer(host, pick, text, typed):
     case = host(reply(), mode="submit")
@@ -145,9 +171,9 @@ def test_a_submit_press_sends_the_same_answer(host, pick, text, typed):
 
 @pytest.mark.parametrize("card, lines", [("handled", ["已處理過"]), ("expired", ["已過期"])])
 def test_a_late_press_gets_the_apis_text_and_the_card_says_why(host, card, lines):
-    case = host(reply(card, "failed", "這個項目已過期。"))
+    case = host(reply(card, "failed", "這張卡已經過期，沒有生效。還需要的話，請在這裡寫出要做什麼。"))
     case.press(invoke(data()))
-    assert case.connector.texts() == ["這個項目已過期。"]
+    assert case.connector.texts() == ["這張卡已經過期，沒有生效。還需要的話，請在這裡寫出要做什麼。"]
     assert card_lines(case.connector.updates[-1]) == lines
 
 
@@ -189,6 +215,55 @@ def test_a_question_press_under_another_verb_is_not_sent(host):
     assert case.fake.posts == []
     case.press(invoke(data(), activity="inv-2"))
     assert case.fake.paths == [relay_main.ANSWERS_PATH]
+
+
+# The owner's own turn asks (2026-12-25): the reply has the whole question, and its buttons follow it.
+ASKS = {"state": "needs_approval", "text": "助理有問題要問你：\n\n要先停 vm-a 嗎？",
+        "question": {"notice": KEY, "choices": CHOICES}}
+
+
+def test_a_reply_that_asks_is_followed_by_a_button_per_choice(host):
+    case = host((200, ASKS))
+    case.press(message("要停哪一台？"))
+    said, buttons = [activity for activity in case.connector.sent if activity.type == "message"]
+    assert said.text == ASKS["text"] and buttons.text is None and card_lines(buttons) == ["按一下就會送出你的回答："]
+    assert card_buttons(buttons) == [("1. 先停 vm-a", data()), ("2. 等明天\\u202e再看", data("2"))]
+
+
+@pytest.mark.parametrize("change, chat", [
+    ({"question": {"notice": "hr-" + "b" * 40, "choices": CHOICES}}, {}),
+    ({"question": {"notice": KEY, "choices": []}}, {}),
+    ({}, {"kind": "groupChat", "conversation": GROUP})])
+def test_without_choices_the_relay_can_draw_or_in_a_group_chat_the_question_is_its_text_alone(host, change, chat):
+    case = host((200, {**ASKS, **change}))
+    case.press(message("要停哪一台？", **chat))
+    assert case.connector.texts() == [ASKS["text"]]
+
+
+def test_the_card_says_answered_while_the_turn_still_runs_and_its_next_question_has_buttons_too(direct):
+    async def scenario():
+        api, board, bot = SlowApi(reply(state="running", text="還在跑。")), relay_main.Board(), Bot()
+        api.gate.set()
+        await start(api, board, bot, invoke(data()))[0]
+        while not bot.updates:
+            await asyncio.sleep(0)
+        assert card_lines(bot.updates[0]) == ANSWERED and bot.sent == []
+        following = {"notice": "qn-" + "c" * 40, "choices": ["好"]}
+        api.replies = [(200, {**ASKS, "card": "answered", "question": following, "confirm": ["tm-earlier"]})]
+        await drain(board)
+        said, buttons = bot.sent
+        assert said.text == ASKS["text"] and api.posts[-1]["request_ids"] == ["tm-earlier"]
+        assert card_buttons(buttons) == [("1. 好", {"fa_answer": following["notice"], "pick": "1"})]
+
+    direct(scenario)
+
+
+def test_the_screenshots_of_the_answered_turn_are_fetched_after_its_result(host):
+    status, done = reply(text="停好了。")
+    image = {"version_id": "a" * 32, "media_type": "image/png", "byte_length": 10, "request_id": "r-1"}
+    case = host((status, {**done, "images": [image]}))
+    case.press(invoke(data()))
+    assert case.fake.paths == [relay_main.ANSWERS_PATH, relay_main.IMAGES_PATH]
 
 
 def test_a_result_notice_never_rewrites_an_expired_question_card_as_an_approval():

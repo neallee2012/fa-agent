@@ -6,8 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from shared_context.native_hitl_wire import CARD_NOTICE_ENV
+from shared_context.native_hitl_wire import CARD_NOTICE_ENV, NativeHitlExplanation
+from shared_context.behavior_api import MAX_RESPONSE_BYTES
 from shared_context.native_teams_relay import AGENTS_ENV, APPROVAL_BUTTONS_ENV, ENABLED_ENV
+from relay_source import relay_source
 from test_m3_auth import jwk_client, signing_key
 from test_native_responses_api import responses_api
 from test_native_teams_relay import RELAY, ROUTINE, ROUTINE_SUMMARY, complete, relay_case, rid
@@ -18,8 +20,15 @@ from test_conversation_transfer_startup import synthetic_standing_v1
 from instruction_flow_helpers import instruction_models
 
 LINE = "這一步需要你批准（shell）。允許請回覆「允許 {code}」，拒絕請回覆「拒絕 {code}」；也可以到工作台處理。"
-RUNNING = "這一輪還在跑，完成後結果在工作台。"
-HANDLED = "這個項目已處理過。"
+RUNNING = "助理還在做，做完的結果會在工作台。"
+HANDLED = "這張卡已經處理過了。"
+# Neal 2026-12-24: the assistant's own words, on one line and escaped; or that it wrote none.
+SAID = NativeHitlExplanation(purpose="把服務\n恢復。", reason="15:47 告警；VM\u202e 已停止。")
+WHY = "目的：把服務 恢復。\n\n原因：15:47 告警；VM\\u202e 已停止。\n\n"
+UNSAID = "助理沒有寫這個動作的目的和原因。\n\n"
+# A card whose arguments do not fit the reply; and one that not even this fits.
+BRIEF = UNSAID + "工具：shell\n\n目標：助理的電腦\n\n參數太長，這裡放不下，請到工作台看完整內容。"
+WORKBENCH_ONLY = "完整的工具、目標與參數請到工作台查看。"
 
 
 def environ(env, **extra):
@@ -38,7 +47,7 @@ def test_a_waiting_reply_lists_each_interactive_card_next_to_the_same_text(relay
     relay.hitl.card("a" * 64, rid("act-1"))
     relay.hitl.card("b" * 64, rid("act-1"))
     assert relay.post().json() == {
-        "state": "needs_approval", "text": LINE.format(code="301355") + "\n" + LINE.format(code="066836"),
+        "state": "needs_approval", "text": LINE.format(code="301355") + "\n\n" + LINE.format(code="066836"),
         "approvals": [{"code": "301355", "summary": "（shell）"}, {"code": "066836", "summary": "（shell）"}]}
 
 
@@ -47,30 +56,56 @@ def test_in_a_one_to_one_chat_the_text_shows_what_each_button_runs_without_typed
     still lists each card's tool, target and arguments, so the owner sees what a press would run."""
     relay.acks = True
     assert relay.post().json()["state"] == "running"
-    relay.hitl.card("a" * 64, rid("act-1"))
-    relay.hitl.card("b" * 64, rid("act-1"))
+    relay.hitl.card("a" * 64, rid("act-1"), explanation=SAID)
+    relay.hitl.card("b" * 64, rid("act-1"), category="desktop")
     asking = relay.post().json()
     asking.pop("confirm", None)
     assert asking == {
         "state": "needs_approval", "text": "這一步需要你批准，請按下面卡片的「允許」或「拒絕」；卡片沒出現時，請到工作台處理。"
-        "\n\n（代碼 301355）\n\n工具：shell\n\n目標：workspace\n\n參數：{}\n\n（代碼 066836）\n\n工具：shell\n\n目標：workspace\n\n參數：{}",
+        f"\n\n（代碼 301355）\n\n{WHY}工具：shell\n\n目標：助理的電腦\n\n參數：{{}}"
+        f"\n\n（代碼 066836）\n\n{UNSAID}工具：shell\n\n目標：助理的電腦\n\n參數：{{}}",
         "approvals": [{"code": "301355", "summary": "（shell）"}, {"code": "066836", "summary": "（shell）"}]}
 
 
 def test_the_text_shows_each_card_s_exact_material_escaped_within_one_reply_budget(relay):
     """Neal 2026-12-14: the owner judges a card by what it would run, escaped as the card notice is, so a hidden
-    character cannot reorder what the owner reads; past the reply's budget the workbench shows the rest."""
+    character cannot reorder what the owner reads; past the reply's budget only its arguments are left out."""
     relay.acks = True
     assert relay.post().json()["state"] == "running"
-    relay.hitl.card("a" * 64, rid("act-1"), target="vm\u202e1", arguments={"script": "chown fademo \u202eorders.db"})
+    relay.hitl.card("a" * 64, rid("act-1"), category="mcp", target="vm\u202e1",
+                     arguments={"script": "chown fademo \u202eorders.db"})
     relay.hitl.card("b" * 64, rid("act-1"), arguments={"script": "x" * 7_000})
     relay.hitl.card("c" * 64, rid("act-1"), arguments={"script": "y" * 2_000})
     text = relay.post().json()["text"]
-    assert ('（代碼 301355）\n\n工具：shell\n\n目標：vm\\u202e1\n\n參數：{"script":"chown fademo \\u202eorders.db"}'
+    assert (UNSAID + '工具：shell\n\n目標：vm\\u202e1\n\n參數：{"script":"chown fademo \\u202eorders.db"}'
             in text and "\u202e" not in text)
-    assert "（代碼 066836）\n\n工具：shell" in text and "x" * 7_000 in text
-    assert "完整的工具、目標與參數請到工作台查看。" in text and "y" * 100 not in text
+    assert f"（代碼 066836）\n\n{UNSAID}工具：shell" in text and "x" * 7_000 in text
+    assert BRIEF in text and "y" * 100 not in text
     assert len(text.encode("utf-16-le")) <= 24_000
+
+
+LINKED = "[請先看說明](https://evil.example.test/) <a href='https://evil.example.test/'>說明</a>"
+PLAIN = LINKED.replace("](", "]\u200b(").replace("<", "<\u200b")
+
+
+@pytest.mark.parametrize("card,shown", [
+    ({"arguments": {"command": LINKED}}, f'參數：{{"command":"{PLAIN}"}}'),
+    ({"category": "routine", "arguments": {**ROUTINE, "content": LINKED}}, f"內容：{PLAIN}")])
+def test_what_the_assistant_wrote_never_becomes_a_link_in_the_text(relay, card, shown):
+    """The reply is Markdown: a link would show the owner its words and hide where it goes."""
+    relay.acks = True
+    assert relay.post().json()["state"] == "running"
+    relay.hitl.card("a" * 64, rid("act-1"), explanation=NativeHitlExplanation(purpose=LINKED, reason=LINKED), **card)
+    text = relay.post().json()["text"]
+    assert f"目的：{PLAIN}\n\n原因：{PLAIN}\n\n" in text and text.endswith(shown)
+    assert "](" not in text and "<a" not in text and "</a" not in text
+
+
+def test_a_group_chats_short_line_names_a_routine_without_a_link(relay):
+    assert relay.post().json()["state"] == "running"
+    relay.hitl.card("a" * 64, rid("act-1"), category="routine", arguments={**ROUTINE, "content": LINKED})
+    reply = relay.post().json()
+    assert PLAIN in reply["text"] and LINKED in reply["approvals"][0]["summary"]
 
 
 def test_a_group_chat_keeps_the_short_command_pairs(relay):
@@ -96,12 +131,12 @@ def test_a_routine_card_gets_a_button_and_the_text_shows_its_schedule_in_plain_w
     """Neal 2026-12-15: a routine card is decided in Teams like any interactive card (its allow writes the schedule)."""
     relay.acks = True
     assert relay.post().json()["state"] == "running"
-    relay.hitl.card("a" * 64, rid("act-1"), category="routine", arguments=ROUTINE)
+    relay.hitl.card("a" * 64, rid("act-1"), category="routine", arguments=ROUTINE, explanation=SAID)
     asking = relay.post().json()
     asking.pop("confirm", None)
     assert asking == {
         "state": "needs_approval", "text": "這一步需要你批准，請按下面卡片的「允許」或「拒絕」；卡片沒出現時，請到工作台處理。"
-        "\n\n（代碼 301355）\n\n排程：每天 18:43（Asia/Taipei）執行\n\n內容：查看 Foundry 新文章，整理給我。",
+        f"\n\n（代碼 301355）\n\n{WHY}排程：每天 18:43（Asia/Taipei）執行\n\n內容：查看 Foundry 新文章，整理給我。",
         "approvals": [{"code": "301355", "summary": ROUTINE_SUMMARY}]}
 
 
@@ -110,7 +145,7 @@ def test_a_background_card_gets_no_button_here_its_notice_has_them(responses_api
     assert c.post().json()["state"] == "running"
     c.hitl.card("a" * 64, rid("act-1"), wait="background")
     assert c.post().json() == {"state": "needs_approval",
-                               "text": "這一輪又有一步需要你批准，內容和代碼會另外送到這裡；也可以到工作台處理。"}
+                               "text": "又有一步需要你批准，內容和代碼會另外送到這裡；也可以到工作台處理。"}
 
 
 def test_a_carried_earlier_message_waiting_for_a_card_gets_no_button(chat):
@@ -118,7 +153,7 @@ def test_a_carried_earlier_message_waiting_for_a_card_gets_no_button(chat):
     chat.later()
     chat.hitl.card("a" * 64, rid("act-1"))
     reply = ask(chat, "act-2", "下一步？", "先寫測試。")
-    assert reply["text"] == f"先前的訊息還在等你處理：\n「寄信給 Neal？」\n{LINE.format(code='301355')}\n\n——\n先寫測試。"
+    assert reply["text"] == f"先前的訊息還在等你處理：\n\n「寄信給 Neal？」\n\n{LINE.format(code='301355')}\n\n——\n\n先寫測試。"
     assert "approvals" not in reply
 
 
@@ -204,3 +239,122 @@ def test_any_other_value_of_the_flag_stops_startup(responses_api, signing_key, m
     with pytest.raises(ValueError, match=APPROVAL_BUTTONS_ENV + " must be absent, 0 or 1"):
         relay_case(responses_api, signing_key, monkeypatch,
                    environ=environ(responses_api, **{APPROVAL_BUTTONS_ENV: "off"}))
+
+
+# Neal 2026-12-24: a relay that shows a card's step itself gets its fields, and the text only points at the cards.
+POINTS = "這一步需要你批准，請按下面卡片的「允許」或「拒絕」；卡片沒出現時，請到工作台處理。"
+ARM = {"request": {"scope": {"type": "ResourceGroup", "subscriptionId": "s", "resourceGroupName": "rg-1"},
+                   "providerNamespace": "Microsoft.Compute",
+                   "resourceSegments": [{"resourceType": "virtualMachines", "resourceName": "vm-1"}],
+                   "actionName": "start"}}
+
+
+def waiting(relay, *cards):
+    """The reply of a one-to-one chat whose turn waits for ``cards`` (``FakeHitl.card`` fields), and the relay's own
+    reading of its list."""
+    assert relay.post().json()["state"] == "running"
+    for pending, card in zip("abcdef", cards):
+        relay.hitl.card(pending * 64, rid("act-1"), **card)
+    reply = relay.post().json()
+    listed = relay_source().APPROVALS.validate_python(reply["approvals"])
+    assert [(item.code, item.summary) for item in listed] == [
+        (item["code"], item["summary"]) for item in reply["approvals"]]
+    return reply, listed
+
+
+def test_a_relay_that_shows_steps_gets_each_cards_fields_and_a_text_without_them(relay):
+    relay.acks = relay.steps = True
+    reply, listed = waiting(relay, {"arguments": {"script": "chown fademo \u202eorders.db"}},
+                            {"category": "mcp", "target": "arm/arm-execute", "arguments": ARM, "explanation": SAID})
+    reply.pop("confirm", None)
+    assert reply == {"state": "needs_approval", "text": POINTS, "approvals": [
+        {"code": "301355", "summary": "（shell）",
+         "step": {"tool": "shell", "target": "助理的電腦", "arguments": {"script": "chown fademo \u202eorders.db"}}},
+        {"code": "066836", "summary": "（shell，vm-1，rg-1）",
+         "step": {"tool": "shell", "target": "arm/arm-execute", "arguments": ARM, "subject": "vm-1（rg-1）",
+                  "explanation": SAID.model_dump()}}]}
+    assert [(item.step.shown().subject, item.step.shown().purpose) for item in listed] == [
+        ("", ""), ("vm-1（rg-1）", "把服務 恢復。")]
+
+
+@pytest.mark.parametrize("acks,steps", [(True, False), (False, True), (False, False)])
+def test_without_both_headers_no_step_is_sent(relay, acks, steps):
+    """An older relay refuses the field, and a group chat never shows arguments."""
+    relay.acks, relay.steps = acks, steps
+    reply, _ = waiting(relay, {"arguments": {"command": "ls"}})
+    assert reply["approvals"] == [{"code": "301355", "summary": "（shell）"}]
+    assert ('參數：{"command":"ls"}' in reply["text"]) is acks
+
+
+def test_past_three_cards_with_their_steps_the_text_still_only_points_at_them(relay):
+    relay.acks = relay.steps = True
+    reply, listed = waiting(relay, *({"arguments": {"n": n}} for n in range(5)))
+    assert reply["text"] == POINTS and [item.step.arguments for item in listed] == [{"n": n} for n in range(5)]
+
+
+def test_a_routine_card_carries_its_schedule_in_plain_words_for_the_relay_to_show(relay):
+    """Neal 2026-12-24: why the assistant wants it stands on the card, like for any other action."""
+    relay.acks = relay.steps = True
+    interval = {**ROUTINE, "every_minutes": 60, "time_zone": "America/New_York"}
+    reply, listed = waiting(relay, {"category": "routine", "arguments": ROUTINE, "explanation": SAID},
+                            {"category": "routine", "arguments": interval}, {})
+    assert reply["text"] == POINTS
+    assert [item["step"].get("schedule") for item in reply["approvals"]] == [
+        "每天 18:43（台北時間）執行", "全天每 60 分鐘，從 18:43 起算（America/New_York）執行", None]
+    drawn = relay_source()
+    first, second, _ = (drawn.step_text(drawn.step_lines(item.step.shown())).split("\n") for item in listed)
+    assert first == [*WHY.split("\n\n")[:2], "排程：每天 18:43（台北時間）執行", "內容：查看 Foundry 新文章，整理給我。"]
+    assert second == [UNSAID.strip(), "排程：全天每 60 分鐘，從 18:43 起算（America/New_York）執行", "內容：查看 Foundry 新文章，整理給我。"]
+
+
+def test_steps_past_one_replys_room_leave_only_their_arguments_to_the_workbench(relay):
+    """The whole reply must stay within the API's response bound, or nothing reaches the owner."""
+    relay.acks = relay.steps = True
+    assert relay.post().json()["state"] == "running"
+    for pending, size in zip("abcde", (40_000, 40_000, 20_000, 40_000, 40_000)):
+        relay.hitl.card(pending * 64, rid("act-1"), arguments={"script": "x" * size})
+    response = relay.post()
+    reply = response.json()
+    assert len(response.content) <= MAX_RESPONSE_BYTES
+    assert ["step" in item for item in reply["approvals"]] == [True, False, True, False, False]
+    assert reply["text"] == POINTS + "".join(
+        f"\n\n（代碼 {item['code']}）\n\n{BRIEF}" for item in reply["approvals"] if "step" not in item)
+
+
+def test_a_step_that_no_longer_fits_beside_the_others_is_in_the_text_in_full_when_that_fits(relay):
+    relay.acks = relay.steps = True
+    reply, listed = waiting(relay, {"arguments": {"script": "x" * 62_000}},
+                            {"arguments": {"script": "中" * 2_000}, "explanation": SAID})
+    assert [item.step is None for item in listed] == [False, True]
+    assert reply["text"].startswith(POINTS + f"\n\n（代碼 066836）\n\n{WHY}工具：shell") and "中" * 2_000 in reply["text"]
+
+
+def test_past_three_cards_without_a_step_every_typed_command_stays_in_the_text(relay):
+    """The relay shows buttons for only three of those, so the text must work alone, within one message."""
+    relay.acks = relay.steps = True
+    assert relay.post().json()["state"] == "running"
+    for pending in "abcde":
+        relay.hitl.card(pending * 64, rid("act-1"), category="mcp", target="t" * 2_000, arguments={"script": "x" * 40_000})
+    reply = relay.post().json()
+    assert ["step" in item for item in reply["approvals"]] == [True, False, False, False, False]
+    assert reply["text"].count("允許請回覆「允許 ") == 5 and len(reply["text"].encode("utf-16-le")) <= 24_000
+    assert (reply["text"].count(BRIEF.replace("助理的電腦", "t" * 2_000)), reply["text"].count(WORKBENCH_ONLY)) == (3, 1)
+
+
+def test_with_the_buttons_off_the_text_still_shows_what_would_run(responses_api, signing_key, monkeypatch):
+    c = relay_case(responses_api, signing_key, monkeypatch,
+                   environ=environ(responses_api, **{APPROVAL_BUTTONS_ENV: "0"}))
+    c.acks = c.steps = True
+    assert c.post().json()["state"] == "running"
+    c.hitl.card("a" * 64, rid("act-1"), arguments={"command": "ls"})
+    reply = c.post().json()
+    assert "approvals" not in reply and '參數：{"command":"ls"}' in reply["text"]
+
+
+def test_a_decision_whose_turn_waits_for_a_next_card_gives_its_step_too(relay):
+    relay.acks = relay.steps = True
+    waiting(relay, {})
+    relay.hitl.card("b" * 64, rid("act-1"), arguments={"command": "ls"})
+    reply = relay.decide("301355").json()
+    assert (reply["state"], reply["text"]) == ("needs_approval", POINTS)
+    assert [item["step"]["arguments"] for item in reply["approvals"]] == [{"command": "ls"}]

@@ -12,6 +12,7 @@ import pytest
 from conftest import InMemoryRepository
 from shared_context.errors import Problem
 from shared_context.native_result_event import ResultEvents
+from shared_context.native_result_notice import facts_text
 from shared_context.native_teams_reach import RelayReference, TeamsReach, reach_key
 from shared_context.native_teams_relay import CHAT_PARTITION
 from test_m3_auth import HUMAN_OID, jwk_client, signing_key
@@ -68,10 +69,18 @@ def test_the_facts_and_refusal_of_a_generic_event_name_its_correlation_id(bare):
     intent = SimpleNamespace(request_id="alert-rid", trigger_data={"event": {
         "id": "ticket-1", "correlation_id": "INC-7", "received_at": "2026-12-24T01:00:00+00:00"}})
     receipt = SimpleNamespace(agent_id="native-a", request_id="alert-rid", hosted_session_id="vm-one", status="accepted")
-    assert bare.events.facts(intent, "native-a", receipt) and bare.events.refused(intent, "native-a", "X")
+    assert bare.events.facts(intent, "native-a", receipt) and bare.events.refused(intent, "native-a")
     facts, refused = bare.sent
     assert facts.startswith("告警「INC-7」（觸發）\n\n觸發時間：2026-12-24 09:00")
     assert refused.startswith("告警「INC-7」（觸發）沒有交給助理")
+
+
+@pytest.mark.parametrize("description,line", [
+    ("訂單服務的 VM\n  停止回應", "說明：訂單服務的 VM 停止回應\n\n"), (" ", ""),
+    ("訂單\u202e服務", "說明：訂單\\u202e服務\n\n"),
+    ("長" * 201, "說明：" + "長" * 199 + "…\n\n")])
+def test_the_facts_quote_the_rule_s_own_description(description, line):
+    assert facts_text({**ESSENTIALS, "description": description}) == WORKING.replace("助理正在", line + "助理正在")
 
 
 def test_the_facts_of_an_alert_queued_behind_an_open_question_name_it_and_how_to_clear_it(facts):

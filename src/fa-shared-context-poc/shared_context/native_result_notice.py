@@ -20,7 +20,6 @@ from .behavior_operations import _parse
 from .behavior_wire import Identifier, WireModel
 from .errors import Problem
 from .native_alert_watch import LINES, TAIPEI, close_out_text, visible
-from .native_hitl_attention import approval_code
 
 # The Activity relay polls one Teams message for at most 280 s from when it received it (src/fa-teams-relay WAIT_SECONDS),
 # which is before the API first sees it, so past ``until`` that message no longer polls.
@@ -36,9 +35,9 @@ _LOST = frozenset({"ETAG_CONFLICT", "ALREADY_EXISTS"})
 MESSAGE_BYTES = 24_000
 # A result too long for one message sends its opening: at most this much, readable on a phone (ADR-0020 section 3).
 OPENING_BYTES = 4_000
-HEADING = "先前批准的背景工作已完成（「{message}」）："
+HEADING = "你批准的工作「{message}」的結果："
 # ADR-0028 step 2: the reply of the turn that carried out an allowed detached card; it may not have run the step.
-EXECUTOR_HEADING = "你允許的那一步，執行回合的回報："
+EXECUTOR_HEADING = "你允許的那一步，助理的回報："
 # An ADR-0018 alert turn's result (``FA_ALERT_RESULT_NOTICE``): short, so at most OPENING_BYTES of the reply.
 ALERT_HEADING = "告警「{rule}」（{details}）處理結果："
 ALERT_UNNAMED = "未命名規則"
@@ -46,13 +45,18 @@ ALERT_CONDITION = {"Fired": "觸發", "Resolved": "已解除"}
 ALERT_OPENING = "（以上是開頭，完整內容在工作台）"
 ALERT_TOO_LONG = "（結果太長，完整內容在工作台）"
 ALERT_RESULT_NOTICE_ENV = "FA_ALERT_RESULT_NOTICE"
-ALERT_FAILED = "這次處理沒有完成，請到工作台查看。"
-ALERT_BUSY = "助理當時正忙，這次告警沒有處理。"
+# The Agent has no memory of an alert turn that did not finish, so the owner says what to check.
+ALERT_FAILED = "助理沒查完就停了，這則告警還沒有結論。請到工作台看查到哪裡；要它再查，請在這裡寫出要查什麼。"
+ALERT_BUSY = "助理當時正忙，沒有處理這則告警，也不會自動補查。要它查，請在這裡寫出要查什麼。"
 ALERT_WORKBENCH = "工作台："
 # Every ended scheduled turn's result (``FA_NATIVE_HITL_RESULT_NOTICE``).
-# The stop command stands in the heading, so cutting a long result never drops it.
-ROUTINE_HEADING = "排程「{message}」（{at}）的結果（停用請回覆「停用排程 {code}」）："
-ROUTINE_UNDONE = {"failed": "這一輪沒有完成，請到工作台查看。", "busy": "助理當時正忙，這一輪沒有執行。"}
+ROUTINE_HEADING = "排程「{message}」（{at}）的結果："
+# Its last paragraph, for which ``routine_text`` keeps room: cutting a long result never drops it.
+ROUTINE_STOP = "\n\n不需要這份排程時，請傳「停用排程」。"
+# The clock sends each occurrence once, so nothing makes up for one that did not finish. (A handed-off run reported after
+# ``HANDOFF_LIMIT`` may still resume; rare enough to leave out.)
+ROUTINE_UNDONE = {"failed": "助理中途停了，這次沒有做完，也不會自動補做。要補做，請在這裡寫出要做什麼；做到哪裡，請到工作台看。",
+                  "busy": "助理當時正忙，這次沒有執行，也不會自動補做。要補做，請在這裡寫出要做什麼。"}
 
 Shape = Literal["full", "summary"]
 # The fields each state keeps; every other optional field is absent. ``shape`` is set once the text is composed and is
@@ -141,13 +145,13 @@ def _fenced(text):
     return sum(map(_fence, text.split("\n"))) % 2 == 1
 
 
-def result_text(message, result, workbench_url, *, heading=None):
+def result_text(message, result, workbench_url, *, heading=None, limit=MESSAGE_BYTES):
     """``(text, shape)``: the turn's result paragraph as Teams shows it, whether as the allow message's final reply or
-    sent on its own (ADR-0020 section 3 「長度」). The whole result when the message fits ``MESSAGE_BYTES``, else its
-    opening and the workbench. ``heading`` replaces the one naming ``message``."""
+    sent on its own (ADR-0020 section 3 「長度」). The whole result when the message fits ``limit``, else its opening and
+    the workbench. ``heading`` replaces the one naming ``message``."""
     heading = heading or HEADING.format(message=opening(message))
     full = heading + "\n" + result
-    if _size(full) <= MESSAGE_BYTES:
+    if _size(full) <= limit:
         return full, "full"
     head = _cut(result)
     if not head:
@@ -193,9 +197,9 @@ def routine_text(occurrence, message, reply, workbench_url):
         body = teams_lines(reply.text)
     else:
         body = ROUTINE_UNDONE[reply.state] + ("\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else "")
-    return result_text(message, body, workbench_url,
-                       heading=ROUTINE_HEADING.format(message=opening(message), at=at,
-                                                      code=approval_code(occurrence.routine_id)) + "\n")
+    text, shape = result_text(message, body, workbench_url, limit=MESSAGE_BYTES - _size(ROUTINE_STOP),
+                              heading=ROUTINE_HEADING.format(message=opening(message), at=at) + "\n")
+    return text + ROUTINE_STOP, shape
 
 
 FACTS_HEADING = "告警「{rule}」（{details}）"
@@ -214,8 +218,8 @@ FACTS_UNBLOCK_CARD = "請到工作台處理。"
 QUESTION_PREVIEW_CHARS = 200
 # Its first line under this one already says 「狀態：<how>」 (``close_out_text``).
 CLOSE_OUT_HEADING = "告警「{rule}」{details}"
-REFUSED = ("告警「{rule}」{details}沒有交給助理：送出前就被拒絕（{code}），重送也一樣，所以這則先結束，下一則告警照常處理。"
-           "常見原因是助理的設定或 skill 改了，請到工作台確認。")
+REFUSED = ("告警「{rule}」{details}沒有交給助理，這則不會自動補查。常見原因是助理的設定或 skill 改過，請到工作台確認；"
+           "沒修好的話，之後的告警也可能送不進去。")
 # Resource names the facts message lists; the trigger data keeps at most five IDs.
 FACTS_RESOURCE_CHARS = 80
 
@@ -228,11 +232,15 @@ def _named(essentials, condition=None):
 
 
 def facts_text(essentials, ahead=None):
-    """ADR-0023 「告警事實訊息」: what fired, on which resources and when (Asia/Taipei), before the turn's result.
+    """ADR-0023 「告警事實訊息」: what fired, the rule's own description of it, on which resources and when
+    (Asia/Taipei), before the turn's result.
     ``ahead``: the open attention item the alert turn waits behind; named, with how to clear it, instead of
     「正在查原因」."""
     rule, details = _named(essentials, "Fired")
     lines = [FACTS_HEADING.format(rule=rule, details=details)]
+    described = visible(" ".join(str(essentials.get("description", "")).split()))
+    if described:
+        lines.append("說明：" + preview(described))
     targets = essentials.get("alertTargetIDs")
     names = [visible(str(item).rstrip("/").rsplit("/", 1)[-1])[:FACTS_RESOURCE_CHARS]
              for item in (targets if isinstance(targets, list) else [])]
@@ -272,19 +280,20 @@ def _queued(item):
     return [*said, FACTS_UNBLOCK.get(item.type, FACTS_UNBLOCK_CARD)]
 
 
-def refused_message(essentials, code, workbench_url):
+def refused_message(essentials, workbench_url):
     """ADR-0028: an alert that never reached the assistant, as its own Teams message."""
     rule, details = _named(essentials, "Fired")
-    text = REFUSED.format(rule=rule, details=f"（{details}）" if details else "", code=visible(code))
+    text = REFUSED.format(rule=rule, details=f"（{details}）" if details else "")
     return text + "\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else text
 
 
-def close_out_message(watch, workbench_url):
-    """A close-out nothing else carries (``AlertWatch.standalone``), as its own Teams message."""
+def close_out_message(watch, workbench_url, stepped=False):
+    """A close-out nothing else carries (``AlertWatch.standalone``), as its own Teams message. ``stepped``: the relay
+    adds the steps and the workbench below it."""
     rule, details = _named(watch.essentials)
     heading = CLOSE_OUT_HEADING.format(rule=rule, details=f"（{details}）" if details else "")
-    text = heading + LINES + close_out_text(watch)
-    return text + "\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else text
+    text = heading + LINES + close_out_text(watch, stepped)
+    return text + "\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url and not stepped else text
 
 
 class ResultNotices:

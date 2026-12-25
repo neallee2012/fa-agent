@@ -1,5 +1,18 @@
 # FA Agent 行為控制規格 v1.2
 
+<a id="reply-principle"></a>
+## 2026-12-24 每個回合都帶上「給使用者看的文字」怎麼寫（12-24 部署到 dev，stage 未部署）
+
+[CONVENTIONS §9](CONVENTIONS.md#9-給使用者看的文字) 的原則也給助理看。`native_sdk` 每回合接上的 `ORIGIN_ADDENDUM` 後面多一段
+`Writing to the user`，原則一字不改；聊天、告警、排程和執行批准動作的回合都帶。
+
+- 放在這裡，是因為只有這一處同時管到四種回合；寫在某一條告警的指示或某個 skill，只管得到那一種。
+- 模板沒選 `fa-instruction-context-origin-v1` 的助理沒有這一段，和原本的來源附註一樣。
+- 唯讀的系統提示檢視用回合自己存的 `origin` hash 認出當時送的是哪一版，加這段之前的回合照原樣重建。
+- Neal 同意的是「先在 dev 比較前後的回覆，確認有變好才加」。兩次比較的結果見[進度紀錄](progress.md#reply-principle-dev-1224)。
+
+測試與 `Verified against` 見 [README 查看系統提示](../src/fa-shared-context-poc/README.md#system-prompt-view)。
+
 ## 2026-11-19 轉述回合也即時顯示文字（Neal 決定；CODE/offline，未部署）
 
 A 收到 B 的結果後跑的轉述回合（`agent_result`），stage 實測要 10–21 秒才一次出現。
@@ -1010,6 +1023,7 @@ metadata-only GET、原active／HITL／question及Files未知阻擋不變，沒�
 - 寫入只發生在主人的 `/native-hitl/v1/decisions` 請求：HITL 類別 `routine` 一律出卡、沒有 Auto Review 或 Team 規則、沒有「以後允許這類」；
   API 以主人身分把該卡草稿的 definition（ID 由卡片決定，重送讀回同一份）和決定放在同一次寫入，一起成功或都不寫。模型輸出或對話回覆都不算批准（AGENTS 第 6 條）。
 - 批准排程不是批准每次的操作：每次執行的工具呼叫照一般 HITL。停用在工作台「助理清單右側的 ⚙ → 排程」（2026-10-08 前是「設定 → 排程」），寫停用的新版本並核目前版本；不做編輯、刪除或重新啟用。
+  主人也可以在 Teams 個人聊天傳「停用排程」，勾選後停用（Neal 2026-12-22 同意做，12-24 改成勾選卡），寫的是同一個停用版本。
 - 旗標 `FA_NATIVE_ROUTINE_PROPOSALS` 自 2026-12-04 起預設開啟（要關請顯式設 `0`）；API 另需排程時鐘 `FA_NATIVE_ROUTINE_CLOCK=api`（仍預設關），Hosted 接排程回合另需 `FA_NATIVE_HITL_ENABLED=1`。
   細節與證據見 [README](../src/fa-shared-context-poc/README.md#native-routine-proposals)、[工作台 README](../src/fa-shared-context-poc/web_test_console/README.md#routine-from-chat)。
 - 10-08 修正：真人與排程回合給同一份工具清單（固定 runtime 1.0.83 對前面用過、後來移除的工具會告訴模型「不可用」，加回時不會說已恢復）；
@@ -1386,6 +1400,26 @@ Neal 2026-11-06 改成**只在出卡時寫全部說明**：模型自己判定先
   deploy-staging 和 dev 的 ci_deploy 先同步 Hosted 版本、後更新 API，所以 Hosted 送說明的改動要等 API 與工作台已在這一版以上才合併。
   v2 additive 檢查通過（新欄位預設不輸出），只重產 profile 快照。`NATIVE_HITL_BODY_BYTES` 的餘裕由 24 KiB 加到 40 KiB，放得下 20 條說明。
 - 驗證與限制見 [Shared Context README](../src/fa-shared-context-poc/README.md#hitl-rule-reasons)；真模型寫得好不好、多花多少 token 要在 dev 看。
+
+<a id="approval-explanation"></a>
+## 2026-12-24 HITL：批准卡寫出目的與原因（Neal 決定，CODE/offline，未部署）
+
+Neal 2026-12-24：「每一次的action，需要在卡片上也說明這個action的目的是什麼，以及為什麼需要這個action。」不限告警觸發的卡。
+
+- **誰寫**：助理在同一次工具呼叫裡多寫兩個欄位：`fa_purpose`（這個動作要達成什麼，200 字以內）與 `fa_reason`（為什麼現在需要，600 字以內）。
+  固定版 SDK（`github-copilot-sdk` 1.0.34）的批准請求只有 shell、寫檔等內建工具帶 `intention`；FA 的工具（`PermissionRequestCustomTool`）和 SDK 直連的 MCP（`PermissionRequestMcp`）都沒有，所以由 FA 加欄位。
+- **哪些工具**：每次都要主人批准的（toolbox 設 `always`、排程提案）在 schema 裡是必填；由自動審查決定的是選填，免得每次自動放行都多花 token；不會問主人的（toolbox `never`、沒開 HITL）不加，schema 一個字都不變。
+- **不影響動作**：FA 一收到呼叫就把兩個欄位拆下來，動作 digest、操作紀錄、自動審查和工具都只看到工具自己的參數；助理對不會問主人的工具也寫了，一樣拆掉、不送出去。所以助理不能靠說明影響放不放行；執行回合照卡再呼叫、接續回合重做時，說明的措辭不同也算同一個動作。
+- **沒寫好**（沒寫、全空白或太長）：要出卡之前先退回一次 `NATIVE_HITL_EXPLANATION_MISSING`，寫明不是主人拒絕、沒有執行，用同樣的參數補上說明再呼叫。
+  2026-12-25 起也寫明主人沒有看到這次呼叫，說明只寫這個動作和它為什麼需要：dev 有一張卡的原因寫了「前一次尚未執行，因缺少批准說明而未出卡」（CODE/offline；真模型會不會照做，要在 dev 看）。
+  再呼叫時沿用那次「要問主人」的審查，不重審（Team 規則改過才重審），所以不會因為退回一次就變成不用問主人。同一回合同一動作只退一次；再沒寫好就照樣出卡，卡上寫「助理沒有寫這個動作的目的和原因。」。FA 不替助理編。
+- **卡上的寫法**：目的與原因在最上面，下面是要執行的工具與參數（排程提案是排程與內容）。Teams 與工作台一樣。原本另有一行「目的和原因是助理寫的，系統沒有查證；實際會執行的是…」，
+  Neal 2026-12-25 決定拿掉、也不換成別的免責文字：「在這個情境中，助理就是系統，不是嗎? 而且，所有給使用者的訊息，都需要經過查證。」怎麼做到先查證再寫，另外處理。
+- **存在哪**：`NativeHitlPendingCreate.explanation: {purpose, reason}`，沒有時不輸出，所以舊卡的 bytes 與 digest 不變。它算進 `pending_digest`，主人的決定綁的就是他看到的那段說明；不放進 `NativeHitlAction` 與 `NativeHitlAuthorize`。
+- **加不了的**：交辦給子助理（SDK 的 `task`）和 SDK 直連的 MCP（例如瀏覽器），參數格式不是 FA 定的，這兩種卡一律寫「助理沒有寫…」。
+- **相容與上線順序**：decoder 都是 `extra="forbid"`，新 API 收得下有或沒有說明的卡，舊 Hosted 不送、照常運作。反過來，帶說明的卡送到舊 API 會被拒，舊 Hosted 與舊工作台讀到帶說明的卡會回 `NATIVE_HITL_RECORD_INVALID`；
+  所以先換 API 與工作台，最後換 Hosted。要退版就 API 和 Hosted 一起退：只退 API 會建不了新的批准卡；已存的這種卡，舊 API 讀不了，到它過期前（對話中的卡最長 24 小時）同一個 Team 的待批准清單也打不開。
+- 接點與驗證見 [Shared Context README](../src/fa-shared-context-poc/README.md#approval-explanation)；真模型寫得好不好、多花多少 token 要在 dev 看。
 
 ## 2026-10-03 HITL：owner 事後讀自動審查原文（CODE/offline）
 

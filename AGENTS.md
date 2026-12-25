@@ -21,6 +21,7 @@ FA 是單一組織、多 Team 的代管 AI 助理平台（Foundry Hosted Agents�
 - 只增加能防止資料損失、重送或明顯執行錯誤的必要控制；不要把額外治理、完整歷史重驗或新框架變成部署前置。程式、consumer、測試與直接相關文件一起對齊。
 - 證據寫明是哪一層，層級之間不能互換（見 [CONVENTIONS](docs/CONVENTIONS.md) §4）。
 - **工作台驗收分兩層（Neal 2026-10-30）：** 改到工作台路徑的 PR 附 standin 證據，stage release 的 dev 測試報告逐位助理列 dev 層結果；範圍見 [CONVENTIONS](docs/CONVENTIONS.md)。
+- 使用者會看到的文字（Teams、告警、排程、錯誤訊息、工作台、助理回覆）照 [CONVENTIONS](docs/CONVENTIONS.md#9-給使用者看的文字) §9 寫。
 
 ## 批准、費用與 Git
 

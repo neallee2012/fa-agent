@@ -782,7 +782,7 @@ class NativeAlertService:
             except Problem as error:
                 if original is None and _closing(error) and (
                         isinstance(error, _AuthorityRefused) or self.result_notice is None
-                        or self.result_notice.refused(intent, binding.agent_id, error.body["error"]["code"])):
+                        or self.result_notice.refused(intent, binding.agent_id)):
                     self._settle(rid, refused=error.body["error"]["code"], intent=intent)
                 raise
             try:
@@ -1029,13 +1029,11 @@ class NativeAlertService:
             return watch
         for pid in parents:
             hitl.end_detached(pid)
-        fates = [executor.fate(pid) for pid in parents]
-        if card_step(fates, resolved) != step:
+        fates = {pid: executor.fate(pid) for pid in parents}
+        if card_step(list(fates.values()), resolved) != step:
             return watch
         now, due = self._now(), watch
-        action = card_action([hitl._load(self.store.read_record(pid), pid, NativeHitlPending).command.action
-                              for pid, fate in sorted(zip(parents, fates), key=lambda card: card[1] != "uncertain")
-                              if fate in ACTED])
+        action = card_action([(command.action, unsure) for command, unsure in self._ran(fates)])
         update = {"state": step, "action": action, "reason": CARD_REASONS.get(step, ""), "deadline": None}
         if step == "verifying":
             update.update(started_at=now, deadline=now + timedelta(minutes=self.verify.window_minutes))
@@ -1050,6 +1048,12 @@ class NativeAlertService:
         _LOG.warning("FA_ALERT_WATCH binding=%s rid=%s state=%s from=cards", watch.binding_id[:8],
                      watch.fix_rid[:8], watch.state)
         return watch
+
+    def _ran(self, fates):
+        """``(command, whether it may not have run)`` of the cards of ``fates`` that ran or may have, in their order."""
+        hitl = self.hitl()
+        return [(hitl._load(self.store.read_record(pid), pid, NativeHitlPending).command, fate == "uncertain")
+                for pid, fate in fates.items() if fate in ACTED]
 
     def card_ended(self, pid):
         """``DetachedExecutor.ended``: whether detached card ``pid``'s alert incident has ended, so its allow opens no
@@ -1119,7 +1123,8 @@ class NativeAlertService:
                 watch = self._watch_change(binding_id, "watch-close", material_digest(
                     {"fix": watch.fix_rid, "started_at": started.isoformat()}), close)
                 _LOG.warning("FA_ALERT_WATCH binding=%s rid=%s state=%s", binding_id[:8], watch.fix_rid[:8], watch.state)
-            if watch is not None and watch.standalone and self.result_notice.close_out(watch, agent_id):
+            if watch is not None and watch.standalone and self.result_notice.close_out(
+                    watch, agent_id, lambda: self._ran(self._incident(watch)[1])):
                 told = watch
 
                 def notified(current, rows):

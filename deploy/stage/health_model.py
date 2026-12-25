@@ -168,8 +168,9 @@ def desired(profile):
     # Only the root turning Unhealthy alerts. Limited branches (demo, connectors, platform) cannot reach it, so the
     # demo keeps its own rules and an outage there never pages from here. Each Fired opens a paid SRE turn when the
     # binding is free: the ingress has no cooldown, so a signal flapping at its threshold opens one turn per flip.
-    alerts = {"unhealthy": {"severity": "Sev1", "description": "FA Agent stage is unhealthy",
-                            "actionGroupIds": [alert_group]}}
+    # The owner reads ``description`` in Teams.
+    alerts = {"unhealthy": {"severity": "Sev1", "actionGroupIds": [alert_group],
+                            "description": "FA 平台（stage）有重要的部分不正常，助理可能無法回覆，工作台也可能打不開。"}}
     ents = {MODEL: {"displayName": "FA Agent stage", "impact": "Standard", "signalGroups": worst_of,
                     "alerts": alerts}}
     rels = {}

@@ -12,7 +12,7 @@ from test_m3_auth import jwk_client, signing_key
 from test_native_hitl import change, hitl, post, read
 from test_native_hitl_attention import attention, pending
 
-NO_CARD = RelayReply(state="failed", text="這個代碼沒有對應的待批准項目（可能已處理或過期）。")
+NO_CARD = RelayReply(state="failed", text="這段聊天裡找不到這個代碼的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。")
 
 
 def decision(code, choice="allow_once", activity_id="act-2"):
@@ -46,7 +46,7 @@ def test_the_same_choice_again_is_the_same_turn_and_the_other_choice_is_already_
     again, _ = relay._decide(c.owner, "native-a", "cid-one", decision(code, "deny"), personal=True)
     assert first == again and first.request_id == "rid-a"
     opposite, _ = relay._decide(c.owner, "native-a", "cid-one", decision(code, "allow_once"), personal=True)
-    assert opposite == RelayReply(state="failed", text="這個項目已處理過。", card="denied")
+    assert opposite == RelayReply(state="failed", text="這張卡已經處理過了。", card="denied")
     assert read(c, a["pending_id"]).json()["status"] == "deny"
 
 
@@ -57,7 +57,7 @@ def test_an_expired_card_and_a_card_of_another_conversation_are_refused(attentio
     assert relay._decide(c.owner, "native-a", "cid-other", decision(code), personal=True) == (NO_CARD, False)
     c.now += timedelta(minutes=11)
     assert relay._decide(c.owner, "native-a", "cid-one", decision(code), personal=True) == (RelayReply(
-        state="failed", text="這個項目已過期。", card="expired"), False)
+        state="failed", text="這張卡已經過期，沒有生效。還需要的話，請在這裡寫出要做什麼。", card="expired", card_only=True), False)
     assert read(c, a["pending_id"]).json()["status"] == "pending"
 
 
@@ -102,7 +102,7 @@ def test_with_buttons_on_only_the_deciding_message_keeps_the_turn_across_rules_c
     again, _ = relay._decide(c.owner, "native-a", "cid-one", decision(code), personal=True)
     assert again == first
     other, _ = relay._decide(c.owner, "native-a", "cid-one", decision(code, activity_id="act-3"), personal=True)
-    assert other == RelayReply(state="failed", text="這個項目已處理過。", card="allowed")
+    assert other == RelayReply(state="failed", text="這張卡已經處理過了。", card="allowed")
     assert read(c, a["pending_id"]).json()["status"] == "allow"
 
 

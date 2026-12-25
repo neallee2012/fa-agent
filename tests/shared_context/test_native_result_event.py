@@ -7,6 +7,7 @@ doubles. The route's caller checks run on the real HITL service."""
 from datetime import timedelta
 import json
 import logging
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -19,6 +20,7 @@ from shared_context.native_card_notice import notice_key
 from shared_context.native_hitl_wire import CARD_NOTICE_ENV, NATIVE_HITL_PREFIX, RESULT_NOTICE_ENV, NativeHitlTurn
 from shared_context.native_card_notice import NotifyRelayClient
 from shared_context.native_result_event import ResultEvents, _turns, install_result_notice_routes
+from shared_context.native_result_notice import EXECUTOR_HEADING
 from shared_context.native_teams_reach import RelayReference, TeamsReach, notify_relays, reach_key
 from shared_context.native_teams_relay import teams_relay_agents
 from test_native_teams_relay import RELAY, complete, rid, token
@@ -108,6 +110,21 @@ def test_n15_a_notified_card_allowed_in_the_workbench_sends_the_result_to_teams_
     assert not any(RESULT in record.getMessage() for record in caplog.records)
 
 
+@pytest.mark.parametrize("alert", [None, "alert"])
+def test_the_result_of_a_turn_that_carried_out_a_card_does_not_quote_fas_own_instruction(results, monkeypatch, alert):
+    c, ended = results, ResultEvents._ended
+
+    def executor(self, turn):
+        gateway, owner, receipt = ended(self, turn)
+        return gateway, owner, receipt.model_copy(update={"routine": SimpleNamespace(alert=alert, executes="card")})
+
+    monkeypatch.setattr(ResultEvents, "_ended", executor)
+    workbench_allow(c)
+    complete(c.env, TURN, RESULT)
+    assert report(c).status_code == 202
+    assert sent_texts(c) == [EXECUTOR_HEADING + "\n" + RESULT]
+
+
 @pytest.mark.parametrize("notice,decision", [
     (None, "allow_once"), ("gave_up", "allow_once"), ("sending", "allow_once"), ("sent", "deny"), ("sent", None)])
 def test_n15_n17_without_a_notified_card_the_owner_allowed_the_result_stays_in_the_workbench(
@@ -186,7 +203,7 @@ def test_n14_a_turn_running_past_the_relays_wait_sends_its_result_on_its_own(res
     assert report(c).json() == {"state": "sending"}
     assert sent_texts(c) == [SENT_TEXT]
     # The relay stopped polling long ago; any later poll of that message only says where the result went.
-    assert allow(c) == {"state": "done", "text": ELSEWHERE, "card": "allowed"}
+    assert allow(c) == {"state": "done", "text": ELSEWHERE, "card": "allowed", "card_only": True}
     assert c.ack([TURN]).json() == {"cleared": 0}
     assert (row(c).state, row(c).via) == ("sent", "proactive") and len(c.calls) == 1
 

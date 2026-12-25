@@ -6,12 +6,14 @@ test_native_hitl_detached_executor and test_native_alert_watch."""
 import json
 from datetime import timedelta
 
+import httpx
 import pytest
 
 from shared_context.behavior_native_turn_wire import NativeReceipt
 from shared_context.native_alert_watch import WINDOW_ENV, AlertWatch, card_fate, card_step
 from shared_context.native_detached_executor import EXECUTOR_ENV
 from shared_context.native_hitl_wire import NativeHitlApprovalReference, NativeHitlAuthorize, NativeHitlCall
+from relay_source import relay_source
 from test_native_alert_ingress import alert, bind, post
 from test_native_alert_result_notice import START, notified, texts
 from test_native_alert_watch import CLOSE, at, saved, seed
@@ -27,8 +29,11 @@ from test_native_routine_api import routine_api  # fixture
 from test_native_turn_api import native_api  # fixture
 
 PROPOSE = "結論：VM 被停止\n信心：高\n\n建議下一步\n【需主人批准】啟動 vm-1\n\n處置結果：未執行（待批准）"
-START_VM = "execute_resource_action " + json.dumps(ARGUMENTS, sort_keys=True, separators=(",", ":"))
+START_VM, UNSURE = "execute_resource_action；完整參數在工作台", "execute_resource_action（{}不確定有沒有執行）；完整參數在工作台"
 STOP_VM = {**ARGUMENTS, "action": "deallocate"}
+ARM = {"request": {"scope": {"type": "ResourceGroup", "subscriptionId": "s", "resourceGroupName": "rg-1"},
+                   "providerNamespace": "Microsoft.Compute",
+                   "resourceSegments": [{"resourceType": "virtualMachines", "resourceName": "vm-1"}]}}
 
 
 @pytest.fixture
@@ -107,6 +112,18 @@ def close_outs(case):
     return [text for text in texts(case) if text.startswith(CLOSE)]
 
 
+def told(case):
+    """The close-out bodies in order, each taken by the relay's own model."""
+    bodies = [body for _, body in case.calls if body["text"].startswith(CLOSE)]
+    for body in bodies:
+        relay_source().NOTICE.validate_json(json.dumps(body))
+    return bodies
+
+
+def ran(arguments=ARGUMENTS):
+    return {"tool": "execute_resource_action", "target": "mcp-toolbox/execute_resource_action", "arguments": arguments}
+
+
 def test_a_card_that_ran_starts_the_wait_for_azure_monitor_and_closes_the_incidents_other_card(carded):
     case = carded
     binding_id, turn, (start, stop) = raised(case, None, STOP_VM)
@@ -128,8 +145,89 @@ def test_a_card_that_ran_starts_the_wait_for_azure_monitor_and_closes_the_incide
     case.clock.tick()
     assert saved(case, binding_id).state == "resolved"
     assert listed() == [(None, None)]
-    assert close_outs(case) == [CLOSE + "狀態：已解決\n\n解除：17:06（台北時間）\n\n處置："
-                                + START_VM + "\n\n工作台：" + WORKBENCH]
+    [close_out] = told(case)
+    close_out.pop("reference")
+    assert close_out == {"kind": "result", "text": CLOSE + "狀態：已解決\n\n解除：17:06（台北時間）\n\n處置",
+                         "steps": [ran()], "workbench_url": WORKBENCH}
+
+
+OLD_RELAY = [lambda: httpx.Response(422, json={"error": "body"}), lambda: httpx.Response(200, json={"state": "sent"})]
+
+
+def closing_answers(case, answers):
+    """``answers`` for the close-out's calls; every other message is sent."""
+    relay = case.relay
+
+    def answered(request):
+        response = relay(request)
+        return answers.pop(0)() if answers and case.calls[-1][1]["text"].startswith(CLOSE) else response
+
+    case.clock.alerts.result_notice.sender.transport = httpx.MockTransport(answered)
+
+
+def test_an_older_relay_gets_the_close_out_in_words_once_in_the_same_claim(carded):
+    case = carded
+    closing_answers(case, list(OLD_RELAY))
+    binding_id, turn, (card,) = raised(case, ARM)
+    executed(case, turn, card, "unknown")
+    reason = "原因：批准後的執行沒有確定結果，不確定有沒有改動。我不會再自動改任何東西；要我繼續處理，直接在這裡告訴我，要改東西時會再請你批准"
+    stepped, words = told(case)
+    head = CLOSE + "狀態：需要你處理\n\n" + reason + "\n\n解除：還沒收到告警解除的通知\n\n處置"
+    assert (stepped["text"], stepped["steps"]) == (head, [
+        {**ran(ARM), "subject": "vm-1（rg-1）", "uncertain": True}])
+    assert words["text"] == head + "：" + UNSURE.format("vm-1，rg-1，") + "\n\n工作台：" + WORKBENCH
+    assert "steps" not in words and "workbench_url" not in words
+    assert saved(case, binding_id).notified is True
+    case.clock.tick()
+    assert len(told(case)) == 2
+
+
+def test_an_unknown_answer_to_the_close_out_sends_no_words_and_its_lease_sends_the_card_again(carded):
+    case = carded
+    closing_answers(case, [lambda: httpx.Response(500)])
+    binding_id, turn, (card,) = raised(case, None)
+    at(case, 1)
+    executed(case, turn, card, "unknown")
+    assert len(told(case)) == 1 and saved(case, binding_id).notified is False
+    at(case, 4)
+    case.clock.tick()
+    assert [body["steps"] for body in told(case)] == [[{**ran(), "uncertain": True}]] * 2
+    assert saved(case, binding_id).notified is True
+
+
+def test_an_older_relay_that_refuses_late_gets_the_words_only_in_the_next_claim(carded):
+    case = carded
+
+    def late():
+        at(case, 2)
+        return OLD_RELAY[0]()
+
+    closing_answers(case, [late, *OLD_RELAY])
+    binding_id, turn, (card,) = raised(case, None)
+    at(case, 1)
+    executed(case, turn, card, "unknown")
+    assert len(told(case)) == 1 and saved(case, binding_id).notified is False
+    at(case, 4)
+    case.clock.tick()
+    assert ["steps" in body for body in told(case)] == [True, True, False]
+    assert saved(case, binding_id).notified is True
+
+
+def test_a_card_that_cannot_be_read_does_not_hold_the_close_out_back(carded, monkeypatch, caplog):
+    case = carded
+    binding_id, turn, (card,) = raised(case, None)
+    service, incident = type(case.clock.alerts), type(case.clock.alerts)._incident
+
+    def unread(self, watch):
+        if watch.state != "proposed":
+            raise RuntimeError("synthetic")
+        return incident(self, watch)
+
+    monkeypatch.setattr(service, "_incident", unread)
+    executed(case, turn, card, "unknown")
+    [words] = told(case)
+    assert words["text"].endswith("處置：" + UNSURE.format("") + "\n\n工作台：" + WORKBENCH) and "steps" not in words
+    assert "FA_ALERT_CLOSE_OUT_STEPS_UNREAD code=RuntimeError" in caplog.text
 
 
 @pytest.mark.parametrize("choice,closed,reason", [
@@ -166,7 +264,9 @@ def test_an_executor_turn_of_unknown_outcome_hands_the_incident_to_the_owner(car
     executed(case, turn, card, "unknown")
     watch = saved(case, binding_id)
     assert (watch.state, watch.reason) == ("escalated", "批准後的執行沒有確定結果，不確定有沒有改動")
-    assert "處置：" + START_VM in close_outs(case)[0]
+    [close_out] = told(case)
+    assert close_out["text"].endswith("\n\n解除：還沒收到告警解除的通知\n\n處置")
+    assert close_out["steps"] == [{**ran(), "uncertain": True}]
 
 
 def test_one_card_ran_and_one_of_unknown_effect_go_to_the_owner_naming_both(carded):
@@ -177,10 +277,11 @@ def test_one_card_ran_and_one_of_unknown_effect_go_to_the_owner_naming_both(card
         assert carry(case, turn, card, "exec-" + card["call_id"]).status_code == 200
     case.remote.completed(executor_rid(case, turn, cards[0]))
     ended(case, executor_rid(case, turn, cards[1]), "unknown")
-    watch = saved(case, binding_id)
-    unsure = "execute_resource_action " + json.dumps(STOP_VM, sort_keys=True, separators=(",", ":"))
-    assert watch.state == "escalated" and watch.action.startswith(unsure[:80])
-    assert unsure + "；execute_" in watch.action
+    assert saved(case, binding_id).state == "escalated"
+    assert saved(case, binding_id).action == (
+        "execute_resource_action；execute_resource_action（不確定有沒有執行）；完整參數在工作台")
+    [close_out] = told(case)
+    assert close_out["steps"] == [ran(), {**ran(STOP_VM), "uncertain": True}]
 
 
 def test_once_azure_monitor_resolved_the_incident_a_late_allow_opens_nothing_and_authorize_refuses(carded):
@@ -312,7 +413,10 @@ def test_a_card_the_executor_turn_raised_keeps_the_incident_waiting_until_it_end
     case.clock.tick()
     watch = saved(case, binding_id)
     assert (watch.state, watch.cards) == ("verifying", (check["pending_id"],))
-    assert "runCommand" in watch.action and "deallocate" not in watch.action
+    assert watch.action == START_VM  # one card ran
+    at(case, 60)
+    case.clock.tick()
+    assert [step["arguments"]["action"] for step in told(case)[0]["steps"]] == ["runCommand"]
 
 
 def test_azure_monitor_resolving_the_incident_closes_the_card_its_executor_turn_raised(carded):

@@ -16,7 +16,8 @@ from starlette.testclient import TestClient
 
 from test_teams_relay import API, AUDIENCE, OWNER, Credential, card_lines, decided, relay_main
 from test_teams_relay_invoke import (  # fixture
-    ALLOWED, CARD_MESSAGE, USER, WORKING_LINES, direct, invoke_body, lines, teams_error)
+    ALLOWED, CARD_MESSAGE, DENIED, SAYS, SAYS_DENIED, USER, WORDS, WORKING_LINES, card_only, direct, invoke_body, lines,
+    teams_error)
 from test_teams_relay_notify import CALLER, CLIENT_ID, NOTICE, REFERENCE, RESULT, Teams
 
 DONE = {"allowed": ALLOWED, "denied": ["⛔ 已拒絕（代碼 123456）"], "expired": ["已過期（代碼 123456）"]}
@@ -102,9 +103,9 @@ def chat_id():
     return invoke_body()["conversation"]["id"]
 
 
-def press(vt, api, board, chat, send=None):
+def press(vt, api, board, chat, send=None, choice="allow_once"):
     USER.set(OWNER)
-    context = SimpleNamespace(activity=Activity.model_validate(invoke_body()), send_activity=send or chat.answer)
+    context = SimpleNamespace(activity=Activity.model_validate(invoke_body(choice)), send_activity=send or chat.answer)
     fa = relay_main.FaApi(API, AUDIENCE, Credential(), transport=httpx.MockTransport(api))
     return relay_main.on_invoke(fa, board, chat, context, clock=vt, sleep=vt.sleep)
 
@@ -187,6 +188,40 @@ def test_a_decision_final_before_the_invoke_answer_lands_ends_decided_with_no_wr
     assert 0.3 < DELIVERY and chat.writes == [SETTLE] and chat.visible() == DONE[state]
     # The reply text is not a card write: it goes out when the API decided.
     assert chat.texts == [(0.3, "好。")]
+
+
+@pytest.mark.parametrize("lag", [DELIVERY, 3.0, 14.0])
+def test_a_card_that_says_the_whole_reply_ends_on_it_however_late_processing_lands(direct, lag):
+    """No message has the reply then: 處理中 on top of it would leave the owner with nothing."""
+    async def scenario():
+        vt = VirtualTime()
+        api, board, chat = TimedApi(vt, (0.3, card_only("denied", DENIED))), relay_main.Board(vt, vt.sleep), \
+            TeamsChat(vt, lag)
+        await finish(vt, board, press(vt, api, board, chat))
+        return chat
+
+    chat = direct(scenario)
+    assert chat.writes == [SETTLE, SETTLE + relay_main.LATE_ANSWER_SECONDS] and chat.texts == []
+    assert chat.visible(at=SETTLE) == chat.visible() == SAYS_DENIED
+
+
+@pytest.mark.parametrize("at,texts", [(1.0, ["這張卡已經處理過了。"]), (5.0, [])])
+def test_a_decision_that_comes_during_either_wait_of_another_press_stays_on_the_card(direct, at, texts):
+    async def scenario():
+        vt, handled = VirtualTime(), card_only("handled", "這張卡已經處理過了。", "failed")
+        api, board, chat = TimedApi(vt, (at, card_only("allowed", WORDS)), (0.6, handled)), \
+            relay_main.Board(vt, vt.sleep), TeamsChat(vt)
+
+        async def second():
+            await vt.sleep(0.5)
+            await press(vt, api, board, chat, choice="deny")
+
+        await finish(vt, board, asyncio.gather(press(vt, api, board, chat), second()))
+        return chat
+
+    chat = direct(scenario)
+    # At 18 s the other press has written its card twice too.
+    assert chat.visible(at=18.0) == chat.visible() == SAYS and [text for _, text in chat.texts] == texts
 
 
 def test_a_result_notice_inside_the_settle_window_neither_writes_nor_confirms_the_card(direct, capsys):

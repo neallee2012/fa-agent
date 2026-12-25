@@ -30,13 +30,12 @@ from test_native_hitl_h2 import human_decide, pending_view, permit
 from test_native_routine_hitl import routine_gate
 
 WORKBENCH = "這一步需要你批准，請到工作台處理。"
-AGAIN = "這一輪又有一步需要你批准，內容和代碼會另外送到這裡；也可以到工作台處理。"
+AGAIN = "又有一步需要你批准，內容和代碼會另外送到這裡；也可以到工作台處理。"
 DENIED = "已拒絕，這一步沒有執行。"
-RUNNING = "這一輪還在跑，完成後結果在工作台。"
-RUNNING_CATCH_UP = "這一輪還在跑；完成後，回覆會附在你下一則訊息的回覆前面，也可以先到工作台看。"
-NO_CHAT = "找不到這段對話的待批准項目，請到工作台處理。"
-NO_CARD = "這個代碼沒有對應的待批准項目（可能已處理或過期）。"
-HANDLED = "這個項目已處理過。"
+RUNNING = "助理還在做，做完的結果會在工作台。"
+RUNNING_CATCH_UP = "助理還在做；做完後，回覆會附在你下一則訊息的回覆前面，也可以先到工作台看。"
+NO_CARD = "這段聊天裡找不到這個代碼的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。"
+HANDLED = "這張卡已經處理過了。"
 RETRY = "這次沒有送成，請再傳一次同樣的指令。"
 AT = datetime(2026, 12, 4, tzinfo=timezone.utc)
 ROWS = {
@@ -108,7 +107,7 @@ def test_interactive_cards_keep_todays_scope_with_card_notices_on(attention):
     assert relay._decide(c.owner, "native-a", "cid-other", command(code), relay_oid=RELAY, personal=True) == (
         RelayReply(state="failed", text=NO_CARD), False)
     assert relay._decide(c.owner, "native-a", None, command(code), relay_oid=RELAY, personal=True) == (
-        RelayReply(state="failed", text=NO_CHAT), False)
+        RelayReply(state="failed", text=NO_CARD), False)
     turn = NativeHitlTurn(agent_id="native-a", conversation_id="cid-one", request_id="rid-a")
     assert relay._decide(c.owner, "native-a", None, command(code), frozenset({"rid-a"}), RELAY, personal=True) == (turn, False)
     assert relay._decide(c.owner, "native-a", "cid-one", command(code), relay_oid=RELAY, personal=True) == (turn, False)
@@ -219,7 +218,7 @@ def notified(notices_on):
 def test_with_card_notices_off_a_background_card_in_this_chat_is_decided_as_today(relay):
     running_turn(relay)
     relay.hitl.card("a" * 64, rid("act-1"), wait="background")
-    assert relay.decide("301355", chat="conv_teams_never_seen").json() == {"state": "failed", "text": NO_CHAT}
+    assert relay.decide("301355", chat="conv_teams_never_seen").json() == {"state": "failed", "text": NO_CARD}
     assert relay.decide("301355").json() == {"state": "running", "text": RUNNING_CATCH_UP, "card": "allowed"}
     assert relay.hitl.cards["a" * 64].status == "allow"
     assert [[entry["rid"] for entry in entries] for entries in tp_rows(relay.records).values()] == [[rid("act-1")]]
@@ -242,7 +241,7 @@ def test_an_alert_card_is_found_when_notified_even_from_a_chat_never_seen(notice
     running_turn(c, "act-9", "conv_teams_b")
     c.hitl.card("c" * 64, rid("act-9", "conv_teams_b"), conversation_id="conv-alert", wait="background")
     assert c.decide("698122", chat="conv_teams_c").json() == {"state": "failed", "text": WORKBENCH}
-    assert c.decide("000000", chat="conv_teams_c").json() == {"state": "failed", "text": NO_CHAT}
+    assert c.decide("000000", chat="conv_teams_c").json() == {"state": "failed", "text": NO_CARD}
     assert c.hitl.submitted == []
     notify_route(c, "c" * 64)
     assert c.decide("698122", chat="conv_teams_c", activity="act-3").json() == {"state": "running", "text": RUNNING, "card": "allowed"}
@@ -255,17 +254,17 @@ def test_an_interactive_card_with_card_notices_on_is_decided_as_today(notices_on
     c = notices_on
     running_turn(c)
     c.hitl.card("a" * 64, rid("act-1"))
-    assert c.decide("301355", chat="conv_teams_never_seen").json() == {"state": "failed", "text": NO_CHAT}
+    assert c.decide("301355", chat="conv_teams_never_seen").json() == {"state": "failed", "text": NO_CARD}
     assert c.decide("301355").json() == {"state": "running", "text": RUNNING_CATCH_UP, "card": "allowed"}
     assert [[entry["rid"] for entry in entries] for entries in tp_rows(c.records).values()] == [[rid("act-1")]]
 
 
 def test_a_notified_background_deny_never_carries_the_result(notified):
     c = notified
-    assert c.decide("301355", "deny").json() == {"state": "done", "text": DENIED, "card": "denied"}
+    assert c.decide("301355", "deny").json() == {"state": "done", "text": DENIED, "card": "denied", "card_only": True}
     complete(c.env, rid("act-1"), "好，我沒有做。")
-    assert c.decide("301355", "deny").json() == {"state": "done", "text": DENIED, "card": "denied"}
-    assert c.decide("301355", "deny", activity="act-3").json() == {"state": "done", "text": DENIED, "card": "denied"}
+    assert c.decide("301355", "deny").json() == {"state": "done", "text": DENIED, "card": "denied", "card_only": True}
+    assert c.decide("301355", "deny", activity="act-3").json() == {"state": "done", "text": DENIED, "card": "denied", "card_only": True}
     assert len(c.hitl.submitted) == 1 and c.hitl.cards["a" * 64].status == "deny"
     assert tp_rows(c.records) == {}
 

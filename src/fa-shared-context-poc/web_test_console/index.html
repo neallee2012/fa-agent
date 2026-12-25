@@ -859,7 +859,7 @@ let templateOptions=null,templateBase=null,templateOptionInputs=[];
 let systemPromptView=null,systemPromptError=null,systemPromptBusy=false,systemPromptRevision=0,systemPromptReadAt=null;
 const turnPrompts=new Map(),turnPromptErrors=new Map(),turnPromptReads=new Set();
 let turnPromptRevision=0;
-const SYSTEM_PROMPT_SEGMENTS={fixed:"FA 固定指示",capabilities:"能力／工具說明段落",origin:"原生回合來源附註",
+const SYSTEM_PROMPT_SEGMENTS={fixed:"FA 固定指示",capabilities:"能力／工具說明段落",origin:"原生回合來源附註和回覆寫法",
   teammates_note:"同事名冊說明（沒選同 Team 協作時的 FA 固定文字）",
   role_heading:"角色段落標題（FA 固定文字）",role:"Team 核准的角色說明原文"};
 const SYSTEM_PROMPT_RUNTIME={teammates:"同事名冊與傳話說明",groups:"群組討論說明",reminders:"工作提醒",
@@ -5868,6 +5868,15 @@ function renderHitlCard(reference,label,thread,item=null,entry=null){
   summary.textContent=routine?`要排程：${routineText(routine)}`:
     toolbox?`要使用 Toolbox 工具：${action.tool}${armHint}`:command!==null?`要執行：${command}（shell，位置 ${location}）`:
     `要使用：${action.tool}（${action.category}，目標 ${action.target}）；完整參數見詳細。`;
+  // Neal 2026-12-24: what the assistant says the action is for, above what would run. One element per line, so a line
+  // break or a direction mark in its words cannot reach the next line.
+  const said=view.pending.command.explanation,waiting=view.status==="pending";
+  const words=said?[`目的：${said.purpose}`,`原因：${said.reason}`]:waiting?["助理沒有寫這個動作的目的和原因。"]:[];
+  for(const text of words){
+    const line=document.createElement("p");line.setAttribute("data-hitl-said",pid);line.style.overflowWrap="anywhere";
+    if(!said)line.className="reason";
+    line.textContent=text;row.append(line);
+  }
   row.append(summary);
   if(toolbox){
     // A connector write (Work IQ) names its target by path and carries its content as JSON text: both are shown whole

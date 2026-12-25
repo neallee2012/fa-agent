@@ -116,7 +116,7 @@ def test_an_invoke_without_the_platforms_user_is_refused_without_calling_the_api
 @pytest.mark.parametrize("change", [{"verb": "other"}, {"code": "12345"}, {"choice": "allow_rule"}])
 def test_an_invoke_with_any_other_data_sends_nothing(host, change):
     case = host(decided("allowed", "unused"))
-    assert case.press(invoke_body(**change)).json()["value"] == "v1 只收文字。"
+    assert case.press(invoke_body(**change)).json()["value"] == "這則沒有送給助理：這裡只能傳文字，檔案和圖片請到工作台傳。"
     assert case.fake.posts == []
 
 
@@ -172,7 +172,7 @@ def test_an_older_client_pressing_the_submit_fallback_sends_the_same_decision_as
 
 
 def test_a_later_press_answers_the_decided_card_without_calling_the_api(host):
-    case = host(decided("allowed", "好。"), decided("handled", "這個項目已處理過。"))
+    case = host(decided("allowed", "好。"), decided("handled", "這張卡已經處理過了。"))
     case.press(invoke_body(activity="inv-1"))
     again = case.press(invoke_body(choice="deny", activity="inv-2")).json()["value"]
     assert lines(again) == ALLOWED
@@ -180,8 +180,38 @@ def test_a_later_press_answers_the_decided_card_without_calling_the_api(host):
     assert [card_lines(update) for update in case.connector.updates] == [ALLOWED]
 
 
+WORDS = "已允許，助理會試著做這一步。結果會送到這段聊天；一直沒收到的話，請到工作台看有沒有執行。"
+SAYS = ["✅ 已允許，助理會試著做這一步（代碼 123456）。", "結果會送到這段聊天；一直沒收到的話，請到工作台看有沒有執行。"]
+DENIED, SAYS_DENIED = "已拒絕，這一步沒有執行。", ["⛔ 已拒絕，這一步沒有執行（代碼 123456）。"]
+
+
+def card_only(card, text, state="done"):
+    """The API's reply that says no more than what became of the pressed card."""
+    status, reply = decided(card, text, state)
+    return status, {**reply, "card_only": True}
+
+
+@pytest.mark.parametrize("reply,shown", [
+    (card_only("allowed", WORDS), SAYS), (card_only("denied", DENIED), SAYS_DENIED),
+    (card_only("expired", "這張卡已經過期，沒有生效。還需要的話，請在這裡寫出要做什麼。", "failed"),
+     ["這張卡已經過期，沒有生效（代碼 123456）。", "還需要的話，請在這裡寫出要做什麼。"])])
+def test_a_reply_that_only_says_what_became_of_the_card_is_on_the_card_and_no_message_repeats_it(host, reply, shown):
+    case = host(reply)
+    case.press(invoke_body())
+    assert case.connector.texts() == [] and [card_lines(update) for update in case.connector.updates] == [shown] * 2
+    assert lines(case.press(invoke_body(activity="inv-2")).json()["value"]) == shown and len(case.fake.posts) == 1
+
+
+def test_a_typed_command_and_a_submit_press_still_get_it_as_a_message(chat):
+    """A typed command has no card to say it on, and the stream a message press opened needs its final."""
+    case = chat(card_only("denied", DENIED))
+    assert case.say("拒絕 123456") == DENIED and case.connector.updates == []
+    assert case.say(None, value={"fa_choice": "deny", "code": "123456"}, reply_to=CARD_MESSAGE, activity="act-2") == DENIED
+    assert card_lines(case.connector.updates[-1]) == SAYS_DENIED
+
+
 def test_a_submit_press_on_an_old_card_still_works_and_a_later_handled_never_replaces_its_decision(chat):
-    case = chat(decided("denied", "已拒絕，這一步沒有執行。"), decided("handled", "這個項目已處理過。"))
+    case = chat(decided("denied", "已拒絕，這一步沒有執行。"), decided("handled", "這張卡已經處理過了。"))
     assert case.say(None, value={"fa_choice": "deny", "code": "123456"}, reply_to=CARD_MESSAGE,
                     activity="act-1") == "已拒絕，這一步沒有執行。"
     assert card_lines(case.connector.updates[-1]) == ["⛔ 已拒絕（代碼 123456）"]
@@ -260,6 +290,38 @@ def start(api, board, bot, body, user=OWNER):
 async def drain(board):
     while board.tasks:
         await asyncio.gather(*board.tasks)
+
+
+def test_what_the_card_was_to_say_is_sent_when_teams_does_not_take_the_card(direct):
+    async def scenario():
+        api, board, bot = SlowApi(card_only("allowed", WORDS)), relay_main.Board(), Bot(failed_updates=2)
+        api.gate.set()
+        await start(api, board, bot, invoke_body())[0]
+        await drain(board)
+        assert [activity.text for activity in bot.sent] == [WORDS]
+        assert [card_lines(update) for update in bot.updates] == [SAYS]  # tried again after the message
+
+    direct(scenario)
+
+
+@pytest.mark.parametrize("choices,sent,shown", [
+    (("allow_once", "deny"), ["這張卡已經處理過了。"], SAYS),
+    # The card then shows the state the other press's answer named, without the words: a message has them.
+    (("deny", "allow_once"), [WORDS, "這張卡已經處理過了。"], ALLOWED)])
+def test_two_presses_of_one_card_lose_neither_answer_whichever_comes_first(direct, choices, sent, shown):
+    async def scenario():
+        replies = {"allow_once": card_only("allowed", WORDS), "deny": decided("allowed", "這張卡已經處理過了。", "failed")}
+        api, board, bot = SlowApi(*map(replies.get, choices)), relay_main.Board(sleep=lambda _: asyncio.sleep(0)), Bot()
+        for choice in choices:
+            await start(api, board, bot, invoke_body(choice, activity=f"inv-{choice}"))[0]
+            await asyncio.sleep(0.05)
+        assert len(api.posts) == 2
+        api.gate.set()
+        await drain(board)
+        assert sorted(activity.text for activity in bot.sent) == sorted(sent)
+        assert {tuple(card_lines(update)) for update in bot.updates} == {tuple(shown)}
+
+    direct(scenario)
 
 
 def timings(out):

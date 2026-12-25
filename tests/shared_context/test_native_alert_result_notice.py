@@ -41,8 +41,8 @@ RESULT = "CPU 升高來自批次工作。\n\n建議：先看排程。"
 HEADING = "告警「cpu-high」（Sev3，觸發）處理結果："
 OPENING = "（以上是開頭，完整內容在工作台）"
 TOO_LONG = "（結果太長，完整內容在工作台）"
-FAILED = "這次處理沒有完成，請到工作台查看。"
-BUSY = "助理當時正忙，這次告警沒有處理。"
+FAILED = "助理沒查完就停了，這則告警還沒有結論。請到工作台看查到哪裡；要它再查，請在這裡寫出要查什麼。"
+BUSY = "助理當時正忙，沒有處理這則告警，也不會自動補查。要它查，請在這裡寫出要查什麼。"
 START = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 ESSENTIALS = {"alertRule": RULE, "severity": "Sev3"}
 
@@ -295,7 +295,7 @@ def test_an_alert_turn_whose_card_hosted_reported_is_not_worded_as_a_schedule(al
     _, owner = events.turns(case.agent_id)
     events.deliver(owner, NativeHitlTurn(agent_id=case.agent_id, conversation_id=receipt.conversation_id,
                                          request_id=rid), attempt)
-    assert len(case.calls) == 1 and texts(case)[0].startswith("先前批准的背景工作已完成（「")
+    assert len(case.calls) == 1 and texts(case)[0].startswith("你批准的工作「")
 
 
 def test_a_teams_allow_holding_the_result_keeps_the_binding_until_its_reply_is_acknowledged(alerts):

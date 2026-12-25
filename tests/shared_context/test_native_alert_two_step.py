@@ -29,7 +29,7 @@ PROPOSE = ("結論：VM 被人工關機\n信心：高\n根因：" + CAUSE + "\n�
            "Unavailable\n\n修復提案：\n- 動作：啟動 vm-1（start）\n- 範圍：vm-1\n- 回復：再停止 vm-1\n"
            "\n建議下一步\n【需主人批准】啟動 vm-1\n\n處置結果：未執行（待批准）")
 CLOSE_HEADING = "告警「cpu-high」（Sev3）\n\n"
-NO_MORE = "我不會自動再改任何東西；要再修，需要新的提案和你的批准"
+NO_MORE = "我不會再自動改任何東西；要我繼續處理，直接在這裡告訴我，要改東西時會再請你批准"
 
 
 def watch_of(**changes):
@@ -57,18 +57,18 @@ def test_a_watch_saved_before_the_two_step_flow_still_reads():
     ({"state": "resolved", "resolved_at": datetime(2026, 12, 7, 12, 9, tzinfo=timezone.utc), "action": "啟動 vm-1"},
      ("狀態：已解決", "解除：20:09（台北時間）", "處置：啟動 vm-1")),
     ({"state": "resolved", "resolved_at": datetime(2026, 12, 7, 11, 58, tzinfo=timezone.utc), "action": "啟動 vm-1"},
-     ("狀態：已解決", "解除：19:58（台北時間），在處置之前", "處置：啟動 vm-1")),
+     ("狀態：已解決", "解除：19:58（台北時間）", "處置：啟動 vm-1")),
     ({"state": "escalated", "reason": SILENT.format(minutes=30), "action": "啟動 vm-1"},
-     ("狀態：需要你處理（升級）", "解除：到結案時還沒收到", "處置：啟動 vm-1",
-      "原因：處置後 30 分鐘沒有收到解除。" + NO_MORE)),
+     ("狀態：需要你處理", "原因：處置後 30 分鐘沒有收到解除。" + NO_MORE, "解除：還沒收到告警解除的通知",
+      "處置：啟動 vm-1")),
     ({"state": "reopened", "reason": "告警在觀察期內又觸發"},
-     ("狀態：告警又觸發（重開）", "解除：到結案時還沒收到", "處置：沒有記錄", "原因：告警在觀察期內又觸發。" + NO_MORE)),
+     ("狀態：告警又觸發", "原因：告警在觀察期內又觸發。" + NO_MORE, "解除：還沒收到告警解除的通知", "處置：沒有記錄")),
     ({"state": "expired", "reason": "30 分鐘內沒有批准", "action": "啟動 vm-1"},
-     ("狀態：逾時未處理（沒有改任何東西）", "解除：到結案時還沒收到", "處置：無（沒有改任何東西）",
-      "原因：30 分鐘內沒有批准。" + NO_MORE)),
+     ("狀態：逾時未處理（沒有改任何東西）", "原因：30 分鐘內沒有批准。" + NO_MORE, "解除：還沒收到告警解除的通知",
+      "處置：無（沒有改任何東西）")),
     ({"state": "rejected", "reason": "你拒絕了這次修復", "resolved_at": datetime(2026, 12, 7, 16, 5, tzinfo=timezone.utc)},
-     ("狀態：已拒絕（沒有改任何東西）", "解除：00:05（台北時間）", "處置：無（沒有改任何東西）",
-      "原因：你拒絕了這次修復。" + NO_MORE)),
+     ("狀態：已拒絕（沒有改任何東西）", "原因：你拒絕了這次修復。" + NO_MORE, "解除：00:05（台北時間）",
+      "處置：無（沒有改任何東西）")),
 ])
 def test_each_close_out_says_how_it_ended_why_and_what_fa_changed(changes, expected):
     assert close_out_text(watch_of(**changes)) == "\n\n".join(expected)
@@ -80,7 +80,7 @@ def test_a_close_out_message_says_狀態_once_and_puts_each_line_apart():
     named = watch_of(**closed, essentials={"alertRule": "cpu（）high", "severity": "Sev3"})
     told = close_out_message(named, "")
     assert told == "告警「cpu（）high」（Sev3）\n\n" + close_out_text(named)
-    assert told.count("狀態：") == 1 and "\n\n狀態：逾時未處理（沒有改任何東西）\n\n解除：" in told
+    assert told.count("狀態：") == 1 and "\n\n狀態：逾時未處理（沒有改任何東西）\n\n原因：" in told
     assert all(line == "" or line.startswith(("告警「", "狀態：", "解除：", "處置：", "原因："))
                for line in told.split("\n"))
     bare = watch_of(**closed, essentials={"alertRule": "cpu（）high"})
@@ -135,8 +135,8 @@ def test_a_proposal_saved_before_the_switch_still_expires_and_says_so_once(watch
     closed = saved(case, binding_id)
     assert (closed.state, closed.notified, closed.closed_by) == ("expired", True, None)
     assert texts(case)[-1] == (CLOSE_HEADING + "狀態：逾時未處理（沒有改任何東西）"
-                               + "\n\n解除：到結案時還沒收到\n\n處置：無（沒有改任何東西）\n\n原因：30 分鐘內沒有批准。"
-                               + NO_MORE + "\n\n工作台：" + WORKBENCH)
+                               + "\n\n原因：30 分鐘內沒有批准。" + NO_MORE
+                               + "\n\n解除：還沒收到告警解除的通知\n\n處置：無（沒有改任何東西）\n\n工作台：" + WORKBENCH)
     at(case, 60)
     case.clock.tick()
     assert len(texts(case)) == 3

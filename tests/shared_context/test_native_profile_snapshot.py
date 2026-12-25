@@ -627,6 +627,10 @@ V2_MODELS_ONLY_IN_NEW_OMITTED_FIELDS = {
     # routine turn or raises a new card. After an ADR-0009 rollback, an older image fails to parse an executor receipt
     # a newer one saved (that RID and its conversation's history page), as for ``alert`` above.
     "native_routine_wire.NativeDetachedCard": ("native_routine_wire.NativeRoutineOrigin", "executes"),
+    # What the assistant wrote for the owner's card (ADR-0020): Hosted puts it in its own card request; the API, the
+    # relay and the workbench show it. An older image reads such a card only after an ADR-0009 rollback; it refuses the
+    # whole readback (NATIVE_HITL_AUTHORITY_UNAVAILABLE), so the card's action does not run there.
+    "native_hitl_wire.NativeHitlExplanation": ("native_hitl_wire.NativeHitlPendingCreate", "explanation"),
 }
 MODELS_ONLY_IN_NEW_OMITTED_FIELDS = frozenset(f"{name}: model not in the baseline"
                                               for name in V2_MODELS_ONLY_IN_NEW_OMITTED_FIELDS)

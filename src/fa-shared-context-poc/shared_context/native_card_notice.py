@@ -41,7 +41,9 @@ from .native_hitl_wire import (
     CARD_NOTICE_ENV, CARD_NOTICE_PATH, NATIVE_HITL_ERRORS, NATIVE_HITL_PREFIX, card_notice_enabled,
 )
 from .native_teams_reach import NOTIFY_RELAYS_ENV, TeamsReach, notify_relays, reach_key
-from .native_teams_relay import CHAT_PARTITION, NOTICE_WAITS, shown_arguments, teams_relay_agents, visible
+from .native_teams_relay import (
+    CHAT_PARTITION, NOTICE_WAITS, RelayStep, relay_step, shown_arguments, teams_relay_agents, visible, why_lines,
+)
 
 # Neal 2026-12-03 21:00: a background card waits this long before Teams hears of it.
 WAITED = timedelta(seconds=60)
@@ -109,13 +111,10 @@ def notice_key(pending_id):
     return "hn-" + hashlib.sha256(pending_id.encode("utf-8")).hexdigest()[:40]
 
 
-class NoticeCard(WireModel):
+class NoticeCard(RelayStep):
     """One card as the relay shows it: the code the owner types back and the card's full content."""
 
     code: Annotated[str, Field(pattern=r"^[0-9]{6}$")]
-    tool: str
-    target: str
-    arguments: dict[str, JsonValue]
     minutes_left: Annotated[int, Field(ge=1)]
 
 
@@ -138,18 +137,23 @@ class RelayOutcome(WireModel):
 # The relay's wording (src/fa-teams-relay/main.py, NOTICE_* and ``visible``), copied so the API measures the exact
 # text the relay will send; tests/shared_context/test_native_card_notice_send.py pins the two copies together.
 NOTICE_HEAD = "助理有 {count} 步在等你批准。"
-NOTICE_CARD = ("{index}. 工具：{tool}\n目標：{target}\n參數：{arguments}\n"
-               "約剩 {minutes} 分鐘。回「允許 {code}」執行這一步一次；回「拒絕 {code}」不執行。")
+NOTICE_CARD = "{index}. {step}\n約剩 {minutes} 分鐘。回「允許 {code}」執行這一步一次；回「拒絕 {code}」不執行。"
+NOTICE_STEP = "工具：{tool}\n目標：{target}\n參數：{arguments}"
 NOTICE_MORE = "另外 {more} 步放不進這則訊息，請到工作台處理。"
 NOTICE_WORKBENCH = "也可以到工作台處理：{url}"
 NOTICE_WORKBENCH_NO_URL = "也可以到工作台處理。"
 
 
+def step_json(card):
+    """The relay's ``step_json``."""
+    return "\n".join([*why_lines(card.explanation), NOTICE_STEP.format(
+        tool=visible(card.tool), target=visible(card.target), arguments=visible(shown_arguments(card)))])
+
+
 def notice_text(cards, more, workbench_url):
-    """The text the relay sends for these fields (ADR-0020 section 3 「看得見」)."""
+    """The shortest text the relay sends for these fields, its last resort (ADR-0020 section 3 「看得見」)."""
     blocks = [NOTICE_HEAD.format(count=len(cards) + more)]
-    blocks += [NOTICE_CARD.format(index=index, tool=visible(card.tool), target=visible(card.target),
-                                  minutes=card.minutes_left, code=card.code, arguments=visible(shown_arguments(card)))
+    blocks += [NOTICE_CARD.format(index=index, step=step_json(card), minutes=card.minutes_left, code=card.code)
                for index, card in enumerate(cards, 1)]
     if more:
         blocks.append(NOTICE_MORE.format(more=more))
@@ -214,9 +218,18 @@ class NotifyRelayClient:
             return None
         return token
 
-    def send(self, url, body: WireModel, token, *, label="FA_CARD_NOTICE_RELAY"):
+    def send(self, url, body: WireModel, token, *, label="FA_CARD_NOTICE_RELAY", older=lambda: None):
         """The relay's ``state`` for ``body`` (a card notice or a result); None when the outcome is unknown, so the
-        claim waits for its lease. ``label`` names the flow in the one log line."""
+        claim waits for its lease. ``label`` names the flow in the log line of each call. ``older()``: the body for a
+        relay from before a field of ``body``, or None. Such a relay answers 422 before it sends anything, so the one
+        more call never shows a message twice."""
+        status, state = self._post(url, body, token, label)
+        if status == 422 and (body := older()) is not None:
+            _, state = self._post(url, body, token, label)
+        return state
+
+    def _post(self, url, body, token, label):
+        """``(HTTP status, state)``, each None when unknown."""
         transport = self.transport or httpx.HTTPTransport(retries=0, verify=ssl.create_default_context())
         try:
             with httpx.Client(transport=transport, timeout=RELAY_TIMEOUT, follow_redirects=False,
@@ -226,13 +239,13 @@ class NotifyRelayClient:
                     "Accept": "application/json"})
         except httpx.HTTPError as error:
             log.warning("%s outcome=unknown error=%s", label, type(error).__name__)
-            return None
+            return None, None
         try:
             state = RelayOutcome.model_validate_json(response.content).state if response.status_code == 200 else None
         except ValueError:
             state = None
         log.warning("%s status=%d state=%s", label, response.status_code, state)
-        return state
+        return response.status_code, state
 
 
 class CardNotices:
@@ -326,13 +339,18 @@ class CardNotices:
         if agent_id is not None:
             log.warning("FA_CARD_NOTICE_GAVE_UP agent_id=%s reason=%s", agent_id, reason)
 
-    def _still_ours(self, principal, pid, attempt):
-        """Right before the relay call: this claim is still the current one and its lease outlasts the call."""
-        notice, _ = self._load(principal, pid)
+    def _still_ours(self, principal, pid, attempt, *, renew=False):
+        """Right before the relay call: this claim is still the current one and its lease outlasts the call. ``renew``:
+        the lease starts again instead, after a call that sent nothing: one that waited for the relay to start leaves
+        too little, and nobody reports a detached card again."""
+        notice, etag = self._load(principal, pid)
+        now = self.hitl._now()
         if (notice is None or notice.state != "sending" or notice.attempts != attempt
-                or self.hitl._now() - notice.lease_at > LEASE - RELAY_BUDGET):
+                or not renew and now - notice.lease_at > LEASE - RELAY_BUDGET):
             log.warning("FA_CARD_NOTICE_LEASE_SPENT attempt=%d", attempt)
             return False
+        if renew:
+            self._save(principal, notice.model_copy(update={"lease_at": now}), etag)
         return True
 
     def _merge(self, principal, trigger, now):
@@ -408,16 +426,23 @@ class CardNotices:
             # The merge scan is bounded by the background wait; a detached card is announced on its own, at once.
             views = [view, *(self._merge(principal, view, now) if view.pending.command.wait == "background" else ())]
             claims = {item.pending.pending_id: attempt if item is view else 1 for item in views}
-            cards = {item.pending.pending_id: NoticeCard(
-                code=approval_code(item.pending.pending_id), tool=item.pending.command.action.tool,
-                target=item.pending.command.action.target, arguments=item.pending.command.action.arguments,
+            cards = {item.pending.pending_id: relay_step(
+                item.pending.command, NoticeCard, code=approval_code(item.pending.pending_id),
                 minutes_left=int((item.pending.expires_at - now).total_seconds() // 60)) for item in views}
             shown = fit(cards, self.workbench)
             notice = RelayCardNotice(reference=reference, cards=tuple(shown.values()), more=len(cards) - len(shown),
                                      workbench_url=self.workbench)
             if not self._still_ours(principal, pid, attempt):
                 return
-            state = self.sender.send(relay.invocations_url, notice, token)
+
+            def older():
+                """``notice`` for a relay from before ``subject`` and ``explanation``."""
+                plain = tuple(card.model_copy(update={"subject": None, "explanation": None}) for card in notice.cards)
+                if plain == notice.cards or not self._still_ours(principal, pid, attempt, renew=True):
+                    return None
+                return notice.model_copy(update={"cards": plain})
+
+            state = self.sender.send(relay.invocations_url, notice, token, older=older)
             log.warning("FA_CARD_NOTICE_WOKE agent_id=%s cards=%d shown=%d state=%s", agent_id, len(cards),
                         len(shown), state)
             for card_id, claim in claims.items():
@@ -452,10 +477,10 @@ class CardNotices:
         if attempt:
             self.deliver(principal, pid, attempt)
 
-    def refuse_unshown(self, action):
+    def refuse_unshown(self, command):
         """ADR-0028 step 2: before a detached card exists, refuse one whose notice alone would not show it with its
         code, by the same ``fit`` its notice uses, at the card's longest ``minutes_left``."""
-        card = NoticeCard(code="000000", tool=action.tool, target=action.target, arguments=action.arguments,
+        card = relay_step(command, NoticeCard, code="000000",
                           minutes_left=self.hitl.wait_seconds["detached"] // 60)
         if not fit({"card": card}, self.workbench):
             raise Problem(413, "NATIVE_HITL_CARD_TOO_LARGE", "the card's notice would not show its full arguments")

@@ -6,6 +6,7 @@ the review model are offline doubles. No Teams, relay or Azure."""
 import asyncio
 from datetime import timedelta
 import json
+import threading
 from types import SimpleNamespace
 
 import httpx
@@ -13,6 +14,7 @@ import pytest
 from fastapi import FastAPI
 
 from conftest import TENANT, InMemoryRepository
+from shared_context import native_question_notice
 from shared_context.errors import Problem
 from shared_context.native_hitl_runtime import NativeHitlClient
 from shared_context.native_hitl_wire import (
@@ -25,7 +27,7 @@ from shared_context.native_question_notice import (
 from shared_context.native_responses_wire import NATIVE_RESPONSES_PROFILE
 from shared_context.native_teams_reach import RelayReference, TeamsReach, reach_key
 from shared_context.native_teams_relay import (
-    AGENTS_ENV, ANSWERS_PATH, CHAT_PARTITION, ENABLED_ENV, RelayAnswer, RelayReply, TeamsRelay,
+    AGENTS_ENV, ANSWERS_PATH, CHAT_PARTITION, ENABLED_ENV, Chat, RelayAnswer, RelayReply, TeamsRelay,
     install_teams_relay_routes,
 )
 from test_m3_auth import HUMAN_OID, jwk_client, signing_key
@@ -36,15 +38,16 @@ from test_native_hitl_questions import TURN, answer, ask, create_question, page,
 from test_native_routine_hitl import routine_gate
 
 PATH = NATIVE_HITL_PREFIX + "/question-notices"
-ANSWERED = RelayReply(state="done", text="已送出你的回答，助理會接著做。", card="answered")
-HANDLED = RelayReply(state="failed", text="這個項目已處理過。", card="handled")
-EXPIRED = RelayReply(state="failed", text="這個項目已過期。", card="expired")
+ANSWERED = RelayReply(state="done", text="已送出你的回答，助理會接著做。", card="answered", card_only=True)
+HANDLED = RelayReply(state="failed", text="這張卡已經處理過了。", card="handled", card_only=True)
+EXPIRED = RelayReply(state="failed", text="這張卡已經過期，沒有生效。還需要的話，請在這裡寫出要做什麼。", card="expired", card_only=True)
 GONE = RelayReply(state="failed", text="找不到這張卡對應的問題，請到工作台查看。")
 
 
 def receipt(c, rid):
     """Hosted's receipt of the asking turn: TURN's conversation, or one of its own for another question's turn."""
-    return SimpleNamespace(conversation_id={"rid-one": "cid-one"}.get(rid, "cid-" + rid), state_profile=c.lane)
+    return SimpleNamespace(conversation_id={"rid-one": "cid-one"}.get(rid, "cid-" + rid), state_profile=c.lane,
+                           routine=c.routine, command=SimpleNamespace(content="每天早上\n整理新聞"))
 
 
 def install(c, env, *, reach=True):
@@ -59,7 +62,7 @@ def install(c, env, *, reach=True):
     scope = service.resolve_agent
     # The Team registry's scope carries the owner oid; the shared fixture's stand-in leaves it out.
     service.resolve_agent = lambda agent_id: SimpleNamespace(**vars(scope(agent_id)), human_oid=HUMAN_OID)
-    c.lane = NATIVE_RESPONSES_PROFILE
+    c.lane, c.routine = NATIVE_RESPONSES_PROFILE, None
     install_question_notice_routes(c.app, c.composition, environ=env, records=c.records, credential=c.token,
                                    relay_transport=httpx.MockTransport(relay), turns=lambda agent_id: (gateway, None))
     c.partition = CHAT_PARTITION.format(tenant=c.agent.tenant_id, team=c.agent.team)
@@ -113,6 +116,93 @@ def test_a_report_wakes_the_relay_once_with_the_question_and_its_answer_by_never
     assert report(c, qid, seconds=270).json() == {"state": "sent"}
     assert report(c, qid, seconds=500).json() == {"state": "sent"}
     assert len(c.calls) == 1 and stored(c, qid).answer_by == row.answer_by
+
+
+QUESTION = "Which colour should the synthetic chart use?"
+
+
+def works_on(alert=None, executes=None):
+    return SimpleNamespace(alert=alert, executes=executes, trigger_data={"essentials": {"alertRule": "cpu-high"}})
+
+
+@pytest.mark.parametrize("routine,name", [
+    (works_on(alert="alert"), "告警「cpu-high」："),
+    (works_on(), "排程「每天早上 整理新聞」："),
+    (works_on(alert="alert", executes="card"), "告警「cpu-high」："),
+    (works_on(executes="card"), "你允許的那一步："),  # its message is FA's instruction to carry out the card
+])
+def test_the_card_names_the_alert_or_schedule_the_question_is_about(asked, routine, name):
+    asked.routine = routine
+    assert report(asked, question(asked)).status_code == 202
+    assert asked.calls[0]["question"] == name + QUESTION
+
+
+def test_a_name_that_leaves_the_question_no_room_is_left_out(asked):
+    asked.routine = works_on()
+    command = ask(asked)
+    longest = command.question.model_copy(update={"question": "Q" * 1_995})
+    command = command.model_copy(update={"question": longest, "question_digest": longest.sha256})
+    qid = post(asked, "/questions", command, asked.agent).json()["result"]["question_id"]
+    assert report(asked, qid).status_code == 202
+    assert asked.calls[0]["question"] == "Q" * 1_995
+
+
+@pytest.mark.parametrize("read", ["refused", "slow"])
+def test_an_asking_turn_that_cannot_be_read_in_time_costs_the_card_only_its_name(asked, monkeypatch, read):
+    c = asked
+    c.routine, whole, sent = works_on(), receipt, threading.Event()
+
+    def unread(c, rid):
+        if read == "refused":
+            raise Problem(503, "FOUNDRY_INVOCATION_UNKNOWN", "offline")
+        assert sent.wait(30)  # answers only once the card is out
+        return whole(c, rid)
+
+    monkeypatch.setitem(globals(), "receipt", unread)
+    monkeypatch.setattr(native_question_notice, "NAME_SECONDS", 0.05)
+    c.answers = [lambda: sent.set() or httpx.Response(200, json={"state": "sent"})]
+    qid = question(c)
+    assert report(c, qid).status_code == 202
+    assert c.calls[0]["question"] == QUESTION and stored(c, qid).state == "sent"
+    chat = Chat.in_partition(c.records, c.partition, "native-a", RELAY, REFERENCE["conversation"]["id"])
+    assert chat.followed()[0] == (None if read == "refused" else "cid-one")
+
+
+def test_a_slow_token_and_a_stuck_name_read_together_still_send_the_card(asked, monkeypatch):
+    """The wait for the name ends NAME_SECONDS after the read began, not after the token: 21 + 10 s would cost the claim."""
+    c, get_token = asked, asked.token.get_token
+
+    def late(*scopes):
+        c.now += timedelta(seconds=21)
+        return get_token(*scopes)
+
+    def stuck(timeout=None):
+        if timeout is None:
+            raise Problem(503, "FOUNDRY_INVOCATION_UNKNOWN", "offline")
+        c.now += timedelta(seconds=max(timeout, 0))
+        raise TimeoutError
+
+    c.token.get_token = late
+    monkeypatch.setattr(native_question_notice, "time", SimpleNamespace(monotonic=lambda: c.now.timestamp()))
+    monkeypatch.setattr(native_question_notice, "_ASKING", SimpleNamespace(
+        submit=lambda *_: SimpleNamespace(result=stuck)))
+    qid = question(c)
+    assert report(c, qid).status_code == 202
+    assert [call["question"] for call in c.calls] == [QUESTION] and stored(c, qid).state == "sent"
+
+
+def test_a_name_read_too_slowly_leaves_the_card_to_the_next_claim(asked, monkeypatch):
+    """The lease is checked after the wait: a card sent with less than RELAY_BUDGET of it left could be sent twice."""
+    c, whole = asked, receipt
+
+    def slow(c, rid):
+        c.now += timedelta(seconds=31)
+        return whole(c, rid)
+
+    monkeypatch.setitem(globals(), "receipt", slow)
+    qid = question(c)
+    assert report(c, qid).status_code == 202
+    assert c.calls == [] and stored(c, qid).state == "sending"
 
 
 def test_answer_by_is_clamped_to_the_question_expiry_and_must_be_in_the_future(asked):
@@ -242,6 +332,9 @@ def test_the_owner_s_press_is_written_once_as_the_owner_s_answer(sent):
     assert press("other", "my own words") == HANDLED
     assert saved(c) == first
     assert c.app.state.native_hitl.rules(c.owner).revision == 0
+    # Once its turn has ended a repeat still reads the saved answer; it is never told the card expired.
+    assert post(c, "/end", NativeHitlEnd(request_id="end-one", turn=TURN), c.agent).status_code == 200
+    assert press() == ANSWERED and press("1") == HANDLED
 
 
 def test_an_own_reply_is_written_stripped_and_only_where_the_question_allows_one(sent):
@@ -278,10 +371,10 @@ def test_a_press_at_answer_by_is_expired_and_writes_nothing(sent):
     assert relay(c)() == EXPIRED and saved(c) is None
 
 
-def test_a_press_after_the_turn_closed_is_handled_and_writes_nothing(sent):
+def test_a_press_after_the_turn_closed_unanswered_is_expired_and_writes_nothing(sent):
     c = sent
     assert post(c, "/end", NativeHitlEnd(request_id="end-one", turn=TURN), c.agent).status_code == 200
-    assert relay(c)() == HANDLED and saved(c) is None
+    assert relay(c)() == EXPIRED and saved(c) is None
 
 
 def test_only_the_owner_through_the_relay_that_sent_the_notice_can_answer(sent):

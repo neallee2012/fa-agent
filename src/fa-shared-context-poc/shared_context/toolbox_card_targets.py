@@ -40,7 +40,7 @@ def arm_resource_id(request):
     return "/".join(parts)
 
 
-def arm_resource_hint(request):
+def arm_resource_hint(request, shape="{name}，{group}"):
     """Compact 'name，rg' (or the ARM id) for the summary line, or empty when there is no ARM target."""
     identifier = arm_resource_id(request)
     if identifier is None:
@@ -54,7 +54,7 @@ def arm_resource_hint(request):
         if isinstance(value, str) and value:
             name = value
     if name and isinstance(group, str) and group:
-        return f"{name}，{group}"
+        return shape.format(name=name, group=group)
     return identifier
 
 

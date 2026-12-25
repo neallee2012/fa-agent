@@ -21,7 +21,7 @@ from .behavior_capability_prompt import assemble_capabilities
 from .behavior_skill_prompt import InstructionPromptProfile, assemble_prompt
 from .behavior_wire import Digest, Identifier, WireModel
 from .errors import Problem
-from .native_sdk_profiles import ORIGIN_ADDENDUM
+from .native_sdk_profiles import ORIGIN_ADDENDUM, ORIGIN_ADDENDUMS
 
 MAX_SYSTEM_PROMPT_VIEW_BYTES = 256 * 1024
 Count = Annotated[int, Field(ge=0)]
@@ -110,7 +110,7 @@ class TurnSystemPrompt(WireModel):
     authorization: Literal[False] = False
 
 
-def _compose(profile, grants, role: RolePromptCapture | None, *, origin: bool, teammates_note: bool = False):
+def _compose(profile, grants, role: RolePromptCapture | None, *, origin: str | None, teammates_note: bool = False):
     """(kind, text) pieces in native order without per-turn sections, and whether a role text closes them."""
     base = assemble_prompt(profile).system_message
     capability = assemble_capabilities(profile, grants)
@@ -134,7 +134,7 @@ def _compose(profile, grants, role: RolePromptCapture | None, *, origin: bool, t
         if capability is not None:
             pieces.append(("capabilities", fixed[len(base):]))
     if origin:
-        pieces.append(("origin", ORIGIN_ADDENDUM))
+        pieces.append(("origin", origin))
     if teammates_note:
         pieces.append(("teammates_note", TEAMMATES_NOTE))
     if shared and role is not None:
@@ -144,7 +144,7 @@ def _compose(profile, grants, role: RolePromptCapture | None, *, origin: bool, t
     if role is not None and not shared:
         expected = with_role_text(expected, role)
     if origin:
-        expected += ORIGIN_ADDENDUM
+        expected += origin
     if teammates_note:
         expected += TEAMMATES_NOTE
     if role is not None and shared:
@@ -167,7 +167,7 @@ def current_view(template, selection_id, grants, role) -> CurrentSystemPrompt:
                 template.role.prefix_sha256, template.role.capability_catalog_version):
             raise ValueError("the selected prompt version differs from this build")
         pieces, _, _, role_last = _compose(
-            profile, grants, role, origin=template.settings.turn_origin_profile is not None)
+            profile, grants, role, origin=None if template.settings.turn_origin_profile is None else ORIGIN_ADDENDUM)
     except (ValueError, KeyError):
         raise Problem(409, "SYSTEM_PROMPT_UNRECONSTRUCTABLE",
                       "this server cannot rebuild the selected prompt from its versioned text") from None
@@ -221,9 +221,10 @@ def turn_view(receipt) -> TurnSystemPrompt:
         saved_utf8_bytes=None if saved_sha is None else message.utf8_bytes,
         runtime_sections=_runtime_sections(receipt, parts),
     )
+    origin = None if template.settings.turn_origin_profile is None else next(
+        (text for text in ORIGIN_ADDENDUMS if _sha(text) == saved("origin")), ORIGIN_ADDENDUM)
     try:
-        pieces, base, capability, _ = _compose(
-            profile, grants, role, origin=template.settings.turn_origin_profile is not None)
+        pieces, base, capability, _ = _compose(profile, grants, role, origin=origin)
     except (ValueError, KeyError):
         return TurnSystemPrompt(**common, state="unreconstructable", reasons=("profile_not_in_this_build",),
                                 segments=(), text=None, utf8_bytes=None, sha256=None)
@@ -231,8 +232,7 @@ def turn_view(receipt) -> TurnSystemPrompt:
     # A turn without collaboration carries the fixed not-selected sentence; one saved before that sentence did not.
     candidates = [pieces]
     if teammates is not None and teammates.state == "omitted" and teammates.reason == "not_selected":
-        candidates.append(_compose(profile, grants, role, origin=template.settings.turn_origin_profile is not None,
-                                   teammates_note=True)[0])
+        candidates.append(_compose(profile, grants, role, origin=origin, teammates_note=True)[0])
     for candidate in candidates:
         text = "".join(value for _, value in candidate)
         if saved_sha is not None and _sha(text) == saved_sha:
@@ -248,7 +248,7 @@ def turn_view(receipt) -> TurnSystemPrompt:
         "capabilities": capability is not None and saved("capabilities") == _sha(capability.system_message),
         "role_heading": profile == AGENT_ROLE_PROFILE and base_ok,
         "role": role is not None and saved("role") in (None, role.sha256),
-        "origin": saved("origin") == _sha(ORIGIN_ADDENDUM),
+        "origin": origin is not None and saved("origin") == _sha(origin),
     }
     reasons = []
     if assembly is None:

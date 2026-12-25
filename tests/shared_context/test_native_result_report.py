@@ -146,8 +146,8 @@ def test_a_scheduled_turns_result_reaches_teams_once_after_the_api_confirms_it(b
         assert posts(case) == [{"agent_id": "native-a", "conversation_id": receipt.conversation_id,
                                 "request_id": receipt.request_id}]
         assert case.c.calls == [{"kind": "result", "reference": REFERENCE,
-                                 "text": "排程「Please handle the synthetic wo…」（10-04 09:00）的結果（停用請回覆「停用排程 626207」）：\n\n"
-                                 + RESULT}]
+                                 "text": "排程「Please handle the synthetic wo…」（10-04 09:00）的結果：\n\n" + RESULT
+                                 + "\n\n不需要這份排程時，請傳「停用排程」。"}]
         assert await report.report(receipt.request_id) == "sent"
         assert await report.report(receipt.request_id) == "sent"
         assert len(case.c.calls) == 1

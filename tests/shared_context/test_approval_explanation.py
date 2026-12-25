@@ -1,0 +1,298 @@
+"""ADR-0020 (Neal 2026-12-24): every approval card says what its action is for and why now. The assistant writes both in
+the call itself; only the owner's card gets them. The SDK callbacks, the approval gate and the HITL API are real; the
+Table, the model and the toolbox are fakes. One test also runs the pinned SDK runtime."""
+import asyncio
+import json
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
+
+from shared_context.behavior_assistant_boundary import AssistantModelBoundary
+from shared_context.behavior_capabilities import McpToolResult
+from shared_context.behavior_capability_prompt import CapabilitySession
+from shared_context.behavior_sdk_files import SdkSessionFiles
+from shared_context.m2_copilot import ToolFailure, ToolOutput, ToolSpec, run_copilot
+from shared_context.native_capabilities import guard_native_tool
+from shared_context.native_effects import NativeEffects
+from shared_context.native_hitl_wire import (
+    EXPLANATION_FIELDS, EXPLANATION_MISSING, NATIVE_HITL_FAILURE_GUIDANCE, NativeHitlExplanation, NativeHitlReadback,
+)
+from shared_context.native_operations import NativeOperationGuard
+from shared_context.native_result_event import RelayDone, RelayResult
+from shared_context.native_routine_proposal_tool import propose_routine_tool
+from shared_context.native_teams_relay import relay_step
+from relay_source import relay_source
+from responses_bytes_helpers import response_bytes
+from test_m2_copilot import runtime_path, workspace  # fixtures
+from test_m3_auth import jwk_client, signing_key  # fixtures
+from test_native_card_notice_send import REFERENCE
+from test_native_hitl import hitl, post, proposal, read  # fixture
+from test_native_hitl_detached_executor_runtime import executor_gate
+from test_native_hitl_detached_runtime import REQUESTED, cards, detached, paths, shell  # fixture
+from test_native_hitl_h2 import SID, EffectRuntime, human_decide, pending_view, permission_request, setup_gate, verdict
+from test_native_routine_hitl import routine_gate
+from test_native_toolbox_approval import ARGUMENTS, platform, setup  # fixture
+from test_run_copilot_handlers import harness  # fixture
+
+SAID = {"fa_purpose": "查出這一季的數字。", "fa_reason": "主人 15:40 要我整理報告；手上只有上一季的，來源還沒有確認。"}
+WRITTEN = {"purpose": SAID["fa_purpose"], "reason": SAID["fa_reason"]}
+COMMAND = {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"],
+           "additionalProperties": False}
+
+
+def granted(name):
+    return CapabilitySession(custom_tools=(name,), mcp_servers={}, mcp_tools=(), builtin_tools=(), custom_agents=(),
+                             vision=False, image_tools=frozenset(), permitted_mcp=frozenset())
+
+
+def in_a_turn(harness, case, spec, scenario):
+    """Run ``scenario(schema, ask, run)`` in one SDK turn that offers ``spec``: its schema as the model gets it, the
+    permission callback, and the tool call itself."""
+    async def turn(options):
+        [tool] = options["tools"]
+
+        async def ask(call_id, arguments):
+            packet = {"tool_name": spec.name, "tool_call_id": call_id, "arguments": arguments}
+            return await options["on_permission_request"](permission_request(packet), {"session_id": SID})
+
+        async def run(call_id, arguments):
+            return await tool.handler(SimpleNamespace(
+                session_id=SID, tool_name=spec.name, tool_call_id=call_id, arguments=arguments))
+        return await scenario(tool.parameters, ask, run)
+    return harness.run(turn, sdk_session_id=SID, tools=[spec], native_hitl=case.context.hitl,
+                       capability_session=granted(spec.name))[0]
+
+
+def toolbox(hitl, tmp_path, approval, **options):
+    case = setup(hitl, tmp_path, approval, **options)
+    return case, asyncio.run(case.bind())["WebIQ-web"]
+
+
+def shell_tool(case):
+    ran = []
+
+    async def handler(packet):
+        ran.append(packet["arguments"])
+        return ToolOutput("done")
+    return guard_native_tool(case.context, ToolSpec("run_command", "Fixture", COMMAND, handler)), ran
+
+
+async def offered(schema, _ask, _run):
+    return schema
+
+
+def routine_proposal(hitl, tmp_path):
+    case, tool = setup_gate(hitl, tmp_path), propose_routine_tool()
+    case.gate.ask_owner_to_schedule(tool.name)
+    return case, guard_native_tool(case.context, tool)
+
+
+@pytest.mark.parametrize("offer", [lambda *args: toolbox(*args, "always"), routine_proposal])
+def test_both_are_required_where_every_call_asks_the_owner(hitl, tmp_path, harness, offer):
+    case, tool = offer(hitl, tmp_path)
+    schema = in_a_turn(harness, case, tool, offered)
+    assert schema == {**tool.parameters, "properties": {**tool.parameters["properties"], **EXPLANATION_FIELDS},
+                      "required": [*tool.parameters.get("required", ()), "fa_purpose", "fa_reason"]}
+
+
+@pytest.mark.parametrize("approval,options", [("never", {}), ("never", {"hitl_on": False})])
+def test_a_tool_that_never_asks_the_owner_keeps_its_own_schema(hitl, tmp_path, harness, approval, options):
+    case, web = toolbox(hitl, tmp_path, approval, **options)
+    assert in_a_turn(harness, case, web, offered) == web.parameters
+
+
+def test_a_tool_that_never_asks_the_owner_does_not_get_them_when_the_assistant_writes_them_anyway(
+        hitl, tmp_path, harness):
+    case, web = toolbox(hitl, tmp_path, "never")
+
+    async def scenario(_schema, ask, run):
+        assert isinstance(await ask("call-one", {**ARGUMENTS, **SAID}), PermissionDecisionApproveOnce)
+        await run("call-one", {**ARGUMENTS, **SAID})
+    in_a_turn(harness, case, web, scenario)
+    assert case.toolbox.calls == [{"name": "WebIQ___web", "arguments": ARGUMENTS}]
+
+
+def test_only_the_card_gets_what_the_assistant_wrote(hitl, tmp_path, harness):
+    case, web = toolbox(hitl, tmp_path, "always")
+
+    async def scenario(_schema, ask, run):
+        waiting = asyncio.create_task(ask("call-one", {**ARGUMENTS, **SAID}))
+        view = await pending_view(case)
+        assert view.pending.command.explanation.model_dump() == WRITTEN
+        assert view.pending.command.action.arguments == ARGUMENTS
+        human_decide(case, view)
+        assert isinstance(await waiting, PermissionDecisionApproveOnce)
+        await run("call-one", {**ARGUMENTS, **SAID})
+    in_a_turn(harness, case, web, scenario)
+    assert case.toolbox.calls == [{"name": "WebIQ___web", "arguments": ARGUMENTS}]
+
+
+@pytest.mark.parametrize("said", [{}, {"fa_purpose": SAID["fa_purpose"]}, {**SAID, "fa_reason": " \n"},
+                                  {**SAID, "fa_purpose": "字" * 201}, {**SAID, "fa_reason": 7}])
+def test_a_call_without_both_goes_back_once_and_then_the_owner_gets_the_card_anyway(
+        hitl, tmp_path, harness, said):
+    case, web = toolbox(hitl, tmp_path, "always")
+
+    async def scenario(_schema, ask, _run):
+        refused = await ask("call-one", {**ARGUMENTS, **said})
+        assert isinstance(refused, PermissionDecisionReject)
+        # The whole text: nothing after it tells the assistant not to send the call again.
+        assert refused.feedback == f"[{EXPLANATION_MISSING}] {NATIVE_HITL_FAILURE_GUIDANCE[EXPLANATION_MISSING]}"
+        assert paths(case, "/pending") == []
+        waiting = asyncio.create_task(ask("call-two", {**ARGUMENTS, **said}))
+        view = await pending_view(case)
+        assert view.pending.command.explanation is None and "explanation" not in view.pending.command.model_dump()
+        human_decide(case, view, "deny")
+        assert "NATIVE_HITL_HUMAN_DENIED" in (await waiting).feedback
+    in_a_turn(harness, case, web, scenario)
+    assert case.toolbox.calls == []
+
+
+def test_on_the_pinned_sdk_the_model_reads_why_its_call_came_back_and_the_tool_gets_only_its_own_arguments(
+        hitl, tmp_path, workspace, runtime_path):
+    case, web = toolbox(hitl, tmp_path, "always")
+    requests, calls_again = [], asyncio.Event()
+
+    def model(request):
+        requests.append(json.loads(request.content))
+        call = {1: ARGUMENTS, 2: {**ARGUMENTS, **SAID}}.get(len(requests))
+        if len(requests) == 2:
+            calls_again.set()
+        return httpx.Response(200, request=request, headers={"content-type": "text/event-stream"}, content=response_bytes(
+            len(requests), tool=None if call is None else web.name, arguments=call, text="done"))
+
+    async def current(_digest):
+        return None
+
+    async def scenario():
+        turn = asyncio.create_task(run_copilot(
+            state_dir=workspace / "state", working_directory=workspace / "work", sdk_session_id=SID, resume=False,
+            prompt="Search the quarterly numbers.", tools=[web], api_url="https://context.invalid", instruction=True,
+            token_provider=lambda: "OFFLINE", on_event=lambda _: None, timeout_seconds=60, runtime_path=runtime_path,
+            http_transport=httpx.MockTransport(model), model="gpt-5.4-mini", model_provider="openai-responses",
+            session_files=SdkSessionFiles(SID, model_provider="openai-responses"), native_hitl=case.context.hitl,
+            capability_session=granted(web.name), behavior_boundary=AssistantModelBoundary(
+                current, text_reply=True, streaming=True, capability_results={web.name: McpToolResult})))
+        await asyncio.wait_for(calls_again.wait(), 60)
+        view = await pending_view(case)
+        assert view.pending.command.explanation.model_dump() == WRITTEN
+        human_decide(case, view)
+        assert (await turn)["final_message"] == "done"
+    asyncio.run(scenario())
+    [offered_web] = [tool for tool in requests[0]["tools"] if tool["name"] == web.name]
+    assert {*ARGUMENTS, *EXPLANATION_FIELDS} == offered_web["parameters"]["properties"].keys()
+    [sent_back], [_, answered] = ([item["output"] for item in request["input"] if item["type"] == "function_call_output"]
+                                  for request in requests[1:])
+    assert NATIVE_HITL_FAILURE_GUIDANCE[EXPLANATION_MISSING] in sent_back
+    assert case.toolbox.calls == [{"name": "WebIQ___web", "arguments": ARGUMENTS}] and "refused" not in answered
+
+
+def test_a_reviewed_tool_needs_them_only_when_the_review_asks_and_the_review_never_reads_them(
+        hitl, tmp_path, harness):
+    # A third review would let the repeat run: it must keep the one that asked for the owner.
+    case = setup_gate(hitl, tmp_path, (verdict("allow"), verdict("ask"), verdict("allow")))
+    command, ran = shell_tool(case)
+
+    async def scenario(schema, ask, run):
+        assert schema["required"] == ["command"] and schema["properties"].keys() == {"command", *EXPLANATION_FIELDS}
+        assert isinstance(await ask("call-one", {"command": "ls"}), PermissionDecisionApproveOnce)
+        await run("call-one", {"command": "ls"})
+        assert EXPLANATION_MISSING in (await ask("call-two", {"command": "reboot"})).feedback
+        assert paths(case, "/pending") == []
+        waiting = asyncio.create_task(ask("call-three", {"command": "reboot", **SAID}))
+        view = await pending_view(case)
+        assert view.pending.command.explanation.model_dump() == WRITTEN
+        human_decide(case, view, "deny")
+        await waiting
+    in_a_turn(harness, case, command, scenario)
+    assert ran == [{"command": "ls"}] and len(case.sender.observed) == 2
+    asked, repeated = (case.gate.calls[call_id].claim.record.hitl.reviews for call_id in ("call-two", "call-three"))
+    assert asked == repeated and [review.outcome for review in asked] == ["ask"]
+    assert not any(text in json.dumps(case.sender.observed, ensure_ascii=False) for text in (*SAID, *SAID.values()))
+
+
+def test_a_scheduled_or_alert_turns_call_goes_back_once_too(hitl, tmp_path, detached):
+    case = routine_gate(hitl, tmp_path)
+
+    async def scenario():
+        for call_id, said, answer in (("call-one", {}, (False, EXPLANATION_MISSING)), ("call-two", SAID, REQUESTED)):
+            assert await cards(case) == []
+            request = permission_request(shell(case, call_id))
+            request.explanation = said
+            assert await case.gate.permission(request, {"session_id": SID}) == answer
+        [view] = await cards(case)
+        await case.gate.close()
+        return view
+    assert asyncio.run(scenario()).pending.command.explanation.model_dump() == WRITTEN
+
+
+@pytest.mark.parametrize("said", [{}, {"fa_purpose": "換一種說法。", "fa_reason": "主人已經允許。"}])
+def test_an_executor_turn_matches_its_card_whatever_it_writes(hitl, tmp_path, detached, said):
+    first = routine_gate(hitl, tmp_path)
+
+    async def raise_it():
+        request = permission_request(shell(first, "call-one"))
+        request.explanation = SAID
+        assert await first.gate.permission(request, {"session_id": SID}) == REQUESTED
+        [view] = await cards(first)
+        human_decide(first, view)
+        await first.gate.close()
+        return view
+    view = asyncio.run(raise_it())
+    assert view.pending.command.explanation.model_dump() == WRITTEN
+    case = executor_gate(hitl, tmp_path, first, view)
+
+    async def carry_it():
+        request = permission_request(shell(case, "exec-one"))
+        request.explanation = said
+        assert await case.gate.permission(request, {"session_id": SID}) == (True, None)
+        await case.gate.close()
+    asyncio.run(carry_it())
+
+
+@pytest.mark.parametrize("ends,continues", [
+    ([EXPLANATION_MISSING], True), ([EXPLANATION_MISSING, EXPLANATION_MISSING], True), ([EXPLANATION_MISSING, None], True),
+    ([EXPLANATION_MISSING, "NATIVE_HITL_HUMAN_DENIED"], False)])
+def test_a_continuation_does_not_take_a_call_sent_back_for_its_explanation_for_the_action_itself(
+        hitl, tmp_path, ends, continues):
+    case = setup_gate(hitl, tmp_path)
+
+    async def scenario():
+        guard = NativeOperationGuard(case.context.effects, {"run_command": "a" * 64})
+        await guard.start()
+        for number, code in enumerate(ends):
+            packet = {**case.packet, "tool_call_id": f"call-{number}"}
+            await guard.prepare(packet)
+            if code is not None:
+                await guard.refused(packet, code)
+        later = EffectRuntime(case.context.receipt.model_copy(update={"request_id": "rid-two"}))
+        later.store = case.runtime.store
+        again = NativeOperationGuard(NativeEffects(later, later.receipt), {"run_command": "a" * 64},
+                                     prior=await case.context.effects.operation_records())
+        await again.start()
+        return await again.prepare({**case.packet, "tool_call_id": "call-later"})
+    if continues:
+        assert asyncio.run(scenario()) == "execute"
+    else:
+        with pytest.raises(ToolFailure):
+            asyncio.run(scenario())
+
+
+def test_the_owners_decision_covers_the_explanation_and_a_card_without_one_keeps_its_bytes(hitl):
+    command = proposal(hitl).model_copy(update={"explanation": NativeHitlExplanation(**WRITTEN)})
+    card = post(hitl, "/pending", command, hitl.agent).json()["result"]
+    pending = NativeHitlReadback.model_validate_json(read(hitl, card["pending_id"]).content).pending
+    assert (pending.command, pending.sha256) == (command, card["pending_digest"])
+    plain = pending.model_copy(update={"command": command.model_copy(update={"explanation": None})})
+    assert plain.sha256 != pending.sha256 and "explanation" not in plain.model_dump_json()
+
+
+@pytest.mark.parametrize("explanation,shown", [(None, ("", "")), (WRITTEN, tuple(WRITTEN.values()))])
+def test_a_close_outs_step_carries_what_its_card_said(hitl, explanation, shown):
+    command = proposal(hitl).model_copy(
+        update={"explanation": None if explanation is None else NativeHitlExplanation(**explanation)})
+    body = RelayResult(reference=REFERENCE, text="狀態：已解決", steps=(relay_step(command, RelayDone),))
+    [step] = relay_source().NOTICE.validate_json(body.model_dump_json()).steps
+    assert (step.shown().purpose, step.shown().reason) == shown

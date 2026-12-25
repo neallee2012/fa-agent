@@ -24,7 +24,7 @@ from azure.ai.agentserver.core.tasks import RetryPolicy, TaskConflictError, Task
 from azure.core.exceptions import (
     AzureError, ClientAuthenticationError, HttpResponseError, ServiceRequestError, ServiceResponseError,
 )
-from pydantic import Field, TypeAdapter
+from pydantic import Field, TypeAdapter, ValidationError
 
 from .behavior_capabilities import CAPABILITY_TOOL_GUIDANCE, TOOLBOX_FAILURE_GUIDANCE, TOOLBOX_NOT_RAN
 from .behavior_desktop_tools import ACT_REFUSED_BEFORE_INPUT
@@ -43,6 +43,7 @@ from .native_hitl_wire import (
     NATIVE_HITL_HTTP_BYTES, NativeHitlControlReceipt, NativeHitlQuestion, NativeHitlQuestionCreate,
     NativeHitlQuestionReadback, ConnectorConsentCreate, ConnectorConsentReadback,
     NATIVE_HITL_FAILURE_GUIDANCE, native_hitl_failure_feedback, native_hitl_effect_material,
+    EXPLANATION_MISSING, NativeHitlExplanation,
     MAX_RULES, RULE_REASON_CHARS, RuleReason, CARD_NOTICE_ENV, CARD_NOTICE_PATH, DETACHED_ENV, RESULT_NOTICE_PATH,
     QUESTION_NOTICE_PATH, unattended_ask_seconds,
 )
@@ -598,6 +599,14 @@ class NativeAutoReview:
                                    reason="review_unavailable")
 
 
+def _explanation(said):
+    """What the assistant wrote for the owner, or None when it left it out or wrote it past the bounds."""
+    try:
+        return NativeHitlExplanation(**{key.removeprefix("fa_"): value for key, value in (said or {}).items()})
+    except ValidationError:
+        return None
+
+
 @dataclass
 class _Call:
     action: NativeHitlAction
@@ -615,6 +624,9 @@ class _Call:
     noticed: bool = False
     # ADR-0028 step 2: the detached card's full reference when this call is the action that card allowed.
     carried: NativeHitlApprovalReference | None = None
+    # What the assistant wrote for the owner; ``unexplained``: its tool has the fields and this call left them out.
+    explanation: NativeHitlExplanation | None = None
+    unexplained: bool = False
 
 
 class NativeHitlRuntime:
@@ -638,6 +650,8 @@ class NativeHitlRuntime:
         self.card_notice = os.environ.get(CARD_NOTICE_ENV) == "1"
         self.unattended_ask = timedelta(seconds=unattended_ask_seconds() if self.card_notice else 0)
         self.calls = {}
+        # The actions already refused once for their missing explanation, each with the review that asked for the owner.
+        self._unexplained = {}
         # B1 PA-11: a fresh local ID per runtime, so a restarted turn never reopens an old question or its answer.
         self._wait_id, self._questions, self._consents, self._connects = secrets.token_hex(16), 0, 0, 0
         self._claim_lock = asyncio.Lock()
@@ -686,6 +700,13 @@ class NativeHitlRuntime:
     def ask_owner_to_schedule(self, tool: str) -> None:
         """Bind time: every call of this built-in tool is a routine proposal on the owner's approval card."""
         self.custom[tool] = ("routine", None)
+
+    def explains(self, tool: str) -> bool | None:
+        """``ToolSpec.explains`` of this turn's bound ``tool``: the owner is asked about every call (True), only when the
+        review asks (False) or never (None)."""
+        category = self.custom.get(tool, (None,))[0]
+        setting = self.toolbox_approvals.get(tool) if category == "mcp" else None
+        return None if category is None or setting == "never" else category == "routine" or setting == "always"
 
     @property
     def opened(self):
@@ -758,8 +779,11 @@ class NativeHitlRuntime:
         if prior.reviews and prior.reviews[-1].rules_revision == rules.revision:
             return rules, prior.reviews[-1]
         setting = self.toolbox_approvals.get(call.action.tool) if call.action.category == "mcp" else None
-        origin = None
-        if call.action.category == "routine":
+        origin, asked = None, self._unexplained.get(call.action.detached_sha256)
+        if asked is not None and asked.rules_revision == rules.revision:
+            # Sent back only for its explanation: another review could let it run without the owner's card.
+            reviewed = asked
+        elif call.action.category == "routine":
             # A schedule is always the owner's own click on its card; no Auto Review or Team rule can allow it.
             reviewed = NativeHitlReview(rules_revision=rules.revision, source="default", outcome="ask")
         elif setting is not None:
@@ -782,7 +806,7 @@ class NativeHitlRuntime:
         if (reviewed.outcome in {"allow", "deny"} and not reviewed.takeover_required
                 and any(known[key].behavior == "ask_first" for key in reviewed.matched_rule_ids)):
             reviewed = reviewed.model_copy(update={"outcome": "ask", "reason": "ask_rule"})
-        reviewed = reviewed.model_copy(update={"reviewed_at": self.clock()})
+        reviewed = reviewed.model_copy(update={"reviewed_at": reviewed.reviewed_at or self.clock()})
         # shortcut: with 20 long rule_reasons each review adds ~27 KB, so ~30 rule revisions in one wait reach the
         # 1 MB record cap and the call fails closed; drop older reviews' reasons before saving if dev ever sees it.
         await self._save(call, prior.model_copy(update={"reviews": (*prior.reviews, reviewed)}))
@@ -837,11 +861,15 @@ class NativeHitlRuntime:
             if view is None:
                 if self.carry is not None and not self.used:
                     raise Problem(409, "NATIVE_HITL_CARRY_ONLY", "an executor turn runs its card's action first")
+                if call.unexplained and call.action.detached_sha256 not in self._unexplained:
+                    # Only once: if the repeat has none either, the owner still gets the card, which says so.
+                    self._unexplained[call.action.detached_sha256] = review
+                    raise Problem(409, EXPLANATION_MISSING, "the owner's card needs the call's purpose and reason")
                 command = NativeHitlPendingCreate(
                     request_id=material_digest({"kind": "hitl-pending", "action": call.action.sha256,
                                                 "review": review.model_dump(mode="json")}),
                     action=call.action, action_digest=call.action.sha256, review=review,
-                    wait="detached" if self.detach else self.wait)
+                    wait="detached" if self.detach else self.wait, explanation=call.explanation)
                 try:
                     result = await self._write("/pending", command)
                 except Problem as error:
@@ -961,6 +989,10 @@ class NativeHitlRuntime:
             async with call.lock:
                 if call.permission_issued or call.refused:
                     return False, "NATIVE_HITL_ALREADY_AUTHORIZED"
+                # Only a tool that ``explains`` has it (m2_copilot._own_arguments).
+                said = getattr(request, "explanation", None)
+                call.explanation = _explanation(said)
+                call.unexplained = said is not None and call.explanation is None
                 if direct:
                     # _authorize runs _allowed itself.
                     call.external_sdk = True

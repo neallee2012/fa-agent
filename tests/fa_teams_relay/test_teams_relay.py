@@ -37,11 +37,12 @@ class FakeApi:
     """The FA API route: answers each POST with the next scripted reply (the last one repeats); None drops it."""
 
     def __init__(self, *replies):
-        self.replies, self.posts, self.paths, self.acks = list(replies), [], [], []
+        self.replies, self.posts, self.paths, self.acks, self.steps = list(replies), [], [], [], []
 
     def __call__(self, request):
         self.paths.append(request.url.path)
         self.acks.append(request.headers.get_list("x-fa-relay-ack"))
+        self.steps.append(request.headers.get_list("x-fa-relay-steps"))
         self.posts.append((request.headers["authorization"], json.loads(request.content)))
         reply = self.replies[0] if len(self.replies) == 1 else self.replies.pop(0)
         if reply is None:
@@ -242,7 +243,7 @@ HTML = {"contentType": "text/html", "content": "<p>看這張</p>"}
 @pytest.mark.parametrize("text,attachments", [("", [IMAGE]), ("看這張", [HTML, IMAGE]), ("   ", None)])
 def test_a_file_image_or_empty_message_gets_the_text_only_answer_and_no_api_call(chat, text, attachments):
     case = chat((200, {"state": "done", "text": "unused"}))
-    assert case.say(text, attachments=attachments) == "v1 只收文字。"
+    assert case.say(text, attachments=attachments) == "這則沒有送給助理：這裡只能傳文字，檔案和圖片請到工作台傳。"
     assert case.fake.posts == []
 
 
@@ -268,7 +269,7 @@ def test_a_url_teams_cut_goes_to_the_api_whole(chat, cut, capsys):
 
 @pytest.mark.parametrize("html", [
     None, "<p>沒有連結</p>", '<a href="https://evil.example.test/{url}">{short}</a>', "<a>{short}</a>",
-    '<a href="{url}">別的文字</a>', '<a href="{url} x">{short}</a>', '<a href="{cut}">{short}</a>',
+    '<a href="{url} x">{short}</a>', '<a href="{cut}">{short}</a>',
     '<a href="{cut}%E2%80%A6">{short}</a>', '<a href="{cut}...">{short}</a>', '<a href="{url}">{short}</a>' * 2,
     '<a href="{url}">{short}'])
 def test_a_cut_url_without_a_matching_address_stays_as_typed(chat, html):
@@ -277,6 +278,47 @@ def test_a_cut_url_without_a_matching_address_stays_as_typed(chat, html):
     attachments = html and [{"contentType": "text/html", "content": html.format(short=short, url=URL, cut=URL[:60])}]
     case.say(f"看 {short}", attachments=attachments)
     assert case.fake.posts[0][1]["text"] == f"看 {short}"
+
+
+TITLE = "Azure 監視器警示概觀 - Azure Monitor | Microsoft Learn"
+
+
+def test_a_link_teams_shows_by_its_page_title_goes_to_the_api_with_its_address(chat, capsys):
+    case = chat((200, {"state": "done", "text": "好。"}))
+    html = f'<p><a href="{URL.replace("&", "&amp;")}" title="x">{TITLE.replace(" - ", "&nbsp;- ")}</a>&nbsp;</p>'
+    assert case.say(TITLE, attachments=[{"contentType": "text/html", "content": html}]) == "好。"
+    assert case.fake.posts[0][1]["text"] == f"{TITLE} <{URL}>"
+    out = capsys.readouterr().out
+    assert "FA_RELAY_TITLE_LINKS found=1 left=0" in out and "learn.example" not in out and "監視器" not in out
+
+
+@pytest.mark.parametrize("text,html,expected", [
+    ("看 文件 和 文件說明", '<a href="{url}">文件說明</a><a href="{url}-b">文件</a>', "看 文件 <{url}-b> 和 文件說明 <{url}>"),
+    ("甲 甲", '<a href="{url}">甲</a><a href="{url}-b">甲</a>', "甲 <{url}> 甲 <{url}-b>"),
+    ("這裡 這裡", '<a href="{url}">這裡</a>', "這裡 這裡" + relay_main.MORE_LINKS.format(links="這裡 <{url}>")),  # which one is unknown
+    ("甲\n乙", '<a href="{url}">甲<br>乙</a>', "甲\n乙 <{url}>"),
+    ("好", '<blockquote><a href="{url}">舊標題</a></blockquote>好', "好"),
+    ("標題", '<blockquote><a href="{url}">標題</a></blockquote><a href="{url}">標題</a>',
+     "標題" + relay_main.MORE_LINKS.format(links="標題 <{url}>")),
+    ("https://a.example.test/learn", '<a href="{url}">learn</a>',
+     "https://a.example.test/learn" + relay_main.MORE_LINKS.format(links="learn <{url}>")),
+    ("{url}", '<a href="{url}">{url}</a>', "{url}"),
+    ("learn.example.test", '<a href="https://learn.example.test/">learn.example.test</a>', "learn.example.test"),
+    ("寫信", '<a href="mailto:a@example.test">寫信</a>', "寫信"),
+    ("看圖", '<a href="{url}"><img src="x"></a>', "看圖"),
+    ("看 {cut}… 和 標題", '<a href="{url}">{cut}…</a><a href="{url}-b">標題</a>', "看 {url} 和 標題 <{url}-b>"),
+])
+def test_a_title_gets_its_address_in_place_or_under_the_message(text, html, expected):
+    text, html, expected = (item.format(url=URL, cut=URL[:60]) for item in (text, html, expected))
+    assert relay_main.full_links(text, [SimpleNamespace(content=html)]) == expected
+
+
+def test_an_address_that_would_push_the_message_past_the_api_bound_is_left_out(capsys):
+    item = SimpleNamespace(content=f'<a href="{URL}{"x" * 8192}">標題</a>')
+    assert relay_main.full_links("標題", [item]) == "標題" + relay_main.NO_ADDRESS.format(count=1)
+    full = "標題" + "x" * 8180  # no room for the note either
+    assert relay_main.full_links(full, [item]) == full
+    assert "FA_RELAY_TITLE_LINKS found=1 left=1" in capsys.readouterr().out
 
 
 def test_a_html_copy_the_parser_refuses_does_not_cost_the_message(chat, monkeypatch):
@@ -300,8 +342,16 @@ def test_links_that_would_push_the_message_past_the_api_bound_stay_cut(chat, ext
 
 def test_a_bare_ampersand_in_an_address_is_not_read_as_an_entity():
     url = URL + "&timespan=PT1H&copy=1"
-    assert relay_main.Links(f'<a href="{url}">x</a><a href="{url.replace("&", "&amp;")}">y</a>').found == [
-        ("x", url), ("y", url)]
+    assert relay_main.Links(f'<a href="{url}">{url}</a><a href="{url.replace("&", "&amp;")}">y</a>').found == [
+        (url, url), ("y", url)]
+
+
+def test_an_address_with_dots_of_its_own_counts_as_written_out(capsys):
+    short, url = "https://github.example/o/r/comp…", "https://github.example/o/r/compare/v1...v2"
+    cut = "https://example.test/pasted…"  # its address is cut too, so it stays
+    item = SimpleNamespace(content=f'<a href="{url}">{short}</a> <a href="{cut}">{cut}</a>')
+    assert relay_main.full_links(f"{short} 和 {cut}", [item]) == f"{url} 和 {cut}"
+    assert "FA_RELAY_SHORT_LINKS count=2 found=2 left=1" in capsys.readouterr().out
 
 
 def test_two_urls_cut_to_the_same_text_keep_their_order():
@@ -374,8 +424,8 @@ def test_a_decision_the_api_never_answered_says_unconfirmed(chat):
 
 
 @pytest.mark.parametrize("text", [
-    "這個代碼沒有對應的待批准項目（可能已處理或過期）。", "代碼重複，請到工作台處理。", "這個項目已處理過。",
-    "這個項目已過期。", "找不到這段對話的待批准項目，請到工作台處理。", APPROVAL])
+    "這段聊天裡找不到這個代碼的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。", "代碼重複，請到工作台處理。",
+    "這張卡已經處理過了。", "這張卡已經過期，沒有生效。還需要的話，請在這裡寫出要做什麼。", APPROVAL])
 def test_the_apis_fixed_decision_texts_are_returned_as_they_are(chat, text):
     case = chat((200, {"state": "failed", "text": text}))
     assert case.say("允許 123456") == text and len(case.fake.posts) == 1
@@ -501,9 +551,10 @@ def test_no_acknowledgement_without_confirm_or_after_the_wait_ends(chat):
 def test_every_request_from_a_one_to_one_chat_says_the_relay_acknowledges(chat):
     case = chat(running(), (200, {"state": "done", "text": CAUGHT_UP, "confirm": RIDS}), (200, {"cleared": 2}))
     case.say()
-    decision = chat((200, {"state": "failed", "text": "這個項目已過期。"}))
+    decision = chat((200, {"state": "failed", "text": "這張卡已經過期，沒有生效。還需要的話，請在這裡寫出要做什麼。"}))
     decision.say("允許 123456")
     assert case.fake.acks == [["1"]] * 3 and decision.fake.acks == [["1"]]
+    assert case.fake.steps == case.fake.acks and decision.fake.steps == decision.fake.acks
 
 
 def test_at_the_wait_bound_the_relay_shows_the_apis_own_running_text(chat):
@@ -520,9 +571,10 @@ def test_only_a_personal_chat_says_the_relay_acknowledges(chat, conversation, ki
     # Without the header the API records and adds nothing, so a group or channel never carries the owner's other replies.
     case = chat(running(), (200, {"state": "done", "text": "好。"}))
     assert case.say(conversation=conversation, kind=kind) == "好。"
-    decision = chat((200, {"state": "failed", "text": "這個項目已過期。"}))
+    decision = chat((200, {"state": "failed", "text": "這張卡已經過期，沒有生效。還需要的話，請在這裡寫出要做什麼。"}))
     decision.say("允許 123456", conversation=conversation, kind=kind)
     assert case.fake.acks == [[], []] and decision.fake.acks == [[]]
+    assert case.fake.steps == case.fake.acks and decision.fake.steps == decision.fake.acks
 
 
 # ADR-0020 §1: what a proactive send needs, in the SDK reference's JSON names, and nothing else.
@@ -601,7 +653,9 @@ def card_lines(update):
 
 
 def card_buttons(update):
-    return [(action["title"], action["data"]) for action in update.attachments[0].content.get("actions", ())]
+    """The buttons that decide; a card's others (its exact JSON, the workbench) carry no data."""
+    return [(action["title"], action["data"]) for action in update.attachments[0].content.get("actions", ())
+            if "data" in action]
 
 
 def decided(card, text="已拒絕，這一步沒有執行。", state="done"):
@@ -638,7 +692,7 @@ def test_only_the_choice_and_code_of_the_button_data_are_read(chat):
          "list-choice", "dict-choice", "no-choice", "no-code", "list", "string", "number", "nested"])
 def test_any_other_button_data_sends_nothing(chat, value):
     case = chat((200, {"state": "done", "text": "unused"}))
-    assert case.say(None, value=value, reply_to=CARD_MESSAGE) == "v1 只收文字。"
+    assert case.say(None, value=value, reply_to=CARD_MESSAGE) == "這則沒有送給助理：這裡只能傳文字，檔案和圖片請到工作台傳。"
     assert case.fake.posts == [] and case.connector.updates == []
     assert case.say("今天的待辦？", value=value, reply_to=CARD_MESSAGE) == "unused"
     assert case.fake.paths == ["/teams-relay/v1/turns"] and case.connector.updates == []
@@ -675,7 +729,7 @@ def test_the_pressed_card_loses_its_buttons_at_once_and_then_shows_what_the_api_
 
 @pytest.mark.parametrize("replies", [
     [decided(None, "這次沒有送成，請再傳一次同樣的指令。", "failed")],
-    [decided(None, "這個代碼沒有對應的待批准項目（可能已處理或過期）。", "failed")],
+    [decided(None, "這段聊天裡找不到這個代碼的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。", "failed")],
     [(403, {"error": {"code": "TEAMS_RELAY_DENIED"}})],
     [None],
     [decided("bogus", "好。")],
@@ -753,7 +807,7 @@ def test_a_press_outside_a_one_to_one_chat_decides_as_typed_but_edits_no_message
 
 def test_a_typed_command_with_a_file_gets_the_text_only_answer_as_before_buttons(chat):
     case = chat(decided("allowed", "unused"))
-    assert case.say("允許 123456", attachments=[IMAGE], reply_to=CARD_MESSAGE) == "v1 只收文字。"
+    assert case.say("允許 123456", attachments=[IMAGE], reply_to=CARD_MESSAGE) == "這則沒有送給助理：這裡只能傳文字，檔案和圖片請到工作台傳。"
     assert case.fake.posts == [] and case.connector.updates == []
     assert case.say("允許 123456", attachments=[HTML]) == "unused"
     assert case.fake.paths == ["/teams-relay/v1/decisions"]

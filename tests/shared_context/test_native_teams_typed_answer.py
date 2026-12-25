@@ -17,15 +17,18 @@ from shared_context.errors import Problem
 from shared_context.native_question_notice import question_notice_key
 from shared_context.native_responses_wire import NATIVE_STATE_PROFILE
 from shared_context.native_teams_relay import (
-    FOLLOW_SECONDS, LEASE_SECONDS, QUESTION_SCHEMA, RELAY_PREFIX, Chat, RelayReply, RelayReset, RelayTurn, TeamsRelay, _id,
+    FOLLOW_SECONDS, LEASE_SECONDS, QUESTION_SCHEMA, RELAY_PREFIX, Chat, RelayAnswer, RelayReply, RelayReset, RelayTurn,
+    TeamsRelay, _id,
 )
+from relay_source import relay_source
 from test_m3_auth import HUMAN_OID
 from test_native_card_notice_send import RELAY
 from test_native_question_notice import HANDLED, question, receipt, relay, report, saved, sent
 
 from test_native_hitl import hitl, post as hitl_post
+from test_native_hitl_attention import pending
 from test_native_hitl_questions import ask, read_question
-from shared_context.native_hitl_wire import NativeHitlQuestionReadback
+from shared_context.native_hitl_wire import NativeHitlEnd, NativeHitlQuestionReadback, NativeHitlTurn
 from test_native_question_notice import asked
 from test_m3_auth import jwk_client, signing_key
 
@@ -68,22 +71,25 @@ def chat(sent, monkeypatch):
             raise Problem(404, "NATIVE_RID_MISSING", "no such original turn")
         return receipt(c, request_id), None
 
-    def submit(gateway, owner, request_id, conversation_id, text):
+    def submit(gateway, owner, request_id, conversation_id, text, time_zone):
         c.submitted.append((request_id, conversation_id, text))
         return None, False
 
     def service():
         relay = TeamsRelay(SimpleNamespace(for_agent=lambda agent_id: None), {RELAY: "native-a"}, c.records,
-                           hitl=c.app.state.native_hitl, card_notice=True, follow=True, clock=lambda: c.now.timestamp())
+                           hitl=c.app.state.native_hitl, card_notice=True, follow=True, approval_buttons=True,
+                           clock=lambda: c.now.timestamp())
         relay._scope = lambda agent_id: SimpleNamespace(tenant_id=TENANT, team_id=c.agent.team, human_oid=HUMAN_OID)
         relay._read, relay._submit = read, submit
         return relay
 
-    def post(activity, text, *, personal=True):
+    def post(activity, text, *, personal=True, steps=False):
         return service().turn(RELAY, RelayTurn(activity_id=activity, chat_id=CHAT, user_oid=HUMAN_OID, text=text),
-                              catch_up=personal)
+                              catch_up=personal, steps=steps)
 
     c.post = post
+    c.press = lambda activity, qid, pick: service().answer(RELAY, RelayAnswer(
+        activity_id=activity, chat_id=CHAT, user_oid=HUMAN_OID, notice=question_notice_key(qid), pick=pick))
     c.reset = lambda: service().reset(RELAY, RelayReset(activity_id="act-reset", chat_id=CHAT, user_oid=HUMAN_OID))
     return c
 
@@ -291,8 +297,8 @@ def test_a_poll_that_loses_the_first_binding_answers_the_winners_question(chat, 
 # Neal 2026-12-11: the owner's own turn asks an interactive question; Teams said only 「請到工作台回答」.
 
 
-def interactive_question(c, call_id):
-    command = ask(c, call_id=call_id, request_id="question-" + call_id, rid=rid("act-0"))
+def interactive_question(c, call_id, **asked):
+    command = ask(c, call_id=call_id, request_id="question-" + call_id, rid=rid("act-0"), **asked)
     command = command.model_copy(update={"wait": "interactive"})
     response = hitl_post(c, "/questions", command, c.agent)
     assert response.status_code == 200, response.text
@@ -303,7 +309,7 @@ def answer_of(c, qid):
     return NativeHitlQuestionReadback.model_validate_json(read_question(c, qid).content).answer
 
 
-SHOWN = ("助理有問題要問你：\nWhich colour should the synthetic chart use?\n1. red\n2. blue\n"
+SHOWN = ("助理有問題要問你：\n\nWhich colour should the synthetic chart use?\n\n1. red\n2. blue\n\n"
          "直接回覆選項編號或你的回答就會送出你的回答，也可以到工作台回答。")
 
 
@@ -329,10 +335,10 @@ def test_an_interactive_question_is_shown_in_the_reply_and_a_typed_number_answer
     assert c.chat.asked()[0] == question_notice_key(c.first)
     reply = c.post("act-1", "2")
     assert reply.state == "running" and answer_of(c, c.first).answer == "blue" and c.submitted == []
-    assert reply.text.startswith(typed("blue").text + "\n")  # the running reply still says the message answered
+    assert reply.text.startswith(typed("blue").text + "\n\n")  # the running reply still says the message answered
     c.status = "completed"
     done = c.post("act-1", "2")
-    assert (done.state, done.text) == ("done", typed("blue").text + "\n畫好了，用藍色。") and rid("act-0") in done.confirm
+    assert (done.state, done.text) == ("done", typed("blue").text + "\n\n畫好了，用藍色。") and rid("act-0") in done.confirm
 
 
 def test_a_message_that_answered_never_answers_the_next_question_on_a_later_poll(own):
@@ -342,15 +348,58 @@ def test_a_message_that_answered_never_answers_the_next_question_on_a_later_poll
     second = interactive_question(c, "own-2")
     for _ in range(2):  # the relay polls again; the second poll's pointer names the new question
         reply = c.post("act-1", "2")
-        assert reply.state == "needs_approval" and reply.text == typed("blue").text + "\n" + SHOWN
+        assert reply.state == "needs_approval" and reply.text == typed("blue").text + "\n\n" + SHOWN
     assert answer_of(c, second) is None and c.chat.asked()[0] == question_notice_key(second)
     assert c.post("act-2", "1").state == "running" and answer_of(c, second).answer == "red"
+
+
+def test_a_press_of_a_shown_choice_answers_it_and_its_polls_bring_what_the_turn_does_next(own):
+    c = own
+    shown = c.post("act-0", "幫我畫圖").question
+    listed = relay_source().Choices.model_validate(shown.model_dump(mode="json"))  # the relay's own reading of it
+    assert (listed.notice, listed.choices) == (question_notice_key(c.first), ["red", "blue"])
+    reply = c.press("press-1", c.first, "2")
+    assert (reply.state, reply.card) == ("running", "answered") and answer_of(c, c.first).answer == "blue"
+    assert reply.text.startswith(typed("blue").text + "\n\n")
+    second = interactive_question(c, "own-2")
+    reply = c.press("press-1", c.first, "2")
+    assert reply.text == typed("blue").text + "\n\n" + SHOWN and reply.question.notice == question_notice_key(second)
+    assert answer_of(c, second) is None and c.press("press-2", second, "1").state == "running"
+    turn = NativeHitlTurn(agent_id="native-a", conversation_id="cid-one", request_id=rid("act-0"))
+    assert hitl_post(c, "/end", NativeHitlEnd(request_id="end-one", turn=turn), c.agent).status_code == 200
+    c.status = "completed"
+    done = c.press("press-2", second, "1")
+    assert (done.state, done.card, done.text) == ("done", "answered", typed("red").text + "\n\n畫好了，用藍色。")
+    assert rid("act-0") in done.confirm
+    assert c.press("press-3", second, "1") == HANDLED  # the same choice pressed again: the result is not sent twice
+
+
+def test_a_group_chat_and_a_question_without_choices_get_no_buttons(own):
+    c = own
+    shown = c.post("act-0", "幫我畫圖", personal=False)
+    assert shown.state == "needs_approval" and shown.question is None
+    c.post("act-0", "幫我畫圖")
+    c.press("press-1", c.first, "1")
+    interactive_question(c, "own-2", choices=())
+    shown = c.post("act-0", "幫我畫圖")
+    assert shown.state == "needs_approval" and shown.question is None
+
+
+def test_the_step_a_typed_answer_leads_to_reaches_a_relay_that_shows_it(own):
+    c = own
+    c.post("act-0", "幫我畫圖")
+    assert c.post("act-1", "2").state == "running"
+    pending(c, "native-a", c.agent, rid("act-0"), wait="interactive")
+    plain, stepped = c.post("act-1", "2"), c.post("act-1", "2", steps=True)
+    assert plain.state == stepped.state == "needs_approval"
+    assert plain.approvals[0].step is None and "參數：" in plain.text and "參數：" not in stepped.text
+    assert stepped.approvals[0].step.tool == "shell"
 
 
 def test_a_group_chat_shows_the_question_but_answers_only_in_the_workbench(own):
     c = own
     shown = c.post("act-0", "幫我畫圖", personal=False)
-    assert shown.text == SHOWN.rsplit("\n", 1)[0] + "\n請到工作台回答，結果會在工作台。"
+    assert shown.text == SHOWN.rsplit("\n\n", 1)[0] + "\n\n請到工作台回答，結果會在工作台。"
     assert (c.partition, question_notice_key(c.first)) not in c.records.data
 
 
@@ -375,7 +424,7 @@ def test_a_message_held_by_the_waiting_turn_shows_the_question_again_and_typing_
     # Asked at START (09:00 UTC) and an interactive question waits a day: both shown in Asia/Taipei.
     assert (held.state, held.text) == ("busy", (
         "這則沒有送出：助理在台北時間 10-02 17:00 問了你下面的問題，還在等你回答。回答前，助理的其他工作（包括告警）都排在後面；"
-        "沒回答的話，問題會在台北時間 10-03 17:00 過期。回答完再傳一次這則。\n") + SHOWN)
+        "沒回答的話，問題會在台北時間 10-03 17:00 過期。回答完再傳一次這則。\n\n") + SHOWN)
     assert c.submitted == [] and answer_of(c, c.first) is None
     assert c.post("act-2", "2").state == "running" and answer_of(c, c.first).answer == "blue" and c.submitted == []
 

@@ -34,7 +34,7 @@ from instruction_flow_helpers import instruction_models
 from test_m3_auth import HUMAN_OID, jwk_client, signing_key
 
 CLOSING = "CPU 升高來自批次工作。\n\n建議下一步\n1. 看批次排程\n2. 調高 vm-a 規格"
-NO_CARD = "這個代碼沒有對應的待批准項目（可能已處理或過期）。"
+NO_CARD = "這段聊天裡找不到這個代碼的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。"
 
 
 def conversation(c, activity):

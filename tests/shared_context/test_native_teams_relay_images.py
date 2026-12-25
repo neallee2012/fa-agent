@@ -28,7 +28,7 @@ from test_m3_auth import jwk_client, signing_key, token
 
 SECOND = "0e0e0e0e-0000-4000-8000-000000000003"
 DONE = "三件事。"
-RUNNING = {"state": "running", "text": "這一輪還在跑，完成後結果在工作台。"}
+RUNNING = {"state": "running", "text": "助理還在做，做完的結果會在工作台。"}
 WORKBENCH = "https://workbench.example/fa"
 
 
@@ -310,7 +310,7 @@ def test_a_decision_while_the_turn_runs_or_with_a_deny_reads_no_images(responses
     relay = case(responses_api, signing_key, monkeypatch)
     assert relay.post().json()["state"] == "running"
     relay.hitl.card("a" * 64, rid("act-1"))
-    assert relay.decide(CODE, "deny").json() == {"state": "done", "text": "已拒絕，這一步沒有執行。", "card": "denied"}
+    assert relay.decide(CODE, "deny").json() == {"state": "done", "text": "已拒絕，這一步沒有執行。", "card": "denied", "card_only": True}
     assert hosted.asked == []
 
 

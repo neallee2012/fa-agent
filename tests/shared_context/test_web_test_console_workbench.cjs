@@ -2430,6 +2430,33 @@ test("an ARM write card shows the resource id and the VM name and RG in the summ
   assert.deepEqual(JSON.parse(hitlNodes(ui,"data-hitl-arguments",pid)[0].textContent),{request});
 });
 
+// Neal 2026-12-24: every card says what the action is for and why, above what would run.
+for(const kind of ["shell","routine","none"]){
+  test(`a waiting card shows the assistant's purpose and reason above what would run (${kind})`,async()=>{
+    const data=hitlChat(),view=hitlRead(data),pid=view.readback.approval.pending_id,command=view.readback.pending.command;
+    if(kind!=="none")command.explanation={purpose:"<b>讓服務恢復</b>",reason:"15:47 告警：\n實際會執行的是別的"};
+    if(kind==="routine")Object.assign(command.action,{category:"routine",tool:"propose_routine",arguments:copy(ROUTINE_DRAFT)});
+    const ui=await open(data,{now:Date.parse(when),hitl:async()=>({ok:true,json:async()=>copy(view)})});
+    await ui.tick();await ui.tick();
+    const lines=hitlNodes(ui,"data-hitl-said",pid),card=hitlNodes(ui,"data-hitl-card",pid)[0];
+    assert.deepEqual(lines.map(node=>node.textContent),kind==="none"?["助理沒有寫這個動作的目的和原因。"]:[
+      "目的：<b>讓服務恢復</b>","原因：15:47 告警：\n實際會執行的是別的"]);
+    assert.ok(lines.every(node=>node.children.length===0),"its words are text, never markup");
+    assert.equal(card.children.indexOf(lines.at(-1))+1,card.children.indexOf(hitlNodes(ui,"data-hitl-summary",pid)[0]));
+  });
+}
+
+test("a card that no longer waits keeps the assistant's words and says nothing when there were none",async()=>{
+  for(const explanation of [{purpose:"讓服務恢復",reason:"15:47 告警"},undefined]){
+    const data=hitlChat(),view=hitlRead(data),pid=view.readback.approval.pending_id;
+    Object.assign(view.readback.pending.command,{explanation});view.readback.status="interrupted";
+    const ui=await open(data,{now:Date.parse(when),hitl:async()=>({ok:true,json:async()=>copy(view)})});
+    await ui.tick();await ui.tick();
+    assert.deepEqual(hitlNodes(ui,"data-hitl-said",pid).map(node=>node.textContent),
+      explanation?["目的：讓服務恢復","原因：15:47 告警"]:[]);
+  }
+});
+
 test("an older review never quotes a newer Team rule as its original reason",async()=>{
   const data=hitlChat(),view=hitlRead(data),pid=view.readback.approval.pending_id;
   view.rules.revision=2;view.rules.etag="rules-2";
@@ -7548,6 +7575,11 @@ function turnNode(ui){return ui.nodes.get("conversation-history").children[0]}
 function screenshotButton(ui){return turnActions(turnNode(ui)).find(button=>button.textContent==="查看截圖")}
 function gallery(ui){return turnNode(ui).children.find(node=>node.className==="turn-images")}
 const settle=async ui=>{for(let i=0;i<6;i++)await ui.tick()};
+// WebCrypto hashes on another thread, so on a busy machine a checked preview or its refusal comes after ``settle``.
+const until=async ready=>{
+  const deadline=Date.now()+1000;
+  while(!ready()&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,1));
+};
 
 function nativeScreenshotCase(status="completed"){
   const data=nativeChat(status);data.tasks[0].actions["read-images"]=action(true);
@@ -7567,9 +7599,7 @@ for(const status of ["completed","unknown"]){
     assert.equal(ui.calls.filter(call=>call.url.endsWith("/images")).length,status==="completed"?1:0);
     assert.ok(screenshotButton(ui),"native image read is not gated on a legacy progress event or final answer");
     if(status==="unknown"){screenshotButton(ui).events.click();await settle(ui)}
-    const deadline=Date.now()+1000;
-    while(!gallery(ui)?.children.some(node=>node.children?.[0]?.src==="blob:offline-template")&&Date.now()<deadline)
-      await new Promise(resolve=>setTimeout(resolve,1));
+    await until(()=>gallery(ui)?.children.some(node=>node.children?.[0]?.src==="blob:offline-template"));
     assert.ok(gallery(ui).children.some(node=>node.children?.[0]?.src==="blob:offline-template"));
     assert.deepEqual(new Uint8Array(await ui.holder.downloaded.arrayBuffer()),value.raw);
     assert.equal(ui.calls.some(call=>call.method==="POST"),false);
@@ -7584,7 +7614,7 @@ for(const damage of ["bytes","hash","five-images","missing-list"]){
       get:name=>name==="content-type"?"image/png":"0".repeat(64)}};
     if(damage==="five-images")value.imagesResponse={ok:true,json:async()=>({entries:Array(5).fill(value.entry)})};
     if(damage==="missing-list")value.imagesResponse={ok:true,json:async()=>({})};
-    const ui=await open(value.data,value);await settle(ui);
+    const ui=await open(value.data,value);await settle(ui);await until(()=>gallery(ui)?.children[0].textContent);
     assert.equal(ui.holder.downloaded,undefined);
     assert.ok(gallery(ui).children[0].textContent);
     assert.equal(ui.calls.some(call=>call.method==="POST"),false);

@@ -128,7 +128,7 @@ def guard_native_tool(context, spec):
             if context.assembly is not None and spec.name == "read_skill":
                 context.assembly.skill_failed(packet.get("arguments"), error.public_code)
             raise
-    return replace(spec, handler=handle)
+    return replace(spec, handler=handle, explains=None if context.hitl is None else context.hitl.explains(spec.name))
 
 
 def selected_providers(capture: NativeTurnCapture, providers: tuple[NativeCapabilityProvider, ...], *,

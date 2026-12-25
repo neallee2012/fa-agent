@@ -10,7 +10,6 @@ the end of the window hands it to the owner.
 The watch only reads and tells the owner. It never runs a write: another fix is a new card.
 """
 
-import json
 import os
 import unicodedata
 from datetime import datetime, timedelta, timezone
@@ -19,20 +18,20 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from .behavior_wire import Digest, Identifier, WireModel
+from .toolbox_card_targets import arm_resource_hint
 
 WINDOW_ENV = "FA_ALERT_VERIFY_WINDOW_MINUTES"
-ACTION_CHARS = 160
 
 TAIPEI = timezone(timedelta(hours=8), "Asia/Taipei")  # no daylight saving time
 # Between the lines of a message FA words itself. The relay sends it without a textFormat, so Teams renders it as
 # Markdown, where one line break only joins the lines (t56: a close-out arrived as one line); a blank line keeps them.
 LINES = "\n\n"
-CLOSED = {"resolved": "已解決", "escalated": "需要你處理（升級）", "reopened": "告警又觸發（重開）",
+CLOSED = {"resolved": "已解決", "escalated": "需要你處理", "reopened": "告警又觸發",
           "expired": "逾時未處理（沒有改任何東西）", "rejected": "已拒絕（沒有改任何東西）",
           "not_run": "批准後沒有執行（沒有改任何東西）"}
 # Closed without any write by FA: the close-out says so instead of naming an action.
 UNCHANGED = frozenset({"expired", "rejected", "not_run"})
-NO_MORE = "我不會自動再改任何東西；要再修，需要新的提案和你的批准"
+NO_MORE = "我不會再自動改任何東西；要我繼續處理，直接在這裡告訴我，要改東西時會再請你批准"
 OPEN = frozenset({"proposed", "verifying"})
 
 
@@ -54,9 +53,9 @@ class AlertWatch(WireModel):
     """One per binding (the latest), named by the alert turn that raised the cards (``fix_rid``).
 
     ``proposed``: waiting on ``cards`` (a row saved before ADR-0028 step 2 has none and waits until ``deadline``);
-    ``verifying``: since ``started_at`` (the fix) waiting until ``deadline`` for the source to resolve the alert.
+    ``verifying``: since ``started_at`` (when the clock saw the fix) waiting until ``deadline`` for the source to resolve the alert.
     Every other state is closed, and its close-out goes out on its own once (``notified``). ``action``: what the cards
-    that ran did, for the close-out."""
+    that ran did, in words (``card_action``)."""
     kind: Literal["native_alert_watch"] = "native_alert_watch"
     binding_id: Identifier
     fix_rid: Identifier
@@ -106,20 +105,21 @@ def visible(value):
                    for char in value)
 
 
-def close_out_text(watch):
-    """The close-out of a closed watch, one line each: how it ended, when the alert resolved, what FA changed and,
-    when the owner has to act, why. Times are Asia/Taipei."""
+def close_out_text(watch, stepped=False):
+    """The close-out of a closed watch, one line each: how it ended and, when the owner has to act, why; when the alert
+    resolved; what FA changed, last because it is the longest (Neal 2026-12-24). ``stepped``: the steps themselves
+    follow it, so its last line is only their heading. Times are Asia/Taipei."""
     lines = ["狀態：" + CLOSED[watch.state]]
-    if watch.resolved_at is not None:
-        at = watch.resolved_at.astimezone(TAIPEI).strftime("%H:%M")
-        lines.append(f"解除：{at}（台北時間），在處置之前" if watch.state == "resolved"
-                     and watch.resolved_at <= watch.started_at else f"解除：{at}（台北時間）")
-    else:
-        lines.append("解除：到結案時還沒收到")
-    unchanged = watch.state in UNCHANGED or watch.cards and not watch.action
-    lines.append("處置：" + ("無（沒有改任何東西）" if unchanged else watch.action or "沒有記錄"))
     if watch.state in {"escalated", "reopened", "expired", "rejected", "not_run"}:
         lines.append("原因：" + watch.reason + "。" + NO_MORE)
+    if watch.resolved_at is not None:
+        at = watch.resolved_at.astimezone(TAIPEI).strftime("%H:%M")
+        lines.append(f"解除：{at}（台北時間）")
+    else:
+        lines.append("解除：還沒收到告警解除的通知")
+    unchanged = watch.state in UNCHANGED or watch.cards and not watch.action
+    lines.append("處置" if stepped else "處置：" + (
+        "無（沒有改任何東西）" if unchanged else watch.action or "沒有記錄"))
     return LINES.join(lines)
 
 
@@ -209,7 +209,10 @@ def card_step(fates, resolved):
 
 
 def card_action(actions):
-    """The close-out's 處置 for the cards that ran or may have: each one's tool and exact arguments, clipped."""
-    shown = "；".join(visible(action.tool + " " + json.dumps(
-        action.arguments, ensure_ascii=False, sort_keys=True, separators=(",", ":"))) for action in actions)
-    return shown if len(shown) <= ACTION_CHARS else shown[:ACTION_CHARS] + "…"
+    """The close-out's 處置 for ``NativeAlertService._ran``'s cards, in words: each one's tool, the Azure resource it acts
+    on and whether it may not have run. Only a close-out that cannot show the steps themselves says it
+    (``ResultEvents.close_out``)."""
+    notes = ["，".join(filter(None, (arm_resource_hint(action.arguments.get("request")),
+                                   "不確定有沒有執行" if unsure else ""))) for action, unsure in actions]
+    return visible("；".join([*(action.tool + (f"（{note}）" if note else "") for (action, _), note in zip(actions, notes)),
+                             "完整參數在工作台"])) if actions else ""

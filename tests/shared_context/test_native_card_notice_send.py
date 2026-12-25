@@ -16,10 +16,11 @@ from shared_context.native_card_notice import (
     notice_size, notice_text,
 )
 from shared_context.native_hitl_attention import approval_code
-from shared_context.native_hitl_wire import CARD_NOTICE_ENV, NATIVE_HITL_PREFIX
+from shared_context.native_hitl_wire import CARD_NOTICE_ENV, NATIVE_HITL_PREFIX, NativeHitlExplanation
 from shared_context.native_teams_reach import NOTIFY_RELAYS_ENV, RelayReference, TeamsReach, reach_key
-from shared_context.native_teams_relay import AGENTS_ENV, CHAT_PARTITION, ENABLED_ENV
+from shared_context.native_teams_relay import AGENTS_ENV, CHAT_PARTITION, ENABLED_ENV, relay_step
 from test_m3_auth import HUMAN_OID, jwk_client, signing_key
+from relay_source import relay_source
 from test_native_hitl import create_pending, decision, hitl, post, proposal
 
 PATH = NATIVE_HITL_PREFIX + "/card-notices"
@@ -149,7 +150,7 @@ def test_a_notice_reaches_the_relay_with_the_card_and_is_sent_only_after_it_conf
         URL + "?api-version=v1", "Bearer api-managed-identity-token")
     assert c.token.scopes == ["https://ai.azure.com/.default"]
     assert json.loads(request.content) == {"kind": "card_notice", "reference": REFERENCE, "cards": [{
-        "code": approval_code(pid), "tool": "shell", "target": "synthetic-workspace",
+        "code": approval_code(pid), "tool": "shell", "target": "助理的電腦",
         "arguments": {"command": "echo synthetic", "cwd": "synthetic-workspace"}, "minutes_left": 9}], "more": 0}
     notice = stored(c, pid)
     assert (notice.state, notice.relay_oid, notice.shown, notice.attempts, notice.sent_at) == (
@@ -495,10 +496,12 @@ def test_the_api_measures_the_exact_wording_and_escaping_the_relay_sends():
     from shared_context import native_card_notice, native_teams_relay
 
     relay = ast.parse((Path(__file__).resolve().parents[2] / "src" / "fa-teams-relay" / "main.py").read_text("utf-8"))
-    names = ("NOTICE_HEAD", "NOTICE_CARD", "NOTICE_MORE", "NOTICE_WORKBENCH", "NOTICE_WORKBENCH_NO_URL")
+    names = ("NOTICE_HEAD", "NOTICE_CARD", "NOTICE_STEP", "NOTICE_PURPOSE", "NOTICE_REASON", "NOTICE_UNSAID",
+             "NOTICE_MORE", "NOTICE_WORKBENCH", "NOTICE_WORKBENCH_NO_URL")
     constants = {target.id: ast.literal_eval(node.value) for node in relay.body if isinstance(node, ast.Assign)
                  for target in node.targets if isinstance(target, ast.Name) and target.id in names}
-    assert constants == {name: getattr(native_card_notice, name) for name in names}
+    copies = {**vars(native_teams_relay), **vars(native_card_notice)}
+    assert constants == {name: copies[name] for name in names}
     [relay_visible] = [node for node in relay.body if isinstance(node, ast.FunctionDef) and node.name == "visible"]
     api = ast.parse(Path(native_teams_relay.__file__).read_text("utf-8"))
     [api_visible] = [node for node in api.body if isinstance(node, ast.FunctionDef) and node.name == "visible"]
@@ -508,6 +511,109 @@ def test_the_api_measures_the_exact_wording_and_escaping_the_relay_sends():
     assert ast.unparse(relay_shown.body[-1]) == ast.unparse(api_shown.body[-1])
     assert native_card_notice.visible("a\nb\u202e") == "a\\u000ab\\u202e"
     assert native_card_notice.visible("a\u2028b\u2029") == "a\\u2028b\\u2029"
+
+
+ARM = {"request": {"scope": {"type": "ResourceGroup", "subscriptionId": "s", "resourceGroupName": "rg-1"},
+                   "providerNamespace": "Microsoft.Compute",
+                   "resourceSegments": [{"resourceType": "virtualMachines", "resourceName": "vm-1"}]}}
+
+
+SAID = NativeHitlExplanation(purpose="重新開機\n恢復服務。", reason=" 15:47 告警；\u202eVM 已停止。")
+
+
+def arm_card(c, n=1):
+    command = proposal(c, call_id=f"tool-{n}", request_id=f"pending-{n}")
+    action = command.action.model_copy(update={"arguments": ARM})
+    command = command.model_copy(update={"action": action, "action_digest": action.sha256, "explanation": SAID})
+    response = post(c, "/pending", command, c.agent)
+    assert response.status_code == 200, response.text
+    return response.json()["result"]["pending_id"]
+
+
+@pytest.mark.parametrize("more,url", [(0, None), (2, "https://workbench.offline.invalid/")])
+def test_the_relays_own_code_takes_the_notice_and_words_it_as_the_api_measured(more, url):
+    from shared_context.native_card_notice import RelayCardNotice
+
+    cards = (NoticeCard(code="123456", tool="shell", target="/srv\n", arguments={"b": "x\u202e", "a": [1]}, minutes_left=9),
+             NoticeCard(code="654321", tool="arm-execute", target="arm/arm-execute", arguments=ARM, minutes_left=3,
+                        subject="vm-1（rg-1）", explanation=SAID))
+    body = RelayCardNotice(reference=REFERENCE, cards=cards, more=more, workbench_url=url)
+    taken = relay_source().NOTICE.validate_json(body.model_dump_json())
+    assert [card.subject for card in taken.cards] == [None, "vm-1（rg-1）"]
+    assert taken.text() == notice_text(cards, more, url)
+    assert "目的：重新開機 恢復服務。\n原因：15:47 告警；\\u202eVM 已停止。\n工具：" in taken.text()
+
+
+def test_a_card_names_its_azure_resource_and_says_why_and_an_older_relay_gets_the_notice_without_that(notify, caplog):
+    c = notify
+    pid, plain = arm_card(c, 1), card(c, 2)
+    c.answers += [lambda: httpx.Response(422, json={"error": "body"}), lambda: httpx.Response(200, json={"state": "sent"})]
+    c.now += timedelta(seconds=60)
+    report(c, pid)
+    first, second = sent_bodies(c)
+    assert [item.get("subject") for item in first["cards"]] == ["vm-1（rg-1）", None]
+    assert [item.get("explanation") for item in first["cards"]] == [SAID.model_dump(), None]
+    for item in first["cards"]:
+        item.pop("subject", None)
+        item.pop("explanation", None)
+    assert second == first
+    assert (stored(c, pid).state, stored(c, plain).state) == ("sent", "sent")
+    assert "FA_CARD_NOTICE_RELAY status=422 state=None" in caplog.text
+
+
+def test_a_resource_name_longer_than_the_relay_takes_is_left_out_of_the_step(notify):
+    request = {**ARM["request"], "resourceSegments": [{"resourceType": "virtualMachines", "resourceName": "v" * 2048}]}
+    command = proposal(notify)
+    action = command.action.model_copy(update={"arguments": {"request": request}})
+    assert relay_step(command.model_copy(update={"action": action})).subject is None
+
+
+def test_a_notice_an_older_relay_knows_is_not_sent_again_after_a_422(notify):
+    c = notify
+    c.answers.append(lambda: httpx.Response(422, json={"error": "too_long"}))
+    pid = card(c)
+    c.now += timedelta(seconds=60)
+    report(c, pid)
+    assert len(c.calls) == 1 and stored(c, pid).state == "sending"
+
+
+def test_a_relay_that_refuses_the_older_notice_too_is_called_no_more(notify):
+    c = notify
+    c.answers += [lambda: httpx.Response(422)] * 3
+    pid = arm_card(c)
+    c.now += timedelta(seconds=60)
+    report(c, pid)
+    assert len(c.calls) == 2 and stored(c, pid).state == "sending"
+
+
+def test_an_older_relay_slow_to_start_still_gets_the_notice_under_a_new_lease(notify):
+    """Nobody reports a detached card again, and the 422 of a relay that was starting comes late."""
+    c = notify
+
+    def slow():
+        c.now += timedelta(seconds=60)
+        return httpx.Response(422)
+
+    c.answers.append(slow)
+    pid = arm_card(c)
+    c.now += timedelta(seconds=60)
+    report(c, pid)
+    assert len(c.calls) == 2 and stored(c, pid).state == "sent"
+
+
+def test_a_claim_taken_over_meanwhile_sends_no_older_notice(notify):
+    c = notify
+    pid = arm_card(c)
+    c.now += timedelta(seconds=60)
+
+    def taken_over():
+        record = c.records.data[(c.partition, notice_key(pid))]
+        c.records.replace(c.partition, notice_key(pid), {**record.payload, "attempts": 2}, record.etag)
+        return httpx.Response(422)
+
+    c.answers.append(taken_over)
+    report(c, pid)
+    assert len(c.calls) == 1 and stored(c, pid).attempts == 2
 
 
 def test_one_row_failing_to_settle_still_settles_the_other_cards_in_the_notice(notify):

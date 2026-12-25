@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 import pytest
 
 from shared_context.behavior_assistant_progress import MODEL_FAILURE_CODES, PEER_FAILURE_CODES, public_event
-from shared_context.native_hitl_wire import NATIVE_HITL_FAILURE_GUIDANCE, native_hitl_failure_feedback
+from shared_context.native_hitl_wire import EXPLANATION_MISSING, NATIVE_HITL_FAILURE_GUIDANCE, native_hitl_failure_feedback
 
 AT = "2026-01-01T00:00:00Z"
 SEND = "send_agent_message"
@@ -173,7 +173,7 @@ def test_tool_failure_kinds_ignore_data_that_is_not_a_dict(kind, caplog):
     assert "INSTRUCTION_PUBLIC_EVENT_DATA_INVALID" not in caplog.text
 
 
-@pytest.mark.parametrize("code", sorted(NATIVE_HITL_FAILURE_GUIDANCE))
+@pytest.mark.parametrize("code", sorted(NATIVE_HITL_FAILURE_GUIDANCE.keys() - {EXPLANATION_MISSING}))
 @pytest.mark.parametrize("kind,field", [("m2.permission", "hitl"), ("m2.tool_failure", "code")])
 @pytest.mark.parametrize("tool", ["playwright-browser_click", SEND])
 def test_hitl_outcome_shows_its_fixed_guidance_only(kind, field, code, tool):
@@ -193,6 +193,9 @@ def test_hitl_outcome_shows_its_fixed_guidance_only(kind, field, code, tool):
     ("m2.permission", {"tool_name": "t"}, ("t",)),
     ("m2.permission", {"tool_name": SEND, "hitl": "AGENT_MESSAGE_ALLOWANCE"}, (SEND,)),
     ("m2.permission", {"tool_name": SEND, "code": "AGENT_MESSAGE_ALLOWANCE"}, (SEND,)),
+    # The assistant calls again with the explanation; the owner has nothing to read or do.
+    ("m2.permission", {"tool_name": "t", "hitl": EXPLANATION_MISSING}, ("t",)),
+    ("m2.tool_failure", {"tool_name": "t", "code": EXPLANATION_MISSING}, ("t",)),
 ])
 def test_hitl_outcome_needs_the_configured_tool_and_its_own_field(kind, data, allowed):
     assert shown(event(kind, **data), allowed_tools=allowed) is None

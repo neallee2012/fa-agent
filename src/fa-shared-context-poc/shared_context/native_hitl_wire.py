@@ -20,6 +20,18 @@ from .tool_catalog import _TOOLBOX_NAME
 MAX_RULES = 20
 RULE_REASON_CHARS = 200
 RuleReason = Annotated[str, Field(min_length=1, max_length=RULE_REASON_CHARS)]
+PURPOSE_CHARS, REASON_CHARS = 200, 600
+# Neal 2026-12-24: every card says what its action is for and why now. The model writes both in the call itself; FA takes
+# them off before anything else sees the arguments (``m2_copilot._own_arguments``).
+EXPLANATION_FIELDS = {
+    "fa_purpose": {"type": "string", "maxLength": PURPOSE_CHARS, "description": (
+        "For the owner's approval card, never sent to the tool; plain words in the owner's language. What this call "
+        "achieves, naming the resource and the effect. One sentence.")},
+    "fa_reason": {"type": "string", "maxLength": REASON_CHARS, "description": (
+        "Also for that card. Why it is needed now: what you found, with times or values, and what you have not "
+        "confirmed. One to three sentences.")},
+}
+EXPLANATION_MISSING = "NATIVE_HITL_EXPLANATION_MISSING"
 NATIVE_HITL_PREFIX = "/native-hitl/v1"
 ENABLED_ENV = "FA_NATIVE_HITL_ENABLED"
 TTL_ENV = "FA_NATIVE_HITL_TTL_SECONDS"
@@ -51,6 +63,13 @@ NATIVE_HITL_FAILURE_GUIDANCE = {
     "NATIVE_HITL_CARRY_ONLY": (
         "這一輪要先執行主人在批准卡上允許的那一個動作（同一個工具、目標與參數）；這個呼叫不是那個動作，沒有出卡，也沒有執行。"
         "先照卡上的參數呼叫那個動作，之後才能提出其他要批准的動作。再照卡呼叫一次是安全的：卡只能用一次，已經用過（包括效果未確認）時只會回 `NATIVE_HITL_ALREADY_AUTHORIZED`、不會重做，這不算重送未知效果，之後就能提出；如果那個動作沒有照卡上的參數執行，在回覆裡寫「已批准、未執行」並說明原因。"),
+    # Once per turn and action (NativeHitlRuntime._allowed): the owner's card would not say what the action is for.
+    EXPLANATION_MISSING: (
+        "這不是主人拒絕：這個動作要主人批准，但這次呼叫沒有寫好給主人看的說明，所以還沒有出卡，工具也沒有執行。"
+        f"請用同樣的參數再呼叫一次，並寫 fa_purpose（這個動作要達成什麼，{PURPOSE_CHARS} 字以內）和 "
+        f"fa_reason（為什麼現在需要，{REASON_CHARS} 字以內）；這不算重送。"
+        # Dev 2026-12-25: without this, a card's reason told the owner about the call that was sent back.
+        "主人沒有看到這次呼叫；說明只寫這個動作本身，和它為什麼需要。"),
     # ADR-0028 step 2: refused before the card exists, so the owner never sees it.
     "NATIVE_HITL_CARD_TOO_LARGE": "這個動作的參數太大，批准卡放不進主人的 Teams 通知，沒有出卡，也沒有執行；不是人類否決。不要用同樣的參數再試；改用參數較小的做法，或在回覆裡說明讓主人處理。",
     "NATIVE_HITL_INTERRUPTED": "系統中斷了原批准等待；不是人類否決。",
@@ -86,7 +105,8 @@ def native_hitl_failure_feedback(code: str | None) -> str:
     if not isinstance(code, str) or code not in NATIVE_HITL_FAILURE_GUIDANCE:
         code = "NATIVE_HITL_AUTHORITY_UNAVAILABLE"
     if code in {"NATIVE_HITL_NOT_STARTED", "NATIVE_HITL_RULES_CHANGED", "NATIVE_HITL_ROUTINE_HUMAN_ONLY",
-                "NATIVE_HITL_SECRET_REFUSED", "NATIVE_HITL_CARRY_ONLY", "NATIVE_HITL_HUMAN_DENIED"}:
+                "NATIVE_HITL_SECRET_REFUSED", "NATIVE_HITL_CARRY_ONLY", "NATIVE_HITL_HUMAN_DENIED",
+                EXPLANATION_MISSING}:
         # Nothing ran, so a new call is not a resend of an unknown effect.
         return f"[{code}] {NATIVE_HITL_FAILURE_GUIDANCE[code]}"
     if code == "NATIVE_HITL_AUTHORITY_UNAVAILABLE":
@@ -363,12 +383,21 @@ class NativeHitlReview(WireModel):
         return self
 
 
+class NativeHitlExplanation(WireModel):
+    """What the assistant wrote for the owner about its own call. Nobody checked it, and the review never sees it."""
+
+    purpose: Annotated[str, Field(pattern=r"\S", max_length=PURPOSE_CHARS)]
+    reason: Annotated[str, Field(pattern=r"\S", max_length=REASON_CHARS)]
+
+
 class NativeHitlPendingCreate(Command):
     kind: Literal["pending_create"] = "pending_create"
     action: NativeHitlAction
     action_digest: Digest
     review: NativeHitlReview
     wait: ApprovalWaitKind = _wait_field()
+    # Beside the action, not in it: the owner's decision covers it (``pending_digest``), the action's digest does not.
+    explanation: NativeHitlExplanation | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @model_validator(mode="after")
     def exact_action(self):

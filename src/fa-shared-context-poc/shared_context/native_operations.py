@@ -10,6 +10,7 @@ from .errors import Problem
 from .m2_copilot import ToolFailure, ToolOutput
 from .native_continuation_wire import NativeOperation
 from .native_effects import NativeEffectClaim, NativeEffects
+from .native_hitl_wire import EXPLANATION_MISSING
 
 
 _GUIDANCE = (
@@ -91,13 +92,16 @@ class NativeOperationGuard:
                 for record in self.prior:
                     if self._same_action(record.operation, operation):
                         candidates[record.operation.operation_id] = record
-                if len(candidates) != 1:
+                # A call refused for its missing explanation ran nothing: its repeat, when there is one, is the original.
+                repeated = [record for record in candidates.values() if record.refusal_code != EXPLANATION_MISSING]
+                originals = repeated or list(candidates.values())[:1]
+                if len(originals) != 1:
                     raise self._failed()
-                original = next(iter(candidates.values()))
+                [original] = originals
                 if original.status == "done":
                     self.claims[call_id] = NativeEffectClaim(original, "", False)
                     return "cached"
-                if original.dispatch_started is not False or original.refusal_code is not None:
+                if original.dispatch_started is not False or original.refusal_code not in {None, EXPLANATION_MISSING}:
                     raise self._failed()
                 operation = original.operation
             try:

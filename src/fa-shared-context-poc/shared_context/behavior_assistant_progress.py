@@ -183,9 +183,10 @@ def _tool_refused(event, kind, data, allowed_tools):
             status="unknown" if data["code"] == "AGENT_MESSAGE_RESULT_UNCONFIRMED" else "failed",
             summary=data["code"])
     if data.get("tool_name") in allowed_tools:
-        from .native_hitl_wire import NATIVE_HITL_FAILURE_GUIDANCE, native_hitl_failure_feedback
+        from .native_hitl_wire import EXPLANATION_MISSING, NATIVE_HITL_FAILURE_GUIDANCE, native_hitl_failure_feedback
         code = data.get("hitl") if kind == "m2.permission" else data.get("code")
-        if isinstance(code, str) and code in NATIVE_HITL_FAILURE_GUIDANCE:
+        # A missing explanation is between FA and the model, which calls again; the owner has nothing to read or do.
+        if isinstance(code, str) and code in NATIVE_HITL_FAILURE_GUIDANCE and code != EXPLANATION_MISSING:
             return event(kind="error",
                 status="unknown" if code in {"NATIVE_HITL_EFFECT_UNKNOWN", "NATIVE_HITL_AUTHORITY_UNAVAILABLE"} else "failed",
                 summary=native_hitl_failure_feedback(code))

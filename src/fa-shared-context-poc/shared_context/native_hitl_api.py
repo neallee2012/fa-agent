@@ -194,7 +194,7 @@ def install_native_hitl_routes(app, composition, *, environ=None):
                 # Never shown, since the executor turn's message could never hold its action (ADR-0028 step 2).
                 raise Problem(413, "NATIVE_HITL_CARD_TOO_LARGE", "the executor turn could not carry the card's action")
         if (notices := card_notices(command)) is not None:
-            notices.refuse_unshown(command.action)
+            notices.refuse_unshown(command)
 
     def announce(principal, command, value):
         """A detached card's turn ends without waiting, so the API sends its notice; never for a reused card the

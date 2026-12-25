@@ -35,7 +35,7 @@ Grokbot 的做法（外部唯讀調查）：入口驗一次身分，之後整個
 
 - 每個團隊屬於一位使用者，也就是團隊主人。團隊內的 Agent 互相信任，不同團隊完全隔離。
 - 入口只確認一次「下指令的是團隊主人本人」。之後整個回合在該 Agent 自己的 Hosted microVM 內完成。
-- Teams relay 這條入口邊（2026-10-10 接受）現在也轉送批准決定（Neal 2026-10-11 核准）：僅限互動回合批准卡的 allow_once／deny，經 `POST /teams-relay/v1/decisions` 且 `FA_TEAMS_RELAY_ENABLED=1`、relay 身分在白名單，依平台驗證的 oid 等於團隊主人，不另核 `Behavior.Approve`；規則變更與 Connect 決定仍只在工作台。之後這條邊又放寬：背景回合的工具批准卡（2026-12-03）、排程提案卡（2026-12-15）、在個人聊天回答提問（2026-12-11）；2026-12-22 再多一種不經卡的寫入：主人經 `POST /teams-relay/v1/turns` 停用自己的排程，不能建立、啟用、修改或刪除（見 [Teams 聊天設計](../teams-chat-design.md#信任多出來的一條邊)）。
+- Teams relay 這條入口邊（2026-10-10 接受）現在也轉送批准決定（Neal 2026-10-11 核准）：僅限互動回合批准卡的 allow_once／deny，經 `POST /teams-relay/v1/decisions` 且 `FA_TEAMS_RELAY_ENABLED=1`、relay 身分在白名單，依平台驗證的 oid 等於團隊主人，不另核 `Behavior.Approve`；規則變更與 Connect 決定仍只在工作台。之後這條邊又放寬：背景回合的工具批准卡（2026-12-03）、排程提案卡（2026-12-15）、在個人聊天回答提問（2026-12-11）；2026-12-22 再多一種不經批准卡的寫入：主人停用自己的排程，12-24 起在勾選卡上送出、經 `POST /teams-relay/v1/routines`（舊訊息裡的代碼仍經 `POST /teams-relay/v1/turns`），不能建立、啟用、修改或刪除（見 [Teams 聊天設計](../teams-chat-design.md#信任多出來的一條邊)）。
 - 這條邊的不變條件（2026-12-02）：任何身分都不在 relay agent 或包含它的範圍取得 `UserIdentityImpersonation/action`，否則可以冒充 Team 主人；原因與讀回見 [Teams 聊天設計](../teams-chat-design.md#信任多出來的一條邊)的「不變條件」。
 - 只有下面 4 件事留在 VM 外，其他每一步回 API 的權威核對都移除：
 
@@ -323,7 +323,7 @@ CAP-06 PR1～PR5 仍由 1b60 負責，依本 ADR 調整（「團隊管理員」�
 - **Foundry Routines 的反例（dev 探針 P1，10-07 17:18）**：用 API 的 app token 建立 `authorization.identity="creator"` 的 routine，服務回 `creator' requires a human user principal … authenticated with a service principal (app) token`。官方文件寫 creator 可以是「人或服務主體」，實際只收真人委派 token。改用 agent 身分時，Entra 隔離讓它叫不到 API 建立的那台 VM；不帶 session 又會每次開新 VM，違反第 2 節。證據與連結見 [Shared Context README](../../src/fa-shared-context-poc/README.md#native-routine-api-clock)。
 - **信任邊界不變**：時鐘只能送 owner 已批准、目前仍啟用的定義的到期 occurrence；不能自填內容、RID 或授權，也沒有 HTTP 入口。去重沿用固定 RID＋CAS 意圖＋Hosted `rid:<RID>`，重啟或新舊 revision 重疊都不會重送。
 - **結束後送結果到 Teams（Neal 2026-12-22 同意做）**：時鐘讀到一輪的最終回條後，先把結果送到主人的個人聊天，才算這一輪結束。條件、去重與代價見 [ADR-0020](0020-pending-card-notify.md#routine-result-notice)。
-- **主人可以在 Teams 停用排程（Neal 2026-12-22 同意做）**：在個人聊天打「停用排程 代碼」，API 核對主人後直接寫停用的新版本，和工作台停用是同一個版本，不經模型。已在跑的那一輪會跑完。Teams 這條邊因此多了什麼，見 [Teams 聊天設計](../teams-chat-design.md)「信任：多出來的一條邊」。
+- **主人可以在 Teams 停用排程（Neal 2026-12-22 同意做）**：在個人聊天打「停用排程」或「停用所有排程」，在卡片上勾選後送出（Neal 2026-12-24，不用輸入代碼），API 核對主人後直接寫停用的新版本，和工作台停用是同一個版本，不經模型。已在跑的那一輪會跑完。Teams 這條邊因此多了什麼，見 [Teams 聊天設計](../teams-chat-design.md)「信任：多出來的一條邊」。
 - **主人可以刪除排程（Neal 2026-11-22 要求）**：刪除只由 Team 主人從工作台（Entra 入口）發起，VM 薄轉送仍不提供刪除（第 3 節不變）。
   生效中的排程先寫一個停用的新版本，再在同一次確認裡刪除。刪除是在 routine head 記 `deleted_at`，並在同一筆 CAS 把它從 definitions
   索引拿掉；不刪 Table 列，各版本、批准與停用紀錄、occurrence 意圖都保留。刪除後清單看不到，時鐘的 `due` 不選它、`trigger`／`check`

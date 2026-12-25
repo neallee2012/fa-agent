@@ -37,6 +37,8 @@ from test_native_turn_wire import submit
 from test_native_turns import IDENTITY, local_env
 from sdk_session_stub import OFFLINE_SESSION_RPC
 
+SAID = {"fa_purpose": "Run the synthetic command.", "fa_reason": "The owner asked for it."}
+
 
 def sdk_wait_io(monkeypatch, *, model_io=False):
     calls, sessions = [], []
@@ -82,7 +84,7 @@ def sdk_wait_io(monkeypatch, *, model_io=False):
                 tool = next(tool for tool in options["tools"] if tool.name == "run_command")
                 assert tool.skip_permission is False
                 packet = {"session_id": sid, "tool_call_id": "lane-ask-call",
-                          "tool_name": tool.name, "arguments": {"command": "echo synthetic"}}
+                          "tool_name": tool.name, "arguments": {"command": "echo synthetic", **SAID}}
                 call = {"packet": packet, "prompt": prompt, "permission_returned": False, "provider_returned": False}
                 calls.append(call)
                 if model_io:
@@ -225,7 +227,8 @@ def test_each_lane_waits_for_signed_owner_then_executes_the_same_call_once(
     assert (action.call.request_id, action.call.conversation_id, action.call.sdk_session_id, action.call.tool_call_id) == (
         "rid-1", accepted.conversation_id, sessions[0].session_id, "lane-ask-call")
     reviewed = json.loads(reviews[0]["input"][0]["content"])
-    assert reviewed["action"] == action.model_dump(mode="json")
+    assert reviewed["action"] == action.model_dump(mode="json") and action.arguments == {"command": "echo synthetic"}
+    assert list(pending.pending.command.explanation.model_dump().values()) == list(SAID.values())
     assert reviewed["verified_human_request"]["initial"] == command.command.content
     material = {"kind": "native-hitl-action-v1", "submit_digest": started.submit_digest,
                 "capture_digest": started.capture_digest, "action": action.model_dump(mode="json")}

@@ -140,7 +140,7 @@ def test_the_owner_is_told_once_and_the_binding_waits_until_the_message_is_settl
     assert view_of(case, binding_id)["in_flight"] is None
     sent = texts(case)
     assert len(sent) == 2 and sent[0] == sent[1]
-    assert "cpu-high" in sent[-1] and "PROFILE_SELECTION_SOURCES_CHANGED" in sent[-1]
+    assert "cpu-high" in sent[-1] and "PROFILE_SELECTION_SOURCES_CHANGED" not in sent[-1]  # only the log has it
     assert case.notices.load(message_id("refused", rid))[0].state == "sent"
     case.clock.tick()
     assert len(texts(case)) == 2

@@ -14,7 +14,7 @@ from conftest import InMemoryRepository
 from shared_context.native_card_notice import NOTICE_BYTES, NoticeCard, install_card_notice_routes, notice_size
 from shared_context.native_hitl_attention import approval_code
 from shared_context.native_hitl_wire import (
-    CARD_NOTICE_ENV, DETACHED_ENV, NATIVE_HITL_FAILURE_GUIDANCE, NativeHitlPendingQuery,
+    CARD_NOTICE_ENV, DETACHED_ENV, NATIVE_HITL_FAILURE_GUIDANCE, NativeHitlExplanation, NativeHitlPendingQuery,
 )
 from shared_context.native_teams_relay import EXPIRED, TEXT, RelayReply
 from test_m3_auth import jwk_client, signing_key  # fixtures
@@ -34,7 +34,7 @@ def test_a_detached_card_is_announced_once_at_creation_with_its_full_arguments(n
     first, card = raise_card(c)
     pid = card["pending_id"]
     [body] = sent_bodies(c)
-    assert body["cards"] == [{"code": approval_code(pid), "tool": "shell", "target": "synthetic-workspace",
+    assert body["cards"] == [{"code": approval_code(pid), "tool": "shell", "target": "助理的電腦",
                               "arguments": first.action.arguments, "minutes_left": 30}]
     assert stored(c, pid).model_dump(include={"state", "shown", "attempts"}) == {
         "state": "sent", "shown": True, "attempts": 1}
@@ -85,21 +85,25 @@ def test_an_unconfirmed_notice_is_sent_again_only_by_a_reuse_after_its_lease(not
     assert stored(c, pid).model_dump(include={"state", "attempts"}) == {"state": "sent", "attempts": 2}
 
 
-def test_the_card_is_refused_before_it_exists_exactly_when_its_notice_would_not_show_it(notify):
+@pytest.mark.parametrize("explanation", [None, NativeHitlExplanation(purpose="恢復服務。", reason="VM\u202e 已停止。" * 50)])
+def test_the_card_is_refused_before_it_exists_exactly_when_its_notice_would_not_show_it(notify, explanation):
     c = notify
 
+    def asked(n, **turn):
+        return detached(c, command="x" * n, **turn).model_copy(update={"explanation": explanation})
+
     def size(n):
-        action = detached(c, command="x" * n).action
-        return notice_size([NoticeCard(code="000000", tool=action.tool, target=action.target,
+        action = asked(n).action
+        return notice_size([NoticeCard(code="000000", tool=action.tool, target="助理的電腦", explanation=explanation,
                                        arguments=action.arguments, minutes_left=30)], 0, None)
 
     exact = 10_000 + (NOTICE_BYTES - size(10_000)) // 2
     assert size(exact) == NOTICE_BYTES
     rows, notices = set(c.table.backing.rows), dict(c.records.data)
-    refused = post(c, "/pending", detached(c, rid="alert-big", command="x" * (exact + 1)), c.agent)
+    refused = post(c, "/pending", asked(exact + 1, rid="alert-big"), c.agent)
     error(refused, 413, "NATIVE_HITL_CARD_TOO_LARGE")
     assert (set(c.table.backing.rows), c.records.data, c.calls) == (rows, notices, [])
-    _, card = raise_card(c, command="x" * exact)
+    card = post(c, "/pending", asked(exact), c.agent).json()["result"]
     assert stored(c, card["pending_id"]).shown is True and len(sent_bodies(c)[0]["cards"]) == 1
 
 
@@ -126,13 +130,13 @@ def test_teams_decides_a_notified_detached_card_after_its_turn_closed(attention,
     # the API sends one (Neal's dev test 12-11 09:21: with no executor the old reply promised a turn that never came).
     text = ("denied" if not allow else "detached_allowed_unrun" if executor is None else
             "detached_allowed" if executor == "teams" else "detached_allowed_workbench")
-    expected = (RelayReply(state="done", text=TEXT[text], card="allowed" if allow else "denied"), False)
+    expected = (RelayReply(state="done", text=TEXT[text], card="allowed" if allow else "denied", card_only=True), False)
     for _ in range(2):
         assert relay._decide(c.owner, "native-a", None, command(approval_code(pid), choice), relay_oid=RELAY,
                              personal=True) == expected
     assert read(c, pid).json()["status"] == ("allow" if allow else "deny") and len(decisions(c)) == 1
     assert queued == ([pid] if allow and executor else [])
-    assert "另開一輪" not in TEXT["detached_allowed_unrun"]
+    assert "不會自動執行" in TEXT["detached_allowed_unrun"]
     assert "送到這段聊天" in TEXT["detached_allowed"] and "工作台" in TEXT["detached_allowed_workbench"]
 
 
@@ -144,7 +148,7 @@ def test_without_card_notices_a_detached_card_decided_from_its_chat_never_answer
     end(c, "rid-a")
     assert relay._decide(c.owner, "native-a", proposed.action.call.conversation_id, command(approval_code(pid)),
                          relay_oid=RELAY, personal=True) == (
-        RelayReply(state="done", text=TEXT["detached_allowed_unrun"], card="allowed"), False)
+        RelayReply(state="done", text=TEXT["detached_allowed_unrun"], card="allowed", card_only=True), False)
     assert read(c, pid).json()["status"] == "allow"
 
 

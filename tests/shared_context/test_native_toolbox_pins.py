@@ -74,6 +74,9 @@ class Hitl:
     def set_toolbox_approval(self, name, approval):
         self.approvals[name] = approval
 
+    def explains(self, tool):
+        return None  # no explanation fields: test_approval_explanation.py has them
+
     async def invoke(self, packet, handler):
         return await handler(packet)
 
