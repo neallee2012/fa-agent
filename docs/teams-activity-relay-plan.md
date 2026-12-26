@@ -192,11 +192,11 @@ live lane 跑在 dev，不是雲端 VM。Teams 用戶端只有 Neal 的帳號看
 - [ ] Lane 2. 按「允許一次」。Save `allow.png`. Pass when 回合繼續，最後回覆自己出現在 Teams。
 - [ ] Lane 3. 按「拒絕」。Save `deny.png`. Pass when 收到「已拒絕，這一步沒有執行。」。
 - [ ] Lane 4. 同一張卡片連按兩次「允許一次」。Save `double-click.png`. Pass when 只有一個決定寫入，兩次都回同一個結果。
-- [ ] Lane 5. 先在工作台處理，再按 Teams 卡片。Save `already-handled.png`. Pass when 收到「這個項目已處理過。」。
-- [ ] Lane 6. 先允許再按同一張卡的拒絕。Save `opposite.png`. Pass when 收到「這個項目已處理過。」，決定沒變。
+- [ ] Lane 5. 先在工作台處理，再按 Teams 卡片。Save `already-handled.png`. Pass when 收到「這個項目已處理過。」（2026-12-25 起：選了不同的，說出當時的決定；選了同樣的，第一次按下和在 Teams 決定的一樣，「允許」會接著收到下一張卡或結果，見 [ADR-0020](adr/0020-pending-card-notify.md#held-card)）。
+- [ ] Lane 6. 先允許再按同一張卡的拒絕。Save `opposite.png`. Pass when 收到「這個項目已處理過。」（2026-12-25 起說出當時的決定，見 [ADR-0020](adr/0020-pending-card-notify.md#held-card)），決定沒變。
 - [ ] Lane 7. 不按卡片，改打「允許 代碼」。Save `typed.png`. Pass when 照常允許並完成。
 - [ ] Lane 8. 觸發一個排程（routine）批准。Save `routine.png`. Pass when 沒有卡片，只有「請到工作台處理」的文字。
-- [ ] Lane 9. 讓長回合在 TA1 的上限後才進入等批准，再傳下一則訊息。Save `pending-card.png`. Pass when 下一則的回覆附上「先前的訊息還在等你處理」與那張卡片，按下後回合完成。
+- [ ] Lane 9. 讓長回合在 TA1 的上限後才進入等批准，再傳下一則訊息。Save `pending-card.png`. Pass when 下一則的回覆附上「先前的訊息還在等你處理」與那張卡片（2026-12-25 起是「這則還沒送出，請先處理下面的事…」與那張卡片，見 [ADR-0020](adr/0020-pending-card-notify.md#held-card)），按下後回合完成。
 - [ ] Lane 10. 由不是主人的帳號按主人卡片的副本；dev 沒有第二個帳號時記為 blocked 並說明。Save `non-owner-card.png`. Pass when 回「這個助理只回應它的主人。」，決定沒有寫入。
 
 **Verify, perf.** Tests alone are not sufficient verification. A PR is verified only when its unit, live, and perf boxes are all checked.

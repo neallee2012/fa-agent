@@ -7,7 +7,9 @@ instead, which the reply replaces (a stream, E1). In a one-to-one chat it also t
 (``X-FA-Relay-Ack: 1``), shows an approval's step itself (``X-FA-Relay-Steps: 1``) and says a whole question or approval
 on one card (``X-FA-Relay-One-Card: 1``), so that the reply's text has only what no card says and may be empty; an API
 that then adds earlier replies the relay had stopped waiting for lists them in ``confirm``, and the relay acknowledges
-them once the reply is sent.
+them once the reply is sent. While a message waits behind another conversation's turn that itself waits for the owner,
+the API's running reply has that turn's card or question (``ahead``, for ``X-FA-Relay-Ahead: 1``): the relay sends it at
+once and goes on polling, so the message's own reply still comes.
 
 ADR-0021: a done reply that lists screenshots (``images``) is followed, in a one-to-one chat, by one message per image
 fetched from the API, and by one line pointing to the workbench when any of them did not arrive.
@@ -96,6 +98,9 @@ STEPS_HEADER = "X-FA-Relay-Steps"
 # A header for the same reason: this relay's cards say a whole question or approval, and what became of it, so the reply's
 # ``text`` has only what they do not say, maybe nothing. It goes with the other two.
 ONE_CARD_HEADER = "X-FA-Relay-One-Card"
+# A header for the same reason: this relay sends what a running reply has ``ahead`` at once and goes on polling. It goes
+# with the ack header, on a message's own turn, until a reply confirms the API took that message.
+AHEAD_HEADER = "X-FA-Relay-Ahead"
 # A header for the same reason: what the API tells the assistant about where the owner is.
 TIME_ZONE_HEADER = "X-FA-Time-Zone"
 TIME_ZONE = re.compile(r"[A-Za-z0-9_+/\-]{1,64}")
@@ -294,11 +299,12 @@ class FaApi:
         self.origin, self.scope, self.credential = api_url.rstrip("/"), audience + "/.default", credential
         self.http = httpx.AsyncClient(transport=transport, follow_redirects=False, trust_env=False)
 
-    async def post(self, turn, timeout, path=PATH, *, ack, zone=None):
+    async def post(self, turn, timeout, path=PATH, *, ack, zone=None, ahead=False):
         token = (await self.credential.get_token(self.scope)).token
         return await self.http.post(self.origin + path, json=turn, timeout=timeout, headers={
             "Authorization": "Bearer " + token,
             **({ACK_HEADER: "1", STEPS_HEADER: "1", ONE_CARD_HEADER: "1"} if ack else {}),
+            **({AHEAD_HEADER: "1"} if ahead else {}),
             **({TIME_ZONE_HEADER: zone} if zone else {})})
 
 
@@ -385,12 +391,21 @@ def reply_card(reply):
     return None
 
 
+def reply_message(reply, ack):
+    """A reply's text as Teams shows it ("" when its cards say everything) and what to send cards for, in a one-to-one
+    chat (``ack``) only, else None."""
+    cards = (reply_approvals(reply) or reply_card(reply)) if ack else None
+    # A reply that lists approval cards shows what they would run, as it is; others are Markdown.
+    text = reply["text"] if reply.get("approvals") else bold(reply["text"])
+    return text or ("" if cards else CARD_LOST), cards
+
+
 async def ignore_card(card):
     pass
 
 
-async def relay(api, turn, *, path=PATH, ack=False, zone=None, on_card=ignore_card, clock=time.monotonic,
-                sleep=asyncio.sleep):
+async def relay(api, turn, *, path=PATH, ack=False, zone=None, on_card=ignore_card, on_ahead=None,
+                clock=time.monotonic, sleep=asyncio.sleep):
     """Poll one request body at ``path`` until the API answers with a final state or the wait bound passes.
 
     Returns the reply text ("" when its cards say everything), the request IDs it confirms, the decided card's
@@ -399,19 +414,18 @@ async def relay(api, turn, *, path=PATH, ack=False, zone=None, on_card=ignore_ca
     cards for: the ``Approval`` list, the ``Routines`` or the ``Choices`` (else None). ``ack``: this chat takes earlier
     replies (a one-to-one chat), so the requests say the relay acknowledges them. ``zone``: the sender's time zone, sent
     as a header. ``on_card`` hears a card's state as soon as a running poll carries one. A confirmed state sticks: a later
-    poll without ``card`` (an older API replica) or a later 4xx does not take it back."""
+    poll without ``card`` (an older API replica) or a later 4xx does not take it back. ``on_ahead`` sends what the first
+    reply that took the message has ``ahead`` (its text and cards) before the next poll; its failures stay its own."""
     deadline, running, card = clock() + WAIT_SECONDS, None, None
     while True:
         try:
             response = await api.post(turn, timeout=max(1.0, deadline - clock()), path=path, ack=ack,
-                                      **({"zone": zone} if zone else {}))
+                                      **({"zone": zone} if zone else {}), **({"ahead": True} if on_ahead else {}))
             if response.status_code == 200:
                 reply = response.json()
                 text = reply["text"]
                 if reply["state"] in FINAL:
-                    cards = (reply_approvals(reply) or reply_card(reply)) if ack else None
-                    # A reply that lists approval cards shows what they would run, as it is; others are Markdown.
-                    text = (text if reply.get("approvals") else bold(text)) or ("" if cards else CARD_LOST)
+                    text, cards = reply_message(reply, ack)
                     return (with_card_text(reply, text), tuple(reply.get("confirm") or ()),
                             card_state(reply, text) or card and CardState(card), reply["state"],
                             reply_images(reply) if path in IMAGE_PATHS else None, cards)
@@ -420,6 +434,10 @@ async def relay(api, turn, *, path=PATH, ack=False, zone=None, on_card=ignore_ca
                     card = seen or card
                     if seen and seen != known:
                         await on_card(seen)
+                    if on_ahead:
+                        say, on_ahead = on_ahead, None
+                        if reply.get("ahead"):
+                            await say(*reply_message(reply["ahead"], ack))
             elif 400 <= response.status_code < 500:
                 # Refused before any turn (bad identity, conflict, invalid message); sending it again cannot help. After
                 # a poll already confirmed the turn, the owner still gets that confirmation.
@@ -824,10 +842,10 @@ def bold(text):
     return text
 
 
-async def answer(api, activity, user_oid, *, reference=False, on_card=ignore_card, **timing):
+async def answer(api, activity, user_oid, *, reference=False, on_card=ignore_card, on_ahead=None, **timing):
     """The reply text for one Teams message, the request IDs it confirms, the decided card's state, the API's final
     state, its images, what to send cards for (as ``relay``) and the body those belong to. ``on_card``: as ``relay``, for
-    an approval.
+    an approval. ``on_ahead``: as ``relay``, for an ordinary message in a one-to-one chat.
 
     ``reference``: turns and decisions from a one-to-one chat carry its address (``FA_TEAMS_RELAY_SEND_REFERENCE``)."""
     if not user_oid:
@@ -872,7 +890,7 @@ async def answer(api, activity, user_oid, *, reference=False, on_card=ignore_car
         reply = await relay(api, turn, path=RESETS_PATH, ack=ack, **timing)
     else:
         reply = await relay(api, {**sent, "text": full_links(text, activity.attachments)}, ack=ack,
-                            zone=time_zone(activity), **timing)
+                            zone=time_zone(activity), on_ahead=on_ahead if ack else None, **timing)
     return *reply, turn
 
 
@@ -1191,9 +1209,9 @@ def numbered(choices):
 
 def question_card(notice, asked, mode, carry=True):
     """A question on one card. An alert's or a routine's turn (``minutes_left``) waits only so long, and has a box for the
-    owner's own answer; what the owner types in the chat answers their own turn's. The choices are the buttons; the card
-    lists them too only when it numbers them. ``carry``: the buttons carry the question, so the pressed card can show it
-    again."""
+    owner's own answer; what the owner types in the chat answers their own turn's (not another conversation's:
+    ``allow_freeform`` is off). The choices are the buttons; the card lists them too only when it numbers them.
+    ``carry``: the buttons carry the question, so the pressed card can show it again."""
     timed, numbers = asked.minutes_left is not None, numbered(asked.choices)
     body = [text_block((QUESTION_HEAD_TIMED.format(minutes=asked.minutes_left) if timed else QUESTION_HEAD, STRONG)),
             *(text_block(*line) for line in question_lines(asked)),
@@ -1463,6 +1481,13 @@ async def on_message(api, context, *, board, reference=False, mode="submit", **t
             await context.send_activity(item)
         stream, sent = None, now_ms() if sent == "-" else sent
 
+    async def ahead(text, cards):
+        """Send what another conversation's turn, which this message waits behind, waits for the owner to do. It ends
+        the status line, so this message's own reply comes later as a message of its own."""
+        await try_send(send, "FA_RELAY_AHEAD_FAILED", Activity(type="message", text=text))
+        if cards:
+            await send_cards(send, cards, mode)
+
     async def show(state, phase="early"):
         nonlocal shown
         state = board.settle(message, mine, state, press.record)
@@ -1496,9 +1521,9 @@ async def on_message(api, context, *, board, reference=False, mode="submit", **t
                              phase="early")
         text, confirm, state, final, images, approvals, turn = await decision
     else:
-        text, confirm, state, final, images, approvals, turn = await answer(api, activity, user_oid,
-                                                                            reference=reference, **timing)
-    api_final = now_ms()
+        text, confirm, state, final, images, approvals, turn = await answer(
+            api, activity, user_oid, reference=reference, on_ahead=ahead, **timing)
+    api_final, sent = now_ms(), "-"  # ``sent``: when the reply goes out, not what went ``ahead`` of it
     if isinstance(press, Stop) and pressed and state:
         # The card shows the whole result: a message has it only when Teams did not take the card.
         press = press._replace(record=text)
@@ -2231,7 +2256,26 @@ class Question(Asked):
         return []
 
 
-NOTICE = TypeAdapter(Annotated[CardNotice | Result | Question, Field(discriminator="kind")])
+class CardUpdate(Step):
+    """What became of a card a ``CardNotice`` sent, decided somewhere else or expired: its message ``message`` is
+    replaced by ``text``, or else the state's own line, and the step, without buttons."""
+
+    kind: Literal["card_update"]
+    reference: Reference
+    message: Annotated[str, Field(min_length=1, max_length=1024)]
+    code: Annotated[str, Field(pattern=r"^[0-9]{6}$")]
+    state: Literal["allowed", "denied", "handled", "expired"]
+    text: Annotated[str, Field(min_length=1, max_length=512)] | None = None
+
+    def attachment(self):
+        """Only the step's name on it when the step does not fit; it is then in the text above."""
+        state = CardState(self.state)
+        state.words = self.text
+        return fits(*(Activity(type="message", attachments=[done_card(state, self.code, shown)])
+                      for shown in (self.shown(), Shown.named(f"（{self.tool}）")))).attachments[0]
+
+
+NOTICE = TypeAdapter(Annotated[CardNotice | CardUpdate | Result | Question, Field(discriminator="kind")])
 
 
 SEND_TIMEOUT_SECONDS = 60
@@ -2281,25 +2325,49 @@ async def continue_once(adapter, app_id, continuation, act):
 
 
 async def send_once(adapter, app_id, reference, activity):
-    await continue_once(adapter, app_id, reference.continuation(), lambda context: context.send_activity(activity))
+    """Teams' ID of the message it took, None when it gave none."""
+    taken = None
+
+    async def act(context):
+        nonlocal taken
+        taken = getattr(await context.send_activity(activity), "id", None)
+
+    await continue_once(adapter, app_id, reference.continuation(), act)
+    return taken
 
 
 async def deliver(adapter, app_id, reference, activity, *, sleep):
-    """Send ``activity`` into the chat at ``reference``; returns ``(state, attempts, status)``, state ``sent``,
-    ``blocked`` or ``failed``."""
+    """Send ``activity`` into the chat at ``reference``; returns ``(state, attempts, status, message ID)``, state
+    ``sent``, ``blocked`` or ``failed``; the ID only with ``sent``, and None when Teams gave none."""
     for attempt in range(1, RETRIES + 2):
         try:
-            await send_once(adapter, app_id, reference, activity)
-            return "sent", attempt, "-"
+            return "sent", attempt, "-", await send_once(adapter, app_id, reference, activity)
         except aiohttp.ClientResponseError as error:
             if error.status == 403 and teams_codes(error.message) & BLOCKED_CODES:
-                return "blocked", attempt, error.status
+                return "blocked", attempt, error.status, None
             if error.status not in RETRY_STATUSES or attempt > RETRIES:
-                return "failed", attempt, error.status
+                return "failed", attempt, error.status, None
         except Exception as error:  # token, network, SDK: unknown to the relay, so the API's lease decides
             log("FA_RELAY_NOTIFY_ERROR", error=type(error).__name__)
-            return "failed", attempt, "-"
+            return "failed", attempt, "-", None
         await sleep(BACKOFF_SECONDS * 2 ** (attempt - 1) * (1 + random.random()))
+
+
+async def update_card(host, app_id, notice, *, sleep):
+    """``notice``, a ``CardUpdate``, on the card's own message: ``sent`` once Teams took it, else ``failed``; the API
+    then asks again a few times. Any container can do it: it needs only the chat's address and the message's ID."""
+    def write(update):
+        return continue_once(host.adapter, app_id, notice.reference.continuation(),
+                             lambda context: context.update_activity(update))
+
+    ok = False
+    try:
+        async with asyncio.timeout(SEND_TIMEOUT_SECONDS):
+            ok = await put(write, notice.message, notice.attachment(), patient=True, sleep=sleep)
+    except TimeoutError:
+        pass
+    log("FA_RELAY_CARD_WRITE", state=notice.state, phase="elsewhere", ok=ok)
+    return JSONResponse({"state": "sent" if ok else "failed"})
 
 
 async def on_invocation(host, request, caller, *, mode="execute", sleep):
@@ -2313,17 +2381,22 @@ async def on_invocation(host, request, caller, *, mode="execute", sleep):
     except ValidationError:  # its text quotes the body, so it is never logged
         log("FA_RELAY_NOTIFY_INVALID", reason="body")
         return JSONResponse({"error": "body"}, status_code=422)
+    app_id = host.connection_config.get(CLIENT_ID_KEY, "").strip()
+    if isinstance(notice, CardUpdate):
+        return await update_card(host, app_id, notice, sleep=sleep)
     activity = notice.activity(mode)
     if size(activity) > TEXT_UTF16_BYTES:
         log("FA_RELAY_NOTIFY_INVALID", reason="too_long")
         return JSONResponse({"error": "too_long"}, status_code=422)
-    app_id = host.connection_config.get(CLIENT_ID_KEY, "").strip()
     state, attempts, status = "failed", "-", "timeout"
     # One bound for everything sent: below the API's 65 s read and 120 s lease, so a hung Bot Connector call
     # (aiohttp's default is 300 s) never overlaps the API's next attempt for the same claim.
     deadline = asyncio.get_running_loop().time() + SEND_TIMEOUT_SECONDS
     parts, unsure = notice.whole(mode), False
     left = [item for item, _ in parts]
+    # Teams' ID of each message with a card's buttons, by the card's place in the notice.
+    places = {id(item): index for index, item in enumerate(left)}
+    messages = [None] * len(left)
     try:
         # The text that covers a card Teams did not take needs the rest of the bound.
         async with asyncio.timeout_at(deadline - SEND_TIMEOUT_SECONDS / 3):
@@ -2331,12 +2404,14 @@ async def on_invocation(host, request, caller, *, mode="execute", sleep):
                 if message is None:
                     continue
                 unsure = True
-                state, attempts, status = await deliver(host.adapter, app_id, notice.reference, message, sleep=sleep)
+                state, attempts, status, sent = await deliver(host.adapter, app_id, notice.reference, message,
+                                                              sleep=sleep)
                 unsure = state == "failed" and status == "-"
                 if state == "blocked":
                     break
                 if state == "sent":
                     left.remove(item)
+                    messages[places[id(item)]] = sent
     except TimeoutError:
         state, attempts, status = "failed", "-", "timeout"
     whole = len(parts) - len(left)
@@ -2347,8 +2422,8 @@ async def on_invocation(host, request, caller, *, mode="execute", sleep):
         # The cards the owner has not got go as the text and its small button cards; "sent" waits for that text.
         notice = notice.model_copy(update={"cards": left})
         activity = notice.activity(mode)
-    every = [] if done else notice.buttons(mode)
-    buttons = [item for item in every if size(item) <= TEXT_UTF16_BYTES]
+    every = [] if done else list(zip(left, notice.buttons(mode)))
+    buttons = [(item, message) for item, message in every if size(message) <= TEXT_UTF16_BYTES]
     if len(buttons) < len(every):
         # The text still says where to decide each step.
         log("FA_RELAY_NOTIFY_BUTTONS_DROPPED", reason="too_long", count=len(every) - len(buttons))
@@ -2357,18 +2432,20 @@ async def on_invocation(host, request, caller, *, mode="execute", sleep):
         state, attempts, status = "failed", "-", "timeout"
         try:
             async with asyncio.timeout_at(deadline):
-                state, attempts, status = await deliver(host.adapter, app_id, notice.reference, activity, sleep=sleep)
+                state, attempts, status, _ = await deliver(host.adapter, app_id, notice.reference, activity,
+                                                           sleep=sleep)
         except TimeoutError:
             pass
     try:
         # Best effort: the notice is sent once its text is, which also says where to go without buttons. Its own short
         # budget, so the API hears "sent" soon after the text: until then it refuses a press.
         async with asyncio.timeout_at(min(deadline, asyncio.get_running_loop().time() + BUTTON_SECONDS)):
-            for item in buttons if state == "sent" else ():
-                sent = (await deliver(host.adapter, app_id, notice.reference, item, sleep=sleep))[0]
-                if sent == "blocked":
+            for item, message in buttons if state == "sent" else ():
+                taken, _, _, sent = await deliver(host.adapter, app_id, notice.reference, message, sleep=sleep)
+                if taken == "blocked":
                     break
-                pressable += sent == "sent"
+                pressable += taken == "sent"
+                messages[places[id(item)]] = sent
     except TimeoutError:
         pass
     log("FA_RELAY_NOTIFY", kind=notice.kind, state=state, attempts=attempts, status=status,
@@ -2382,6 +2459,9 @@ async def on_invocation(host, request, caller, *, mode="execute", sleep):
             return continue_once(host.adapter, app_id, continuation, lambda context: context.update_activity(update))
 
         host.board.track(host.board.refresh(write, notice.reference.conversation.id))
+    if notice.kind == "card_notice" and any(messages):
+        # In the order of the notice's cards, so the API can ask for a ``CardUpdate``.
+        return JSONResponse({"state": state, "messages": messages})
     return JSONResponse({"state": state})
 
 

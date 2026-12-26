@@ -11,7 +11,7 @@ from shared_context.behavior_native_turn_wire import NATIVE_REQUEST, NativeRecei
 from shared_context.behavior_team_registry import resolve_agent_scope
 from shared_context.errors import Problem
 from shared_context.native_teams_relay import CATCH_UP_CUT, CHAT_PARTITION, LEASE_SECONDS, REPLY_UTF16_BYTES, Chat
-from test_native_teams_relay import RELAY, STRANGER, answered_after_one_read, complete, relay, rid
+from test_native_teams_relay import HELD_LEAD, RELAY, STRANGER, answered_after_one_read, complete, relay, rid
 from test_native_responses_api import responses_api
 from test_native_turn_api import native_api
 from test_conversation_transfer_startup import synthetic_standing_v1
@@ -412,12 +412,26 @@ def test_a_card_neither_in_this_conversation_nor_recorded_is_still_not_found(cha
     assert chat.hitl.submitted == []
 
 
+def test_an_earlier_reply_comes_before_a_held_message_s_words_which_speak_of_the_card_below_them(chat):
+    chat.steps = chat.one_card = True
+    assert chat.post("act-1", "第一件？").json()["state"] == "running"
+    chat.later()
+    chat.finish("act-1", "做好了。")
+    assert chat.post("act-2", "第二件？").json()["state"] == "running"
+    chat.hitl.card("a" * 64, rid("act-2"))
+    chat.env.state.update(holder=rid("act-2"))
+    held = chat.post("act-3", "在嗎").json()
+    assert held["text"] == f"{HEADING}\n\n「第一件？」\n\n做好了。\n\n——\n\n{HELD_LEAD}".strip()
+    assert [item["code"] for item in held["approvals"]] == ["301355"] and held["confirm"] == [rid("act-1")]
+
+
 def test_a_message_held_by_a_recorded_turn_s_approval_shows_its_codes_once(chat):
-    """The held reply names the holder's card itself, so the earlier replies leave that recorded turn out."""
+    """The held reply shows the holder's card itself, so the earlier replies leave that recorded turn out."""
     assert chat.post("act-1", "寄信給 Neal？").json()["state"] == "running"
     chat.later()
     chat.hitl.card("a" * 64, rid("act-1"))
     chat.env.state.update(holder=rid("act-1"))
     held = chat.post("act-2", "下一步？").json()
-    assert held["state"] == "busy" and held["text"].count(APPROVAL) == 1 and "先前的訊息" not in held["text"]
+    assert (held["state"], held["text"]) == (
+        "needs_approval", HELD_LEAD + chat.post("act-1", "寄信給 Neal？").json()["text"])
     assert chat.pending() == [rid("act-1")]

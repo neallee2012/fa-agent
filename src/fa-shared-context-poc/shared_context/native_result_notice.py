@@ -264,13 +264,6 @@ def _taipei(moment):
     return "台北時間 " + moment.astimezone(TAIPEI).strftime("%m-%d %H:%M")
 
 
-def waiting_on(template, item):
-    """``template`` filled for the open attention ``item``: when it was created and expires (Asia/Taipei) and what it
-    waits for (``WAITS_ON``)."""
-    what, act, it = WAITS_ON[item.type]
-    return template.format(asked=_taipei(item.created_at), what=what, act=act, it=it, expires=_taipei(item.expires_at))
-
-
 def preview(text, cut=QUESTION_PREVIEW_CHARS):
     return text if len(text) <= cut else text[:cut - 1] + "…"
 
@@ -291,7 +284,10 @@ def choice_lines(choices):
 
 
 def _queued(item):
-    said = [waiting_on(FACTS_QUEUED, item)]
+    """What the open attention ``item`` waits for (``WAITS_ON``), since when and until when, and how to clear it."""
+    what, act, it = WAITS_ON[item.type]
+    said = [FACTS_QUEUED.format(asked=_taipei(item.created_at), what=what, act=act, it=it,
+                                expires=_taipei(item.expires_at))]
     if item.type == "question_required":
         said.append("\n".join(filter(None, ("問題：" + preview(item.text), choice_lines(item.choices)))))
     return [*said, FACTS_UNBLOCK.get(item.type, FACTS_UNBLOCK_CARD)]

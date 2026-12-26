@@ -11,6 +11,7 @@ from shared_context.native_teams_relay import RelayDecision, RelayReply, TeamsRe
 from test_m3_auth import jwk_client, signing_key
 from test_native_hitl import change, hitl, post, read
 from test_native_hitl_attention import attention, pending
+from test_native_teams_relay import decided_before
 
 NO_CARD = RelayReply(state="failed", text="找不到對應的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。")
 
@@ -46,7 +47,7 @@ def test_the_same_choice_again_is_the_same_turn_and_the_other_choice_is_already_
     again, _ = relay._decide(c.owner, "native-a", "cid-one", decision(code, "deny"), personal=True)
     assert first == again and first.request_id == "rid-a"
     opposite, _ = relay._decide(c.owner, "native-a", "cid-one", decision(code, "allow_once"), personal=True)
-    assert opposite == RelayReply(state="failed", text="這張卡已經處理過了。", card="denied")
+    assert opposite == RelayReply(**decided_before("deny", "allow_once"))
     assert read(c, a["pending_id"]).json()["status"] == "deny"
 
 
@@ -102,7 +103,7 @@ def test_with_buttons_on_only_the_deciding_message_keeps_the_turn_across_rules_c
     again, _ = relay._decide(c.owner, "native-a", "cid-one", decision(code), personal=True)
     assert again == first
     other, _ = relay._decide(c.owner, "native-a", "cid-one", decision(code, activity_id="act-3"), personal=True)
-    assert other == RelayReply(state="failed", text="這張卡已經處理過了。", card="allowed")
+    assert other == RelayReply(**decided_before("allow_once", "allow_once"))
     assert read(c, a["pending_id"]).json()["status"] == "allow"
 
 

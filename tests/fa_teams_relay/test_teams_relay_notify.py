@@ -38,6 +38,7 @@ class Teams:
 
     def __init__(self, *errors):
         self.errors, self.continuations, self.app_ids, self.sent = list(errors), [], [], []
+        self.ids = False  # whether Teams gives each message's ID, which the relay's answer then has
 
     async def create_connector_client(self, context, claims_identity, *args, **kwargs):
         self.continuations.append(context.activity)
@@ -55,7 +56,7 @@ class Teams:
         if error is not None:  # None in the queue: that send goes through
             raise error
         self.sent.extend(activities)
-        return [SimpleNamespace(id="sent-%d" % len(self.sent))]
+        return [SimpleNamespace(id="sent-%d" % len(self.sent) if self.ids else None)]
 
 
 def teams_error(status, body=""):
@@ -90,7 +91,7 @@ def relay(monkeypatch):
             return client.post("/invocations", content=content, headers={
                 "content-type": "application/json", **({} if user is None else {"x-agent-user-id": user})})
 
-        return SimpleNamespace(invoke=invoke, teams=teams, sleeps=sleeps)
+        return SimpleNamespace(invoke=invoke, teams=teams, sleeps=sleeps, host=host)
 
     yield start
     for client in clients:

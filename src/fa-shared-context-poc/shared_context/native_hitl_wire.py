@@ -160,7 +160,7 @@ def _wait_window(not_utc, no_window):
 
 def hitl_settings(environ=None):
     """(enabled, background, interactive, detached wait seconds); the interactive bound is cleanup, shown only as an open
-    card's expiry where it holds a Teams message or an alert (``TEXT["busy_waiting"]``, ``FACTS_QUEUED``)."""
+    card's expiry where it holds an alert (``FACTS_QUEUED``)."""
     environ = os.environ if environ is None else environ
     enabled = environ.get(ENABLED_ENV, "")
     if enabled in {"", "0"}:

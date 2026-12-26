@@ -38,12 +38,14 @@ class FakeApi:
 
     def __init__(self, *replies):
         self.replies, self.posts, self.paths, self.acks, self.steps, self.one_cards = list(replies), [], [], [], [], []
+        self.aheads = []
 
     def __call__(self, request):
         self.paths.append(request.url.path)
         self.acks.append(request.headers.get_list("x-fa-relay-ack"))
         self.steps.append(request.headers.get_list("x-fa-relay-steps"))
         self.one_cards.append(request.headers.get_list("x-fa-relay-one-card"))
+        self.aheads.append(request.headers.get_list("x-fa-relay-ahead"))
         self.posts.append((request.headers["authorization"], json.loads(request.content)))
         reply = self.replies[0] if len(self.replies) == 1 else self.replies.pop(0)
         if reply is None:

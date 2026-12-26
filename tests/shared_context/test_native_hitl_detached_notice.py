@@ -16,7 +16,7 @@ from shared_context.native_hitl_attention import approval_code
 from shared_context.native_hitl_wire import (
     CARD_NOTICE_ENV, DETACHED_ENV, NATIVE_HITL_FAILURE_GUIDANCE, NativeHitlExplanation, NativeHitlPendingQuery,
 )
-from shared_context.native_teams_relay import EXPIRED, TEXT, RelayReply
+from shared_context.native_teams_relay import CLOSED, TEXT, RelayReply
 from test_m3_auth import jwk_client, signing_key  # fixtures
 from test_native_card_notice_send import card as background_card, notify, sent_bodies, stored  # fixture
 from test_native_hitl import error, hitl, post, read  # fixture
@@ -171,7 +171,7 @@ def test_teams_still_refuses_a_background_card_after_its_turn_and_a_detached_one
     end(c, "rid-a")
     end(c, "rid-b")
     assert relay._decide(c.owner, "native-a", None, command(approval_code(background["pending_id"])),
-                         relay_oid=RELAY, personal=True) == (EXPIRED, True)
+                         relay_oid=RELAY, personal=True) == (CLOSED, True)
     assert relay._decide(c.owner, "native-a", None, command(approval_code(hidden["pending_id"])),
                          relay_oid=RELAY, personal=True) == (RelayReply(state="failed", text=WORKBENCH), False)
     assert decisions(c) == []

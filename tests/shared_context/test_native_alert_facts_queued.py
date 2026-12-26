@@ -99,6 +99,33 @@ def test_an_open_card_whose_turn_holds_nothing_on_the_alert_s_vm_keeps_the_worki
     assert facts_of(facts) == [WORKING]
 
 
+def test_a_card_past_the_first_page_of_open_cards_is_still_named(facts):
+    """Cards that expire first are listed first, so the question, which waits a day, comes after a page of others."""
+    for index in range(20):
+        pending(facts, "native-a", facts.agent, f"rid-other-{index}")
+    facts.asking = lambda: (SimpleNamespace(
+        hosted_session_id="vm-one" if facts.reads[-1] == "rid-one" else "vm-before", status="started"), None)
+    assert "問了你下面的問題" in facts_of(facts)[0]
+
+
+def test_a_card_whose_turn_is_gone_does_not_hide_the_one_that_waits(facts):
+    pending(facts, "native-a", facts.agent, "rid-gone")
+
+    def read():
+        if facts.reads[-1] == "rid-gone":
+            raise Problem(404, "NATIVE_RID_MISSING", "no such original turn")
+        return SimpleNamespace(hosted_session_id="vm-one", status="started"), None
+
+    facts.asking = read
+    assert "問了你下面的問題" in facts_of(facts)[0] and facts.reads[0] == "rid-gone"
+
+
+def test_a_card_its_turn_does_not_wait_for_keeps_the_working_line(bare):
+    """An alert or scheduled turn goes on after its detached card (ADR-0028 step 2)."""
+    pending(bare, "native-a", bare.agent, "rid-one", wait="detached")
+    assert facts_of(bare) == [WORKING]
+
+
 def test_a_long_question_is_quoted_up_to_the_preview_length(bare):
     asked = ask(bare)
     asked = asked.model_copy(update={"wait": "interactive", "question": asked.question.model_copy(
@@ -144,7 +171,7 @@ def test_an_unreadable_queue_still_sends_the_working_line(facts, monkeypatch, wh
     if where == "turn":
         facts.asking = down
     else:
-        monkeypatch.setattr("shared_context.native_result_event.read_team_attention", down)
+        monkeypatch.setattr("shared_context.native_hitl_attention.read_team_attention", down)
     assert facts_of(facts) == [WORKING]
 
 

@@ -36,10 +36,9 @@ from .native_card_notice import RELAY_BUDGET, CardNotices, NotifyRelayClient, ow
 from .native_continuation_wire import MAX_AUTOMATIC_CONTINUATIONS
 from .native_hitl_wire import (
     CARD_NOTICE_ENV, NATIVE_HITL_ERRORS, NATIVE_HITL_PREFIX, RESULT_NOTICE_ENV, RESULT_NOTICE_PATH,
-    NativeHitlAttentionOrigin, NativeHitlPendingQuery, NativeHitlTurn, _switch, card_notice_enabled,
-    result_notice_enabled,
+    NativeHitlPendingQuery, NativeHitlTurn, _switch, card_notice_enabled, result_notice_enabled,
 )
-from .native_hitl_attention import attention_call, read_team_attention
+from .native_hitl_attention import turn_ahead
 from .native_result_notice import (
     ALERT_RESULT_NOTICE_ENV, EXECUTOR_HEADING, ResultNotices, alert_text, close_out_message, facts_text,
     refused_message, result_root, result_text, routine_text,
@@ -340,18 +339,10 @@ class ResultEvents:
         session that the still ``accepted`` alert turn ``original`` waits behind: a VM runs one turn at a time. With
         none, or any failure to read or word it, the facts say 「正在查原因」 as before."""
         hitl = self.hitl if self.hitl is not None else self.hitl_of()
-        if hitl is None or original.status != "accepted":
+        if hitl is None:
             return facts_text(essentials)
         try:
-            # shortcut: only the first page (20 open cards of the Team); read the next pages if Teams grow past it.
-            page = read_team_attention(hitl, owner, resolve_origin=lambda call: NativeHitlAttentionOrigin())
-            for entry in page.items:
-                call = attention_call(entry.item)
-                if call.agent_id != original.agent_id or call.request_id == original.request_id:
-                    continue
-                turn, _ = gateway.read(owner, NativeRead(request_id=call.request_id))
-                if turn.hosted_session_id == original.hosted_session_id and turn.status in {"accepted", "started"}:
-                    return facts_text(essentials, entry.item)
+            return facts_text(essentials, turn_ahead(hitl, gateway, owner, original)[0])
         except Exception as error:  # the old line beats losing the facts message to one unreadable card
             code = error.body["error"]["code"] if isinstance(error, Problem) else type(error).__name__
             log.warning("FA_ALERT_FACTS_AHEAD_UNREAD code=%s", code)

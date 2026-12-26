@@ -256,6 +256,9 @@ class NativeHitlService:
         self.detached_executor = None
         # RoutineProposalDecisions (native_hitl_api): the definition an owner's allow on a routine card saves with it.
         self.routine_proposals = None
+        # ``native_card_update`` (FA_NATIVE_HITL_CARD_NOTICE): changes the Teams card of a step that no longer waits. It runs
+        # on a thread of its own, reads the card's saved state itself, and never raises.
+        self.card_updates = None
 
     def _now(self):
         return _utc(self.clock())
@@ -537,6 +540,17 @@ class NativeHitlService:
         return self.store.consistent_read(read)
 
     def submit(self, principal, command):
+        """``_submit``, then the card it may have settled: also after an error, whose write may have landed."""
+        try:
+            return self._submit(principal, command)
+        finally:
+            if self.card_updates is not None:
+                if isinstance(command, NativeHitlAuthorize):  # a rule let the card's own call run without a decision
+                    self._card_changed(pending_id(principal.tenant_id, principal.team, command.action.call))
+                elif isinstance(command, (NativeHitlDecision, NativeHitlClose)):
+                    self._card_changed(command.pending_id)
+
+    def _submit(self, principal, command):
         """Only the first acknowledged intent can apply its control mutation; never an external action."""
         command = _COMMAND.validate_json(command.model_dump_json())
         owner = isinstance(command, _OWNER)
@@ -594,6 +608,10 @@ class NativeHitlService:
                 and value.payload["result"].get("status") == "allow"):
             self.detached_executor.allowed(command.pending_id)
         return value
+
+    def _card_changed(self, pid):
+        if self.card_updates is not None:
+            self.card_updates.changed(pid)
 
     def _version(self, principal, command, rows):
         head_key = self._head_key(principal)
@@ -925,6 +943,7 @@ class NativeHitlService:
 
         self.store.transact(ControlRequest(request_id=close_id, request_digest=close_id, read_set=(skey, use, gkey)),
                             changes)
+        self._card_changed(pid)
 
     def _question_changes(self, principal, intent, rows, now, result):
         command = intent.command

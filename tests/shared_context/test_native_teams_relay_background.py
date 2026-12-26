@@ -18,7 +18,9 @@ from shared_context.native_hitl_wire import CARD_NOTICE_ENV, NativeHitlTurn
 from shared_context.native_teams_relay import (
     AGENTS_ENV, CHAT_PARTITION, ENABLED_ENV, RelayDecision, RelayReply, TeamsRelay, install_teams_relay_routes,
 )
-from test_native_teams_relay import RELAY, STRANGER, complete, relay, relay_case, rid
+from test_native_teams_relay import (
+    HELD_LEAD, RELAY, STRANGER, complete, decided_before, holding, relay, relay_case, rid,
+)
 from test_native_responses_api import responses_api
 from test_native_turn_api import native_api
 from test_conversation_transfer_startup import synthetic_standing_v1
@@ -35,7 +37,6 @@ DENIED = "已拒絕，這一步沒有執行。"
 RUNNING = "助理還在做，做完的結果會在工作台。"
 RUNNING_CATCH_UP = "助理還在做；做完後，回覆會附在你下一則訊息的回覆前面，也可以先到工作台看。"
 NO_CARD = "找不到對應的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。"
-HANDLED = "這張卡已經處理過了。"
 RETRY = "這次沒有送成，請再試一次。"
 AT = datetime(2026, 12, 4, tzinfo=timezone.utc)
 ROWS = {
@@ -127,7 +128,7 @@ def test_a_notified_background_deny_is_recorded_once(attention):
 
 @pytest.mark.parametrize("workbench,answer", [
     ("allow_once", "turn"),
-    ("deny", RelayReply(state="failed", text=HANDLED, card="denied")),
+    ("deny", RelayReply(**decided_before("deny", "allow_once"))),
     (None, RelayReply(state="failed", text=RETRY)),  # an unrelated write wins the commit; the card still waits
 ])
 def test_a_teams_allow_racing_a_workbench_decision_on_a_notified_card_runs_the_tool_at_most_once(
@@ -286,6 +287,23 @@ def test_a_new_background_card_after_the_allow_is_announced_without_its_code(not
     assert reply == {"state": "needs_approval", "text": AGAIN, "card": "allowed"}
     assert not re.search(r"[0-9]{6}", reply["text"])
     assert tp_rows(c.records) == {}
+
+
+@pytest.mark.parametrize("row,personal", [("sent", True), ("sent", False), ("other_relay", True)])
+def test_a_message_held_behind_a_background_card_brings_it_again_only_where_its_notice_showed_it(
+        notices_on, row, personal):
+    c = notices_on
+    holding(c)
+    c.acks = c.steps = c.one_card = personal
+    c.hitl.card("a" * 64, rid("act-0"), wait="background")
+    notify_route(c, "a" * 64, row)
+    held = c.post("act-1").json()
+    if (row, personal) != ("sent", True):
+        assert held == {"state": "needs_approval", "text": HELD_LEAD + WORKBENCH}
+        return
+    assert held["text"] == HELD_LEAD.strip() and [(item["code"], "step" in item) for item in held["approvals"]] == [
+        ("301355", True)]
+    assert c.decide("301355").json() == {"state": "running", "text": RUNNING, "card": "allowed"}
 
 
 def test_a_malformed_card_notice_flag_stops_relay_startup(responses_api):

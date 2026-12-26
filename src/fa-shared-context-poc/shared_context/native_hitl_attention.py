@@ -235,6 +235,37 @@ def read_team_attention(service, principal, *, cursor=None, limit=20, resolve_or
         observed_at=service._now())
 
 
+def turn_ahead(service, gateway, principal, original):
+    """``(item, turn)``: what the turn that ``original`` waits behind asks the owner, and that turn's receipt; Nones
+    when no such turn asks anything. A VM runs one turn at a time, so an ``accepted`` turn waits for the live one of its
+    Hosted session."""
+    if original.status != "accepted":
+        return None, None
+    cursor = None
+    while True:
+        # Every page: decided cards keep their rows until they expire, and the owner's own, which wait longest, are last.
+        page = read_team_attention(
+            service, principal, cursor=cursor, resolve_origin=lambda call: NativeHitlAttentionOrigin())
+        for entry in page.items:
+            call = attention_call(entry.item)
+            if call.agent_id != original.agent_id or call.request_id == original.request_id:
+                continue
+            if entry.item.type == "approval_required" and (
+                    service.read(principal, entry.item.approval.pending_id).pending.command.wait == "detached"):
+                continue  # its turn goes on by itself (ADR-0028 step 2)
+            try:
+                turn, _ = gateway.read(principal, NativeRead(request_id=call.request_id))
+            except Problem as error:
+                if error.status >= 500:
+                    raise
+                continue  # no turn to wait behind is readable there
+            if turn.hosted_session_id == original.hosted_session_id and turn.status in {"accepted", "started"}:
+                return entry.item, turn
+        cursor = page.next_cursor
+        if cursor is None:
+            return None, None
+
+
 def approval_code(pending_id):
     """Six digits derived from one approval card's ID: the handle a person types back (Teams relay), not a secret."""
     return "%06d" % (int(hashlib.sha256(pending_id.encode("utf-8")).hexdigest(), 16) % 1_000_000)

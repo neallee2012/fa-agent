@@ -1,7 +1,7 @@
 # CURRENT-STATE — FA 開工摘要
 
 > **非權威快照**；先讀 AGENTS 與本檔，再按需讀來源。[維護規範](../CONVENTIONS.md#8-current-state)：60行／UTF-8 8KiB內。
-> 2026-12-25（+08）；stage版本見[release.json](../../deploy/stage/release.json)。**第58版起存超過4個skill（或模板超8192 bytes、catalog超4096 bytes）後不能退回第57版前的image**（Neal 11-23同意）；56版起刪除後API不能退回56版前；73版起stage API不能退回73版前（卡片事件）。API只送v3、閘門武裝，GUARD="1"（不能關、不退版）。
+> 2026-12-26（+08）；stage版本見[release.json](../../deploy/stage/release.json)。**第58版起存超過4個skill（或模板超8192 bytes、catalog超4096 bytes）後不能退回第57版前的image**（Neal 11-23同意）；56版起刪除後API不能退回56版前；73版起stage API不能退回73版前（卡片事件）。API只送v3、閘門武裝，GUARD="1"（不能關、不退版）。
 > 本文不是操作批准；原資料、回條、unknown與費用上限以來源為準。
 
 ## 現在在哪
@@ -25,7 +25,7 @@
 | 批次 | 結果 |
 |---|---|
 | [ADR-0019 V1～V6](../progress.md#adr0019-v1-v6-1203) | dev跑完：V1、V2、V6過；V3、V4、V5部分通過（寫入入口取秘密沒真環境驗到；ARM runCommand進不了AKS）。跨RG磁碟沒被擋，Neal 12-04接受風險（[ADR](../adr/0019-owner-approved-remediation.md#known-risk-cross-rg-disk)）。 |
-| 客戶上線 | [手冊](../customer-onboarding.md)；public、[private](../progress.md#onboarding-private-1225)到結案都過；復原未跑。[第78版](../progress.md#release-78-1225)含relay已上stage，手機新卡片沒看過；[批准後回報](../progress.md#approved-reply-1225)、[回答停不下來](../progress.md#output-limit-1225)、[補訂閱](../progress.md#subscription-1225)、[瀏覽器逾時](../progress.md#tabs-1225)未部署 |
+| 客戶上線 | [手冊](../customer-onboarding.md)；public、[private](../progress.md#onboarding-private-1225)到結案都過；復原未跑。[第78版](../progress.md#release-78-1225)含relay、[第79版](../progress.md#release-79-1226)已上stage，手機新卡未看 |
 | 第44～64版 | [63～64](../progress.md#stage-v63-1202)；62模型分頁；61～50見[progress](../progress.md#stage-v50-1119)；[44、45](../progress.md#stage-v44-v45-1107)真人回合待Neal。 |
 
 ## 下一步

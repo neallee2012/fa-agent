@@ -26,10 +26,8 @@ from shared_context.native_result_notice import (
 )
 from shared_context.native_teams_reach import NOTIFY_RELAYS_ENV
 from shared_context.native_teams_relay import AGENTS_ENV, CHAT_PARTITION, ENABLED_ENV, install_teams_relay_routes
-from test_native_teams_relay import RELAY, STRANGER, complete, relay_case, rid
-from test_native_teams_relay_background import (
-    AGAIN, DENIED, HANDLED, RUNNING, notify_route, running_turn, tp_rows,
-)
+from test_native_teams_relay import RELAY, STRANGER, complete, decided_before, relay_case, rid
+from test_native_teams_relay_background import AGAIN, DENIED, RUNNING, notify_route, running_turn, tp_rows
 from test_native_responses_api import responses_api
 from test_native_turn_api import native_api
 from test_conversation_transfer_startup import synthetic_standing_v1
@@ -293,7 +291,7 @@ def test_n17_a_deny_in_teams_or_the_workbench_never_creates_a_result_notice(resu
     c.hitl.card("b" * 64, rid("act-9"), wait="background", status="deny")
     c.hitl.cards["b" * 64].decision = "deny"
     notify_route(c, "b" * 64)
-    assert allow(c, CODE_B, "act-3") == {"state": "failed", "text": HANDLED, "card": "denied"}
+    assert allow(c, CODE_B, "act-3") == decided_before("deny", "allow_once")
     assert c.decide(CODE_B, "deny", activity="act-4", reference=REFERENCE).json() == {"state": "done", "text": DENIED, "card": "denied", "card_only": True}
     assert hr_rows(c) == [] and c.results.claim(rid("act-9"), c.at()) == (None, 0)
 

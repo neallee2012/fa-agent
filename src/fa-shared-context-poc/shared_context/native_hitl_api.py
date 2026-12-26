@@ -73,6 +73,9 @@ def install_native_hitl_routes(app, composition, *, environ=None):
     service.detached_executor = getattr(owner, "detached_executor", None)
     if service.detached_executor is not None and owner is composition:
         service.detached_executor.hitl = service
+    # The same for the one that changes Teams cards; the owner composition's own service gets it from
+    # ``native_card_notice``, installed later.
+    service.card_updates = getattr(owner, "card_updates", None)
     from .native_routine_proposals import RoutineProposalDecisions
     proposals = RoutineProposalDecisions(service, composition, environ=environ)
     # An allow on a routine card saves that card's own definition, daily or interval, with the decision (``submit``).

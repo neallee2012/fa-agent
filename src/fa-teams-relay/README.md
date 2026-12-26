@@ -13,7 +13,7 @@
    dev 上只宣告 `activity` 的 agent 一直進不了 Running（E1），所以 agent 定義要同時宣告 `activity` 與 `invocations`。
 2. 先送一則「正在輸入」，之後由 SDK 的輸入中提示每 3 秒續送，直到回覆送出。個人聊天（且 SDK 的
    `streaming_response.is_streaming_channel` 為真；直接呼叫的 `expectReplies` 為假）改送串流的 informative 更新「助理正在處理這則訊息。」，
-   最終回覆帶 `streamInfo`（`streamType: final`、`streamId`）關掉同一個串流。SDK 一看到帶 `streamInfo` 的 activity 就停掉每 3 秒的
+   最終回覆（或先送出的 `ahead`，見第 6 項）帶 `streamInfo`（`streamType: final`、`streamId`）關掉同一個串流。SDK 一看到帶 `streamInfo` 的 activity 就停掉每 3 秒的
    輸入中提示，所以個人聊天等待時看到的是這行狀態。Teams 拒收這個 final（串流已被關掉：逾時或主人按停止）時，記
    `FA_RELAY_STREAM_CLOSED`，同一則改用一般訊息再送一次。回覆只有卡片時（見下面「一張卡」），由第一張 Teams 收下的卡片帶同樣的
    `streamInfo` 收尾，`text` 是空字串（2026-12-25；離線測試，還沒在 Teams 看過）。串流 activity 由 relay 自己送，不用 SDK 的 `StreamingResponse`：
@@ -81,7 +81,7 @@
      預算用完就停，不再立刻重試）；
      「處理中」卡片只試一次。`FA_RELAY_CARD_UPDATE_FAILED` 記 `error status retry_after attempt`，不記代碼或 ID。
      每次卡片寫入的結果記一行 `FA_RELAY_CARD_WRITE state=<allowed|denied|handled|expired|answered|stopped|unstopped|unconfirmed|working|again>
-     phase=<early|confirm|result_notice> ok=<True|False>`，結果通知補寫遇到意外例外時多一個 `error=<型別>`（不含 ID、代碼或網址）。
+     phase=<early|confirm|result_notice|elsewhere> ok=<True|False>`，結果通知補寫遇到意外例外時多一個 `error=<型別>`（不含 ID、代碼或網址）。
    - API 的背景結果通知（`kind=result`）送出成功（`sent`）後，relay 在背景把同一個對話裡已決定（已允許／已拒絕／已過期）
      但還沒確認寫入的卡片再寫一次決定後的樣子（最新的最多 5 張、每張試一次、失敗只記錄），成功就記成已確認，所以第二則結果通知不會再寫。
      這不改變 `/invocations` 的回答；卡片通知（`card_notice`）不做這件事；只寫 API 對那次按下給的決定，不寫「處理中」或按鈕。
@@ -90,7 +90,7 @@
      `update_activity`、Teams 實際的 `Retry-After` 值。這些都只有離線測試。
 5. 用 relay 自己的 managed identity 取 `BEHAVIOR_API_AUDIENCE` 的 token，`POST {BEHAVIOR_API_URL}/teams-relay/v1/turns`。
    同一則訊息每次送一樣的 body。個人聊天（`conversation.conversation_type` 為 `personal`）的每個請求都帶 header `X-FA-Relay-Ack: 1`，
-   告訴 API 這個 relay 會 ack，和 `X-FA-Relay-Steps: 1`，告訴 API 這個 relay 會自己畫出要批准的動作，以及 `X-FA-Relay-One-Card: 1`，告訴 API 這個 relay 的卡片自己把話說完（舊 API 會忽略它們）。群組、頻道，以及 Copilot 視窗的一對一（線上是 `groupChat`，E1）都不帶，API 就不記錄、
+   告訴 API 這個 relay 會 ack，和 `X-FA-Relay-Steps: 1`，告訴 API 這個 relay 會自己畫出要批准的動作，以及 `X-FA-Relay-One-Card: 1`，告訴 API 這個 relay 的卡片自己把話說完（舊 API 會忽略它們）。個人聊天的一般訊息在某次輪詢確定收下它之前，另帶 `X-FA-Relay-Ahead: 1`，見第 6 項。群組、頻道，以及 Copilot 視窗的一對一（線上是 `groupChat`，E1）都不帶，API 就不記錄、
    不附加先前的回覆。訊息進哪段 FA 對話由 API 決定：個人聊天在告警結果或提問卡之後 30 分鐘內打的字（提問卡從送出起算到 `answer_by` 後 30 分鐘），接在那次告警的對話
    （ADR-0020 補充 `alert-follow`）；relay 不用改。
    `/turns` 的請求在 Teams 有給時區時另帶 header `X-FA-Time-Zone`：先取 activity 的 `localTimezone`，沒有就取 `clientInfo` 的
@@ -101,11 +101,15 @@
    `FA_RELAY_NO_REFERENCE`，訊息照送。這是 body 欄位，舊 API 會回 422，所以 API 部署了 ADR-0020 第二片之後才可以開。API 要退回第二片之前，也要先關這個旗標。
 6. 約每 3 秒再送一次，直到 `state` 是 `done`、`needs_approval`、`busy`、`refused`、`failed`，把 API 的 `text` 用 `send_activity`
    送進這段 Teams 對話。API 回 4xx 就回「暫時無法確認助理有沒有收到；請先到工作台查看，再決定要不要重傳。」不再送；5xx 或連線錯誤照常再試。
+   `running` 回覆帶 `ahead` 時（這則排在另一段對話的回合後面，而那個回合在等主人；
+   [ADR-0020 補充](../../docs/adr/0020-pending-card-notify.md#held-card)），馬上送出它的文字和卡片，再繼續輪詢；
+   狀態行到此結束，這則自己的回覆之後另外送一則。送不出去只記 log（文字是 `FA_RELAY_AHEAD_FAILED`），不影響這則的回覆。
+   測試在 `tests/fa_teams_relay/test_teams_relay_ahead.py`。
    最終回覆帶 `confirm` 時，**送出成功後**打 `POST {BEHAVIOR_API_URL}/teams-relay/v1/acks`（`chat_id`、`user_oid`、
    `request_ids`＝`confirm`，最多等 5 秒）；送出失敗就不 ack，那些回覆留著給下一則。
 7. 等待上限 280 秒。E1 量到 relay session 在呼叫端關掉請求（約 25 秒）後約 317 秒停，回覆最晚要在收到訊息後約 342 秒內送出；
    Neal 2026-12-02 接受約 280 秒。超過時曾收到 2xx `running` 就回 API 最後一次給的 `running` 文字（新版 API：「助理還在做；做完後，
-   回覆會附在你下一則訊息的回覆前面，也可以先到工作台看。」），一次 2xx 都沒有就回「暫時無法確認…」，不自動重送。回合本身照常跑完。
+   回覆會附在你下一則訊息的回覆前面，也可以先到工作台看。」；排在等主人的回合後面時是「這則還沒開始做…」），一次 2xx 都沒有就回「暫時無法確認…」，不自動重送。回合本身照常跑完。
 8. 每則訊息印一行 `FA_RELAY_TIMING activity=<sha256(activity.id) 前 12 碼> received_ms=… first_feedback_ms=… api_final_ms=… sent_ms=…
    attachments=…`（epoch 毫秒；送不出的欄位是 `-`），給效能驗收用。同一行也寫進 logging：App Insights 只收 logging、不收 stdout，
    查 `traces | where cloud_RoleName == "<relay agent 名稱>" and message startswith "FA_RELAY_TIMING"`（記得加 `--offset`）。relay 不知道自己的 oid，所以記 activity 的雜湊，不記 `tr-` RID。
@@ -195,7 +199,7 @@ relay 送一張卡，畫法和上面的提問卡相同（`question_card`）：�
    `FA_RELAY_NOTIFY_REFUSED caller=<sha256(user_id) 前 12 碼>`。旗標值預定是 API managed identity 的 principal oid；
    **平台對 managed identity 呼叫者放進 `user_id` 的值在 dev 還沒讀過（N8）**，所以 dev 第一次呼叫要比對這行的雜湊，
    確認是 oid 再開。
-2. body 只收三種形狀（提問卡見上面），多一個欄位、少一個必填欄位、型別不對（數字不收字串）都回 422、不送。`subject`、`explanation`、`steps` 是 2026-12-24 加的，API 從舊 relay 收到 422 時會改送沒有這些欄位的寫法：
+2. body 只收四種形狀（提問卡見上面），多一個欄位、少一個必填欄位、型別不對（數字不收字串）都回 422、不送。`subject`、`explanation`、`steps` 是 2026-12-24 加的，API 從舊 relay 收到 422 時會改送沒有這些欄位的寫法：
    - `{"kind": "card_notice", "reference", "cards", "more", "workbench_url"?}`：`cards` 最多 5 張，每張
      `{"code"（6 位數字）, "tool", "target", "arguments"（JSON 物件）, "minutes_left"（分鐘數）, "subject"?, "explanation"?}`；`more` 是這則訊息放不下、
      要到工作台看的張數。`cards` 空而 `more` 是 0 也回 422。`workbench_url` 只收 `https://`。
@@ -204,6 +208,9 @@ relay 送一張卡，畫法和上面的提問卡相同（`question_card`）：�
      每個是上面那張卡的欄位去掉 `code` 與 `minutes_left`，加上選填的 `uncertain`（不確定有沒有執行）；這種結果送成一張卡，見第 3 點最後。回覆與結果裡，粗體標記內側是標點、外側緊接文字時
      （`**9:10（台北時間）**整理`），Markdown 不會把 `**` 當粗體；relay 在外側補一個髮絲空格（U+200A）讓它生效。程式碼（圍欄與
      反引號內）、可能是算式的 `**`（兩側都是 ASCII，或整行對不成對），以及列出批准卡的回覆（要照原樣顯示會執行什麼）都不動。
+   - `{"kind": "card_update", "reference", "message", "code", "state", "text"?, "tool", "target", "arguments", "subject"?, "explanation"?}`（2026-12-26）：
+     card_notice 送出的一張卡在別處決定或過期了，把 Teams 訊息 `message` 換成結果、沒有按鈕；`state` 是 `allowed`、`denied`、`handled` 或 `expired`，`text` 是卡片開頭要寫的話，沒有時用該狀態固定的那一行。
+     內容放不下時只留工具名。照決定後的卡片更新重試，整次最多 60 秒；Teams 收下回 `sent`，否則回 `failed`，由 API 再叫。記 `FA_RELAY_CARD_WRITE phase=elsewhere`。
    - `reference` 是第二片送給 API 的形狀，一個欄位都不能多：
      `{"serviceUrl", "bot": {"id"}, "conversation": {"id", "tenantId", "conversationType": "personal"}}`。relay 補上
      `channelId: "msteams"`，組成 SDK 的 conversation reference。
@@ -246,7 +253,7 @@ relay 送一張卡，畫法和上面的提問卡相同（`question_card`）：�
    `on_turn_error`，預設會把「Exception caught : …」送進同一段聊天、而且正常返回，沒接住的話送失敗也會被當成送出。
 5. Teams 回 429、412、502、504 時在同一次請求內再試，最多 3 次，間隔 0.25、0.5、1 秒各乘 1～2 倍的隨機抖動（合計最多 3.5 秒）。整次送出（含重試與按鈕卡片）最多 60 秒，文字沒送出就回 `failed`；文字送出後，按鈕卡片另有最多 15 秒（不超過 60 秒上限），遇到 `blocked` 就停，到期或失敗仍回 `sent`，所以不會和 API 120 秒租約後的下一次喚醒重疊；API 呼叫 relay 的逾時要大於 60 秒。Teams 已收下訊息、之後 SDK 關連線才出錯時仍回 `sent`，避免 API 重送。
    回 403 而且錯誤 body 的 `code` 或 `subCode`（頂層或 `error` 底下）是 `MessageWritesBlocked` 或 `ForbiddenOperationException`
-   時回 `{"state": "blocked"}`，不重試；Teams 實際把它放在哪個欄位 dev 還沒看過（N6）。送出成功回 `{"state": "sent"}`；其他錯誤
+   時回 `{"state": "blocked"}`，不重試；Teams 實際把它放在哪個欄位 dev 還沒看過（N6）。送出成功回 `{"state": "sent"}`，card_notice 另附 `messages`（每張卡有按鈕的那則 Teams 訊息 ID，依 `cards` 的順序，沒有就是 null；全都沒有時不附這個欄位）；其他錯誤
    （含其他 403、重試用完、token 或網路錯誤）回 `{"state": "failed"}`，由 API 的 120 秒租約決定要不要再叫一次。
 6. 送出的呼叫記一行 `FA_RELAY_NOTIFY kind=… state=… attempts=… status=… buttons=送出/要送`（Teams 的 HTTP 狀態碼，成功或沒有狀態碼時是 `-`；
    `buttons` 是文字形式的按鈕卡片數），最後的 `whole=` 是整張送到的卡數；
@@ -268,6 +275,7 @@ API 端要設 `FA_TEAMS_RELAY_ENABLED=1` 和 `FA_TEAMS_RELAY_AGENTS`（見
 `tests/fa_teams_relay/test_teams_relay_notify.py`：同一個 ASGI app 的 `/invocations`，走 SDK 真的 `continue_conversation`；
 只換掉 adapter 的 client factory（記下 continuation 與 app id）和 `send_activities`（記下送出內容，或丟 Bot Connector 的
 `aiohttp.ClientResponseError`），sleep 可注入。
+`tests/fa_teams_relay/test_teams_relay_card_update.py`：同一套，加上換掉 adapter 的 `update_activity`，看決定後的卡片改在哪一則、寫什麼。
 要用 relay 的釘版套件加 pytest 跑（CI 不跑這個資料夾）：
 
 ```powershell

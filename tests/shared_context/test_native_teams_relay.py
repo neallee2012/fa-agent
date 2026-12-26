@@ -71,6 +71,12 @@ class FakeHitl:
             SimpleNamespace(type="connect_required", created_at=ASKED, expires_at=EXPIRES)
             for wait in self.waits if wait == "consent"))
 
+    def team_attention(self):
+        """The Team's open approval cards, as ``read_team_attention`` lists them."""
+        return SimpleNamespace(next_cursor=None, items=[SimpleNamespace(item=SimpleNamespace(
+            type="approval_required", approval=SimpleNamespace(pending_id=card.pid, call=card.call)))
+            for card in self.cards.values() if card.status == "pending" and not card.expired])
+
     def read(self, principal, pid):
         card = self.cards[pid]
         return SimpleNamespace(
@@ -78,7 +84,7 @@ class FakeHitl:
             pending=SimpleNamespace(command=SimpleNamespace(wait=card.wait, explanation=card.explanation, action=SimpleNamespace(
                 category=card.category, tool="shell", target=card.target, arguments=card.arguments))),
             status=card.status, expired=card.expired, turn_closed=card.turn_closed,
-            wait_ended=card.turn_closed and ENDS_WITH_TURN[card.wait],
+            authorization=None, wait_ended=card.turn_closed and ENDS_WITH_TURN[card.wait],
             decision=None if card.decision is None else card.command or SimpleNamespace(choice=card.decision))
 
     def rules(self, principal):
@@ -111,6 +117,8 @@ def relay_case(env, signing_key, monkeypatch, environ=None, real=False):
         env.case.client.app.state.routine_proposals = None
         monkeypatch.setattr("shared_context.native_teams_relay.find_approval_ids", lambda service, principal, code: [
             pid for pid in service.cards if service.collide or approval_code(pid) == code])
+        monkeypatch.setattr("shared_context.native_hitl_attention.read_team_attention",
+                            lambda service, principal, *, cursor, resolve_origin: service.team_attention())
     if environ is None:
         environ = {ENABLED_ENV: "1", AGENTS_ENV: json.dumps({RELAY: env.case.remote.target.agent_id})}
     now = [1_800_000_000]
@@ -124,7 +132,8 @@ def relay_case(env, signing_key, monkeypatch, environ=None, real=False):
         # A relay older than catch-up sends no acknowledgement header (this module's default); see the catch-up tests.
         headers = {"Authorization": "Bearer " + signed, **({"X-FA-Relay-Ack": "1"} if fixture.acks else {}),
                    **({"X-FA-Relay-Steps": "1"} if fixture.steps else {}),
-                   **({"X-FA-Relay-One-Card": "1"} if fixture.one_card else {})}
+                   **({"X-FA-Relay-One-Card": "1"} if fixture.one_card else {}),
+                   **({"X-FA-Relay-Ahead": "1"} if fixture.ahead else {})}
         return env.case.client.post(path, json=body, headers=headers)
 
     def post(activity="act-1", text="今天的待辦？", *, chat="conv_teams_a", user=owner, oid=RELAY, delegated=False,
@@ -149,7 +158,7 @@ def relay_case(env, signing_key, monkeypatch, environ=None, real=False):
 
     fixture = SimpleNamespace(env=env, records=records, post=post, decide=decide, ack=ack, reset=reset, owner=owner,
                               waits=waits, seen=seen, hitl=hitl, now=now, acks=False, steps=False,
-                              one_card=False)
+                              one_card=False, ahead=False)
     return fixture
 
 
@@ -521,13 +530,17 @@ def test_a_second_message_still_waits_while_the_first_is_not_confirmed_as_sent(r
     assert rid("act-1") not in env.case.remote.records
 
 
-def test_a_second_message_behind_a_turn_waiting_for_the_owner_answers_at_once_and_is_not_sent(relay):
+def holding(relay):
+    """Message act-0's turn runs and holds the chat's conversation, so the next message is not sent."""
     relay.env.state["response_failure"] = 409
     assert relay.post("act-0", "先做這個").json()["state"] == "running"
     relay.env.state.update(response_failure=None, holder=rid("act-0"))
+
+
+def test_a_second_message_behind_a_turn_waiting_for_the_owner_answers_at_once_and_is_not_sent(relay):
+    holding(relay)
     relay.waits.append("question")
-    reply = relay.post("act-1").json()
-    assert reply["state"] == "busy" and reply["text"].startswith("這則沒有送出：助理在台北時間 01-14 08:00 問了你下面的問題")
+    assert relay.post("act-1").json() == {"state": "needs_approval", "text": HELD_LEAD + QUESTION}
     assert rid("act-1") not in relay.env.case.remote.records
     # The owner answers in the workbench and sends again: the unsent message holds no one.
     complete(relay.env, rid("act-0"), "好。")
@@ -564,21 +577,27 @@ def between_receipt_and_slot(env, activity, inflight):
     return lambda: env.case.remote.records.update({rid(activity): admitted})
 
 
-HELD_CARD = ("這則沒有送出：助理在台北時間 01-14 08:00 {what}，還在等你處理。處理前，助理的其他工作（包括告警）都排在後面；"
-             "沒處理的話，{it}會在台北時間 01-15 08:00 過期。處理完再傳一次這則。\n\n")
+# Neal 2026-12-25: a message held behind something that waits for the owner says so, then shows that again.
+HELD_LEAD = "這則還沒送出，請先處理下面的事，再傳一次。在那之前，助理的其他工作（包括告警）都會等著。\n\n"
 
 
-def test_a_message_held_behind_an_approval_card_names_it_and_its_code_then_clears_it(relay):
-    relay.env.state["response_failure"] = 409
-    assert relay.post("act-0", "先做這個").json()["state"] == "running"
-    relay.env.state.update(response_failure=None, holder=rid("act-0"))
+def test_a_message_held_behind_an_approval_card_shows_it_again_and_its_code_then_clears_it(relay):
+    """A relay that shows no buttons (a group chat) keeps the typed commands; the button tests have the others."""
+    holding(relay)
     relay.hitl.card("a" * 64, rid("act-0"))
-    reply = relay.post("act-1").json()
-    assert reply == {"state": "busy", "text": HELD_CARD.format(what="有一步要你批准", it="這一步") + (
-        "這一步需要你批准（shell）。允許請回覆「允許 301355」，拒絕請回覆「拒絕 301355」；也可以到工作台處理。")}
+    own, held = relay.post("act-0", "先做這個").json(), relay.post("act-1").json()
+    assert "允許請回覆「允許 301355」" in own["text"] and held == {**own, "text": HELD_LEAD + own["text"]}
     assert rid("act-1") not in relay.env.case.remote.records
     # What the reply says works from this chat: the code decides the holder's card.
     assert relay.decide("301355").json()["state"] != "failed" and relay.hitl.cards["a" * 64].decision == "allow_once"
+
+
+def test_a_notice_goes_above_a_held_messages_words_which_speak_of_what_is_right_below_them(relay, monkeypatch):
+    store, target = switched(relay, monkeypatch)
+    store._update(target.agent_id, lambda current: current.model_copy(update={"switch_notice": "rolled_back"}))
+    holding(relay)
+    relay.waits.append("question")
+    assert relay.post().json()["text"] == ROLLED_BACK + "\n\n" + HELD_LEAD + QUESTION
 
 
 def test_a_message_held_behind_a_card_only_its_notice_shows_points_to_the_workbench(
@@ -587,36 +606,48 @@ def test_a_message_held_behind_a_card_only_its_notice_shows_points_to_the_workbe
     relay = relay_case(responses_api, signing_key, monkeypatch, environ={
         ENABLED_ENV: "1", AGENTS_ENV: json.dumps({RELAY: responses_api.case.remote.target.agent_id}),
         CARD_NOTICE_ENV: "1"})
-    relay.env.state["response_failure"] = 409
-    assert relay.post("act-0", "先做這個").json()["state"] == "running"
-    relay.env.state.update(response_failure=None, holder=rid("act-0"))
+    holding(relay)
     relay.hitl.card("a" * 64, rid("act-0"), wait="background")
-    assert relay.post("act-1").json() == {"state": "busy", "text": HELD_CARD.format(
-        what="有一步要你批准", it="這一步") + "這一步需要你批准，請到工作台處理。"}
+    assert relay.post("act-1").json() == {"state": "needs_approval", "text": HELD_LEAD + "這一步需要你批准，請到工作台處理。"}
 
 
 def test_a_message_held_behind_an_unreadable_approval_card_points_to_the_workbench(relay, monkeypatch):
-    relay.env.state["response_failure"] = 409
-    assert relay.post("act-0", "先做這個").json()["state"] == "running"
-    relay.env.state.update(response_failure=None, holder=rid("act-0"))
+    holding(relay)
     relay.hitl.card("a" * 64, rid("act-0"))
 
     def unreadable(principal, pid):
         raise Problem(503, "HITL_UNAVAILABLE", "store down")
 
     monkeypatch.setattr(relay.hitl, "read", unreadable)
-    assert relay.post("act-1").json() == {"state": "busy", "text": HELD_CARD.format(
-        what="有一步要你批准", it="這一步") + "這一步需要你批准，請到工作台處理。"}
+    assert relay.post("act-1").json() == {"state": "needs_approval", "text": HELD_LEAD + "這一步需要你批准，請到工作台處理。"}
 
 
 def test_a_message_held_behind_a_connect_card_names_it_and_the_workbench(relay):
-    relay.env.state["response_failure"] = 409
-    assert relay.post("act-0", "先做這個").json()["state"] == "running"
-    relay.env.state.update(response_failure=None, holder=rid("act-0"))
+    holding(relay)
     relay.waits.append("consent")
-    assert relay.post("act-1").json() == {"state": "busy", "text": HELD_CARD.format(
-        what="要你完成連線", it="連線要求") + "助理要用的服務還沒連線。請到工作台完成連線，結果也會在那裡。"}
+    assert relay.post("act-1").json() == {
+        "state": "needs_approval", "text": HELD_LEAD + "助理要用的服務還沒連線。請到工作台完成連線，結果也會在那裡。"}
     assert rid("act-1") not in relay.env.case.remote.records
+
+
+def test_a_message_behind_a_turn_that_does_not_wait_for_its_card_waits_for_the_turn(relay):
+    """An alert's or a routine's turn goes on after its detached card (ADR-0028 step 2), but not after a question."""
+    holding(relay)
+    relay.hitl.card("a" * 64, rid("act-0"), wait="detached")
+    assert relay.post("act-1").json() == HELD
+    relay.waits.append("question")
+    assert relay.post("act-1").json() == {"state": "needs_approval", "text": HELD_LEAD + QUESTION}
+
+
+@pytest.mark.parametrize("kind", ["pending", "questions"])
+def test_a_message_behind_what_the_owner_just_decided_waits_for_the_turn(relay, kind):
+    holding(relay)
+    if kind == "questions":
+        relay.waits.append("question")
+    else:
+        relay.hitl.card("a" * 64, rid("act-0"))
+    answered_after_one_read(relay.hitl, kind)
+    assert relay.post("act-1").json() == HELD
 
 
 def test_a_second_message_before_the_first_is_admitted_waits_and_both_complete_in_order(relay, monkeypatch):
@@ -826,8 +857,11 @@ WORKBENCH = "這一步需要你批准，請到工作台處理，批准後結果�
 NO_CARD = "找不到對應的批准卡，可能已經處理過或過期了。還在等你批准的，請到工作台看。"
 
 
+QUESTION = "助理有問題要問你：\n\n要看最近 1 小時還是 24 小時？\n\n- 1 小時\n- 24 小時\n\n請到工作台回答，結果會在工作台。"
+
+
 @pytest.mark.parametrize("kind,text", [
-    ("question", "助理有問題要問你：\n\n要看最近 1 小時還是 24 小時？\n\n- 1 小時\n- 24 小時\n\n請到工作台回答，結果會在工作台。"),
+    ("question", QUESTION),
     ("consent", "助理要用的服務還沒連線。請到工作台完成連線，結果也會在那裡。")])
 def test_a_question_shows_its_text_and_choices_and_a_connect_card_points_to_the_workbench(relay, kind, text):
     relay.waits.append(kind)
@@ -838,16 +872,16 @@ def test_a_question_shows_its_text_and_choices_and_a_connect_card_points_to_the_
     assert relay.post().json()["state"] == "running"
 
 
-def answered_after_one_read(hitl):
-    """The question is answered or expires right after the first read of it on each turn."""
-    questions, reads = hitl.questions, []
+def answered_after_one_read(hitl, kind="questions"):
+    """The question (``pending``: the approval) is answered or expires right after the first read of it on each turn."""
+    open_items, reads = getattr(hitl, kind), []
 
     def read(principal, query):
         reads.append(query.turn.request_id)
-        found = questions(principal, query)
+        found = open_items(principal, query)
         return found if reads.count(query.turn.request_id) == 1 else SimpleNamespace(attention=())
 
-    hitl.questions = read
+    setattr(hitl, kind, read)
 
 
 def test_a_question_gone_between_two_reads_shows_the_running_text(relay):
@@ -1021,6 +1055,20 @@ def test_a_teams_allow_with_routine_proposals_off_records_nothing(routine_relay,
     assert routine_decision(relay) is None
 
 
+# Neal 2026-12-25: a press or a command on a step already decided says what was decided, by (saved, chosen now).
+BEFORE = {
+    ("allow_once", "allow_once"): "你之前已經允許這一步了。",
+    ("allow_once", "deny"): "你之前已經允許這一步了，這次的「拒絕」沒有生效。做到哪裡，請到工作台看。",
+    ("deny", "deny"): "你之前已經拒絕這一步了。",
+    ("deny", "allow_once"): "你之前已經拒絕這一步了，這次的「允許」沒有生效。還需要的話，請在這裡寫出要做什麼。",
+}
+
+
+def decided_before(saved, now):
+    return {"state": "failed", "text": BEFORE[saved, now], "card": "denied" if saved == "deny" else "allowed",
+            "card_only": True}
+
+
 @pytest.fixture
 def waiting(relay):
     """One Teams message whose turn is running and waits on card a (code 301355)."""
@@ -1066,7 +1114,7 @@ def test_the_same_decision_twice_is_the_same_success_not_a_conflict(waiting):
     Problem(409, "NATIVE_HITL_ALREADY_AUTHORIZED", "synthetic: already crossed its authorization point")])
 @pytest.mark.parametrize("winner,reply", [
     ("allow_once", {"state": "running", "text": "助理還在做，做完的結果會在工作台。", "card": "allowed"}),
-    ("deny", {"state": "failed", "text": "這張卡已經處理過了。", "card": "denied"})])
+    ("deny", decided_before("deny", "allow_once"))])
 def test_a_lost_write_race_answers_from_the_saved_state(waiting, monkeypatch, error, winner, reply):
     relay, card = waiting, waiting.hitl.cards["a" * 64]
 
@@ -1102,14 +1150,14 @@ def test_a_decided_card_that_hosted_later_closed_keeps_answering_its_saved_choic
     assert relay.decide("301355").status_code == 200
     card.status = closed
     assert relay.decide("301355").json() == {"state": "running", "text": "助理還在做，做完的結果會在工作台。", "card": "allowed"}
-    assert relay.decide("301355", "deny").json() == {"state": "failed", "text": "這張卡已經處理過了。", "card": "allowed"}
+    assert relay.decide("301355", "deny").json() == decided_before("allow_once", "deny")
     assert len(relay.hitl.submitted) == 1
 
 
 @pytest.mark.parametrize("closed,text,card", [
-    ("interrupted", "這張卡已經過期，沒有生效。還需要的話，請在這裡寫出要做什麼。", "expired"),
+    ("interrupted", "這張卡已經關閉，這一步沒有執行。還需要的話，請在這裡寫出要做什麼。", "expired"),
     ("effect_unknown", "這張卡已經處理過了。", "handled")])
-def test_an_undecided_closed_card_is_expired_unless_a_rule_already_ran_it(waiting, closed, text, card):
+def test_an_undecided_closed_card_is_closed_unless_a_rule_already_ran_it(waiting, closed, text, card):
     waiting.hitl.cards["a" * 64].status = closed
     assert waiting.decide("301355").json() == {"state": "failed", "text": text, "card": card, "card_only": True}
     assert waiting.hitl.submitted == []
@@ -1119,7 +1167,7 @@ def test_a_workbench_allow_by_rule_answers_a_teams_allow_with_the_original_turn(
     card = waiting.hitl.cards["a" * 64]
     card.status, card.decision = "allow", "allow_rule"
     assert waiting.decide("301355").json() == {"state": "running", "text": "助理還在做，做完的結果會在工作台。", "card": "allowed"}
-    assert waiting.decide("301355", "deny").json() == {"state": "failed", "text": "這張卡已經處理過了。", "card": "allowed"}
+    assert waiting.decide("301355", "deny").json() == decided_before("allow_once", "deny")
     assert waiting.hitl.submitted == []
 
 
@@ -1127,8 +1175,7 @@ def test_a_workbench_allow_by_rule_answers_a_teams_allow_with_the_original_turn(
 def test_the_opposite_choice_on_a_decided_card_is_handled_and_shows_the_saved_choice(waiting, first, second):
     relay = waiting
     assert relay.decide("301355", first).status_code == 200
-    saved = "allowed" if first == "allow_once" else "denied"
-    assert relay.decide("301355", second).json() == {"state": "failed", "text": "這張卡已經處理過了。", "card": saved}
+    assert relay.decide("301355", second).json() == decided_before(first, second)
     assert len(relay.hitl.submitted) == 1
 
 

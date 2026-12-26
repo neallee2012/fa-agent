@@ -97,6 +97,18 @@ class CardNotice(WireModel):
         return self
 
 
+class NoticeMessage(WireModel):
+    """The Teams message a sent notice's card is on, so the API can have it changed once the card is decided somewhere
+    else or expires (``native_card_update``). A row of its own: an API from before it refuses a ``CardNotice`` with
+    more fields."""
+
+    kind: Literal["fa_card_notice_message"] = "fa_card_notice_message"
+    pending_id: Digest
+    agent_id: Identifier
+    message: Annotated[str, Field(min_length=1, max_length=1024)]
+    state: Literal["open", "done", "gave_up"] = "open"
+
+
 class CardNoticeReport(WireModel):
     pending_id: Digest
 
@@ -109,6 +121,10 @@ class CardNoticeReply(WireModel):
 def notice_key(pending_id):
     """``hn-`` + 40 hex: one per card, no time in it, so a resent report never names another row."""
     return "hn-" + hashlib.sha256(pending_id.encode("utf-8")).hexdigest()[:40]
+
+
+def message_key(pending_id):
+    return "hm-" + hashlib.sha256(pending_id.encode("utf-8")).hexdigest()[:40]
 
 
 class NoticeCard(RelayStep):
@@ -132,6 +148,9 @@ class RelayOutcome(WireModel):
     # Only ``state`` decides; a reply that also names, say, Teams' subCode is still that state.
     model_config = ConfigDict(**{**WireModel.model_config, "extra": "ignore"})
     state: Literal["sent", "blocked", "failed"]
+    # Teams' ID of each card's message, in the order the notice has the cards; read leniently (``NoticeMessage``
+    # checks one), since a message was sent whatever this holds. An older relay gives none.
+    messages: JsonValue = None
 
 
 # The relay's wording (src/fa-teams-relay/main.py, NOTICE_* and ``visible``), copied so the API measures the exact
@@ -218,18 +237,22 @@ class NotifyRelayClient:
             return None
         return token
 
-    def send(self, url, body: WireModel, token, *, label="FA_CARD_NOTICE_RELAY", older=lambda: None):
-        """The relay's ``state`` for ``body`` (a card notice or a result); None when the outcome is unknown, so the
-        claim waits for its lease. ``label`` names the flow in the log line of each call. ``older()``: the body for a
-        relay from before a field of ``body``, or None. Such a relay answers 422 before it sends anything, so the one
-        more call never shows a message twice."""
-        status, state = self._post(url, body, token, label)
+    def send(self, url, body: WireModel, token, **options):
+        """The relay's ``state`` for ``body``; None when the outcome is unknown, so the claim waits for its lease."""
+        outcome = self.ask(url, body, token, **options)
+        return None if outcome is None else outcome.state
+
+    def ask(self, url, body: WireModel, token, *, label="FA_CARD_NOTICE_RELAY", older=lambda: None):
+        """The relay's ``RelayOutcome`` for ``body``, or None when it is unknown. ``label`` names the flow in the log line
+        of each call. ``older()``: the body for a relay from before a field of ``body``, or None. Such a relay answers
+        422 before it sends anything, so the one more call never shows a message twice."""
+        status, outcome = self._post(url, body, token, label)
         if status == 422 and (body := older()) is not None:
-            _, state = self._post(url, body, token, label)
-        return state
+            _, outcome = self._post(url, body, token, label)
+        return outcome
 
     def _post(self, url, body, token, label):
-        """``(HTTP status, state)``, each None when unknown."""
+        """``(HTTP status, RelayOutcome)``, each None when unknown."""
         transport = self.transport or httpx.HTTPTransport(retries=0, verify=ssl.create_default_context())
         try:
             with httpx.Client(transport=transport, timeout=RELAY_TIMEOUT, follow_redirects=False,
@@ -241,11 +264,11 @@ class NotifyRelayClient:
             log.warning("%s outcome=unknown error=%s", label, type(error).__name__)
             return None, None
         try:
-            state = RelayOutcome.model_validate_json(response.content).state if response.status_code == 200 else None
+            outcome = RelayOutcome.model_validate_json(response.content) if response.status_code == 200 else None
         except ValueError:
-            state = None
-        log.warning("%s status=%d state=%s", label, response.status_code, state)
-        return response.status_code, state
+            outcome = None
+        log.warning("%s status=%d state=%s", label, response.status_code, None if outcome is None else outcome.state)
+        return response.status_code, outcome
 
 
 class CardNotices:
@@ -442,7 +465,8 @@ class CardNotices:
                     return None
                 return notice.model_copy(update={"cards": plain})
 
-            state = self.sender.send(relay.invocations_url, notice, token, older=older)
+            outcome = self.sender.ask(relay.invocations_url, notice, token, older=older)
+            state = None if outcome is None else outcome.state
             log.warning("FA_CARD_NOTICE_WOKE agent_id=%s cards=%d shown=%d state=%s", agent_id, len(cards),
                         len(shown), state)
             for card_id, claim in claims.items():
@@ -455,12 +479,29 @@ class CardNotices:
                         self._give_up(principal, card_id, claim, "blocked")
                 except Problem as error:
                     log.warning("FA_CARD_NOTICE_UNSETTLED code=%s", error.body["error"]["code"])
+            if state == "sent" and isinstance(outcome.messages, list):
+                self._keep([item for item in views if item.pending.pending_id in shown], outcome.messages)
         except Problem as error:
             # The row stays sending; its lease lets the waiting Hosted's next report claim it again.
             log.warning("FA_CARD_NOTICE_UNSETTLED code=%s", error.body["error"]["code"])
         except Exception as error:  # the type only: a validation error's text would quote the card's arguments
             log.warning("FA_CARD_NOTICE_UNSETTLED code=%s", type(error).__name__)
 
+
+    def _keep(self, views, messages):
+        """Where Teams has each card, for ``native_card_update``. Best effort: without it a card stays as it was sent,
+        and a press of it still says what became of the step."""
+        for view, message in zip(views, messages):
+            pending = view.pending
+            try:
+                row = NoticeMessage(pending_id=pending.pending_id, agent_id=pending.command.action.call.agent_id,
+                                    message=message)
+                self.records.create(CHAT_PARTITION.format(tenant=pending.tenant_id, team=pending.team_id),
+                                    message_key(pending.pending_id), row.model_dump(mode="json"))
+                if self.hitl.card_updates is not None:  # decided while the relay was still sending it
+                    self.hitl.card_updates.changed(pending.pending_id)
+            except Exception as error:  # the type only: a validation error's text would quote what the relay sent
+                log.warning("FA_CARD_MESSAGE_UNSAVED error=%s", type(error).__name__)
 
     def announce(self, principal, pid):
         """ADR-0028 step 2: claim and send a detached card's notice right after ``/pending`` saved it, or its
@@ -505,6 +546,10 @@ def install_card_notice_routes(app, composition, *, environ=None, records=None, 
     service = CardNotices(hitl, records, relays=relays, sender=sender, workbench=workbench_url(environ))
     # native_hitl_api's /pending, installed earlier, finds it here when a detached card is created.
     app.state.card_notices = service
+    if relays:
+        from .native_card_update import CardUpdates
+        # On the composition for the registered Agents' apps, whose own HITL services take it from there.
+        hitl.card_updates = composition.card_updates = CardUpdates(service)
     identity = _principal_dependency(composition.verifier)
 
     @app.post(NATIVE_HITL_PREFIX + CARD_NOTICE_PATH)

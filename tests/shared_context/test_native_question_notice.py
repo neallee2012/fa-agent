@@ -39,7 +39,6 @@ from test_native_routine_hitl import routine_gate
 
 PATH = NATIVE_HITL_PREFIX + "/question-notices"
 ANSWERED = RelayReply(state="done", text="已送出你的回答，助理會接著做。", card="answered", card_only=True)
-HANDLED = RelayReply(state="failed", text="這張卡已經處理過了。", card="handled", card_only=True)
 EXPIRED = RelayReply(state="failed", text="這張卡已經過期，沒有生效。還需要的話，請在這裡寫出要做什麼。", card="expired", card_only=True)
 GONE = RelayReply(state="failed", text="找不到這張卡對應的問題，請到工作台查看。")
 
@@ -320,6 +319,12 @@ def saved(c):
     return NativeHitlQuestionReadback.model_validate_json(read_question(c, c.qid).content).answer
 
 
+def answered_before(answer):
+    """Neal 2026-12-25: a press on a question already answered says what the answer was."""
+    return RelayReply(state="failed", text=f"你之前已經回答過這個問題了，這次沒有再送出。當時的回答：「{answer}」。",
+                      card="handled", card_only=True)
+
+
 def test_the_owner_s_press_is_written_once_as_the_owner_s_answer(sent):
     c = sent
     press = relay(c)
@@ -328,13 +333,13 @@ def test_the_owner_s_press_is_written_once_as_the_owner_s_answer(sent):
     assert (first.answer, first.was_freeform) == ("blue", False)
     assert press() == ANSWERED
     assert saved(c) == first
-    assert press("1") == HANDLED
-    assert press("other", "my own words") == HANDLED
+    assert press("1") == answered_before("blue")
+    assert press("other", "my own words") == answered_before("blue")
     assert saved(c) == first
     assert c.app.state.native_hitl.rules(c.owner).revision == 0
     # Once its turn has ended a repeat still reads the saved answer; it is never told the card expired.
     assert post(c, "/end", NativeHitlEnd(request_id="end-one", turn=TURN), c.agent).status_code == 200
-    assert press() == ANSWERED and press("1") == HANDLED
+    assert press() == ANSWERED and press("1") == answered_before("blue")
 
 
 def test_an_own_reply_is_written_stripped_and_only_where_the_question_allows_one(sent):
@@ -356,7 +361,7 @@ def test_a_card_that_says_it_all_says_which_answer_was_sent_on_one_short_line(se
     """Neal 2026-12-25: the pressed card showed only that some answer was sent."""
     press = relay(sent, one_card=True)
     answered = ANSWERED.model_copy(update={"text": f"已送出你的回答：「{shown}」，助理會接著做。"})
-    assert press(pick, text) == answered and press("1") == HANDLED
+    assert press(pick, text) == answered and press("1") == answered_before(shown)
 
 
 @pytest.mark.parametrize("pick,text", [("3", None), ("10", None), ("other", "   ")])

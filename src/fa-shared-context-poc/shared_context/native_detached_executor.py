@@ -323,6 +323,9 @@ class DetachedExecutor:
                 if ((row.tenant_id, row.team_id, row.card_kind) != (self.tenant_id, self.team_id, "native_hitl_pending")
                         or clock() >= deadline):
                     continue
+                if row.expires_at <= now and self.hitl.card_updates is not None:
+                    # Nobody waits on a detached card, so nothing else says that it expired undecided.
+                    self.hitl.card_updates.changed(row.card_id)
                 key = ("detached", row.card_id)
                 try:
                     status = self.run(row.card_id)

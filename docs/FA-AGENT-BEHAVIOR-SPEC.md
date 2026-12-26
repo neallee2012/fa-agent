@@ -119,7 +119,7 @@ stage 第 18 版 Neal 實際使用：模型平行送 4 個 Team MCP `read_item`�
 - **toolbox 工具失敗**：toolbox `tools/list` 標 MCP `annotations.readOnlyHint=true` 的工具，任何失敗回
   `NATIVE_TOOLBOX_READ_FAILED`（只讀、可再呼叫）；沒標只讀時，執行前就被拒回 `NATIVE_TOOLBOX_NOT_RUN`（沒有執行），
   結果不明（逾時、5xx、連線中斷、回應讀不懂，或 toolbox 回 `-32602`、不是連線需求的 `-32006` 等不能證明沒執行的錯誤）回 `NATIVE_TOOLBOX_OUTCOME_UNKNOWN`（2026-10-10 C5：不重送，請使用者先到服務上核對）。HITL 對本回合綁定的 toolbox 工具原樣傳遞這些代碼。
-  標註不改授權、`require_approval` 或批准；除了失敗文字，只用來決定漏填的 Azure 訂閱能不能補（2026-12-25，CODE/offline，未部署）：
+  標註不改授權、`require_approval` 或批准；除了失敗文字，只用來決定漏填的 Azure 訂閱能不能補（2026-12-25，CODE/offline；已隨第 79 版上 stage）：
   不出卡的唯讀工具漏填 `subscription`、但有參數以資源 ID 開頭，而且整個呼叫只寫到一個訂閱時，FA 補上再送出；設成要批准的工具和寫入照原樣送出
   （[README](../src/fa-shared-context-poc/README.md#fill-subscription)）。同一個 SDK call ID 重播照舊不重送。
 - 系統提示（有 hash 的 profile）不改；其中「unknown outcome 不要重送」指結果不明的效果，與上述「沒有執行／只讀」不衝突。
