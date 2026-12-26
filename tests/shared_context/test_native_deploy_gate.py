@@ -1,8 +1,7 @@
 """ADR-0009 phase 3b: the pre-deploy compatibility gate and the version/image retention rule.
 
 The gate reads every binding row and the version definitions they name, and nothing else: it never calls a session.
-It refuses a deploy only when armed (the ADR connects it after the v1->v2 migration); an approved override bound to
-one release passes an armed refusal and is logged. Referenced versions and images never reach a cleanup list.
+It refuses a deploy only when armed (the ADR connects it after the v1->v2 migration). Referenced versions and images never reach a cleanup list.
 Offline: the Table and Foundry are recording doubles; ci_deploy is loaded from its file and never reaches Azure.
 """
 
@@ -47,8 +46,8 @@ class RecordingRepository(InMemoryRepository):
 
 
 class RecordingFoundry:
-    """A Foundry client double: only ``get_version`` answers; any other attribute (sessions, invocations, files,
-    stop, list) is recorded and fails, so a session call cannot pass unnoticed."""
+    """A Foundry client double: only version reads answer; any other attribute (sessions, invocations, files,
+    stop) is recorded and fails, so a session call cannot pass unnoticed."""
 
     def __init__(self, definitions):
         self.definitions, self.calls = definitions, []
@@ -59,6 +58,11 @@ class RecordingFoundry:
         if definition is None:
             raise Problem(404, "NOT_FOUND", "no such version")
         return {"name": name, "version": version, "status": "active", "definition": definition}
+
+    def list_versions(self, name):
+        self.calls.append(("list_versions", name))
+        return [{"name": name, "version": version, "definition": definition}
+                for (agent, version), definition in self.definitions.items() if agent == name]
 
     def __getattr__(self, name):
         self.calls.append((name,))
@@ -116,7 +120,7 @@ def test_armed_gate_refuses_a_session_whose_recorded_version_declares_an_unsuppo
 
 
 def test_the_3dii_api_refuses_v2_rows_and_passes_v3_rows():
-    # ADR-0009 3d-ii: the new API's own supported set (no override) is v3 only, so the armed gate refuses while a row,
+    # ADR-0009 3d-ii: the new API's own supported set is v3 only, so the armed gate refuses while a row,
     # or the version it records, is still v2; unarmed it only reports.
     store, _ = store_with(row("agent-a", "sid-a", "150", profile=V2), row("agent-b", "sid-b", "160", profile=V3),
                           row("agent-c", "sid-c", "160", "150", profile=V3))
@@ -132,10 +136,12 @@ def test_the_3dii_api_refuses_v2_rows_and_passes_v3_rows():
     assert gate.evaluate([A, B, C], store.rows, read_with(foundry), armed=False)["decision"] == "observe"
 
 
-def declaring(release, digest="e"):
-    """A v3 definition whose sync recorded the SDK/runtime pair its image runs (ADR-0009 §3 (c) Guard A/B)."""
+def declaring(release, digest="e", reads=None):
+    """A v3 definition whose sync recorded the SDK/runtime pair its image runs and reads (ADR-0009 §3 (c))."""
     item = definition(V3, digest)
     item["environment_variables"]["FA_SDK_RELEASE"] = release
+    if reads is not None:
+        item["environment_variables"]["FA_SDK_READS"] = f"{gate.definition_image(item)}={reads}"
     return item
 
 
@@ -147,12 +153,20 @@ def test_the_release_a_definition_declares_and_the_pair_every_earlier_v3_image_r
     assert gate.definition_release(None) is None
 
 
-def test_releases_compare_by_number_not_by_text():
-    # "1.0.103" < "1.0.83" as text; a lexicographic compare would call the 3d-ii runtime older than 3d-i's.
-    assert gate.release_older(("1.0.26", "1.0.83"), ("1.0.26", "1.0.103"))
-    assert not gate.release_older(("1.0.26", "1.0.103"), ("1.0.26", "1.0.83"))
-    assert gate.release_older(("1.0.9", "1.0.103"), ("1.0.26", "1.0.103"))
-    assert not gate.release_older(("1.0.26", "1.0.103"), ("1.0.26", "1.0.103"))
+def test_a_definition_reads_what_it_declares_or_what_its_build_read_before_the_declaration_existed():
+    older, old, new = ("1.0.26", "1.0.103"), ("1.0.34", "1.0.112"), ("2.0.16", "1.0.129")
+    assert gate.definition_reads(declaring("1.0.34/1.0.112", reads="1.0.34/1.0.112,2.0.16/1.0.129")) == {old, new}
+    # Published before FA_SDK_READS: an Agent that once ran 1.0.26 still goes back to such a 1.0.34 version.
+    assert gate.definition_reads(declaring("1.0.34/1.0.112")) == {("1.0.13", "1.0.83"), older, old}
+    assert gate.definition_reads(definition(V3, "d")) == {("1.0.13", "1.0.83"), older}
+    assert gate.definition_reads(declaring("2.0.16/1.0.129")) == {new}
+    assert gate.definition_reads(definition(V2, "c")) is None
+    # Release 81 publishes over an 82 version: it writes its own image and pair and copies the ENV it does not know.
+    copied = declaring("1.0.34/1.0.112", reads="1.0.34/1.0.112,2.0.16/1.0.129")
+    copied["container_configuration"]["image"] = "registry.example/fa@sha256:release-81"
+    assert gate.definition_reads(copied) == {("1.0.13", "1.0.83"), older, old}
+    # No order between versions: an older image that reads the newer pair takes over, a newer one that does not cannot.
+    assert gate.reads_all([new, old, None], {old, new}) and not gate.reads_all([old], {new})
 
 
 def test_armed_gate_refuses_a_row_whose_version_runs_a_release_this_api_cannot_read():
@@ -164,28 +178,41 @@ def test_armed_gate_refuses_a_row_whose_version_runs_a_release_this_api_cannot_r
     assert report["decision"] == "refuse"
     assert report["refused"] == [{"agent_id": "agent-a", "reason": "definition_release_unknown"}]
     assert gate.evaluate([A, B], store.rows, read_with(foundry), armed=True,
-                         known=(("1.0.99", "1.0.199"), ("1.0.26", "1.0.103")),
-                         release=("1.0.99", "1.0.199"))["decision"] == "pass"
+                         known=(("1.0.99", "1.0.199"), ("1.0.26", "1.0.103")))["decision"] == "pass"
 
 
-def test_armed_gate_refuses_to_deploy_an_older_release_than_a_sid_already_runs():
-    # Guard A: a deploy that moves the selector back to an older SDK would send Agents to images that cannot read the
-    # checkpoints their current SID wrote. The drifted row counts its creation version too.
+def test_armed_gate_deploys_an_older_release_that_reads_what_every_sid_wrote_and_refuses_one_that_does_not():
+    # The drifted row counts its creation version too: that image wrote the same SID's state.
     store, _ = store_with(row("agent-a", "sid-a", "170", profile=V3), row("agent-b", "sid-b", "170", "160", profile=V3))
-    known = (("1.0.28", "1.0.105"), ("1.0.26", "1.0.103"))
-    foundry = RecordingFoundry({("fa-stage-a", "170"): declaring("1.0.28/1.0.105"),
-                                ("fa-stage-b", "170"): declaring("1.0.28/1.0.105"),
+    foundry = RecordingFoundry({("fa-stage-a", "170"): declaring("2.0.16/1.0.129"),
+                                ("fa-stage-b", "170"): declaring("2.0.16/1.0.129"),
                                 ("fa-stage-b", "160"): definition(V3, "d")})
-    report = gate.evaluate([A, B], store.rows, read_with(foundry), armed=True, known=known,
-                           release=("1.0.26", "1.0.103"))
-    assert report["refused"] == [{"agent_id": "agent-a", "reason": "release_older_than_row"},
-                                 {"agent_id": "agent-b", "reason": "release_older_than_row"}]
-    assert gate.evaluate([A, B], store.rows, read_with(foundry), armed=True, known=known,
-                         release=("1.0.28", "1.0.105"))["decision"] == "pass"
+    older = (("1.0.34", "1.0.112"), ("1.0.26", "1.0.103"))
+    report = gate.evaluate([A, B], store.rows, read_with(foundry), armed=True, known=older)
+    assert report["refused"] == [{"agent_id": "agent-a", "reason": "definition_release_unknown"},
+                                 {"agent_id": "agent-b", "reason": "definition_release_unknown"}]
+    assert gate.evaluate([A, B], store.rows, read_with(foundry), armed=True,
+                         known=(*older, ("2.0.16", "1.0.129")))["decision"] == "pass"
+
+
+def test_armed_gate_counts_what_an_earlier_sid_wrote():
+    # 2.0 -> 1.0.34 that reads it moved the Agent to a new SID; the next step down must still read what 2.0 saved.
+    moved = row("agent-a", "sid-new", "180", profile=V3).model_copy(update={"previous_sessions": (
+        NativeBindingSession(hosted_session_id="sid-old", agent_version="170"),
+        NativeBindingSession(hosted_session_id="sid-between", agent_version="180"))})
+    store, _ = store_with(moved)
+    foundry = RecordingFoundry({("fa-stage-a", "180"): declaring("1.0.34/1.0.112"),
+                                ("fa-stage-a", "170"): declaring("2.0.16/1.0.129")})
+    older = (("1.0.34", "1.0.112"),)
+    report = gate.evaluate([A], store.rows, read_with(foundry), armed=True, known=older)
+    assert report["refused"] == [{"agent_id": "agent-a", "reason": "definition_release_unknown"}]
+    assert {item["version"] for item in report["protected"]["versions"]} == {"170", "180"}
+    assert gate.evaluate([A], store.rows, read_with(foundry), armed=True,
+                         known=(*older, ("2.0.16", "1.0.129")))["decision"] == "pass"
 
 
 def test_armed_gate_refuses_a_drifted_row_whose_creation_version_is_unreadable():
-    # Guard A compares against the SID's creation release too; not reading it never passes as compatible.
+    # The SID's creation image wrote state too; not reading its release never passes as compatible.
     store, _ = store_with(row("agent-b", "sid-b", "170", "160", profile=V3))
     foundry = RecordingFoundry({("fa-stage-b", "170"): declaring("1.0.26/1.0.103")})
     report = gate.evaluate([B], store.rows, read_with(foundry), armed=True)
@@ -196,11 +223,10 @@ def test_armed_gate_counts_the_first_drift_of_a_sid_that_drifted_again():
     # 160 (older) -> 170 (newer, first drift) -> 180 (older): the row names 160, 170 (notice_to_version) and 180.
     drifted = row("agent-b", "sid-b", "160", "180", profile=V3).model_copy(update={"notice_to_version": "170"})
     store, _ = store_with(drifted)
-    known = (("1.0.28", "1.0.105"), ("1.0.26", "1.0.103"))
     foundry = RecordingFoundry({("fa-stage-b", "160"): definition(V3, "d"), ("fa-stage-b", "180"): definition(V3, "f"),
                                 ("fa-stage-b", "170"): declaring("1.0.28/1.0.105")})
-    report = gate.evaluate([B], store.rows, read_with(foundry), armed=True, known=known, release=("1.0.26", "1.0.103"))
-    assert report["refused"] == [{"agent_id": "agent-b", "reason": "release_older_than_row"}]
+    report = gate.evaluate([B], store.rows, read_with(foundry), armed=True, known=(("1.0.26", "1.0.103"),))
+    assert report["refused"] == [{"agent_id": "agent-b", "reason": "definition_release_unknown"}]
 
 
 def test_unarmed_gate_reports_what_it_would_refuse_and_passes():
@@ -250,16 +276,6 @@ def test_armed_gate_fails_closed_on_unread_rows_and_unread_definitions():
     assert report["decision"] == "refuse"
 
 
-def test_an_approved_override_passes_an_armed_refusal_and_is_kept_in_the_report():
-    store, _ = store_with(row("agent-a", "sid-a", "141"))
-    foundry = RecordingFoundry({("fa-stage-a", "141"): definition(V1, "a")})
-    override = {"release": "2026.10.20-31", "approved_by": "Neal", "approved_at": "2026-10-20T01:00:00+08:00",
-                "reason": "one Agent pinned to v1 is being retired"}
-    report = gate.evaluate([A], store.rows, read_with(foundry), armed=True, override=override,
-                           supported=frozenset({V2}))
-    assert report["decision"] == "override" and report["override"] == override
-
-
 def test_the_gate_reads_binding_rows_and_definitions_only_and_never_a_session(monkeypatch):
     store, repository = store_with(row("agent-a", "sid-a", "150", "145", profile=V3,
                                        previous=[NativeBindingSession(hosted_session_id="sid-old", agent_version="141")]))
@@ -271,7 +287,7 @@ def test_the_gate_reads_binding_rows_and_definitions_only_and_never_a_session(mo
     report = gate.run_gate(SimpleNamespace(runtime=SimpleNamespace(store=None), config=None),
                            lambda endpoint: foundry, armed=True)
     assert report["decision"] == "pass"
-    assert {call[0] for call in foundry.calls} == {"get_version"}
+    assert foundry.calls == [("list_versions", "fa-stage-a")]  # one read however many versions the row names
     assert set(repository.calls) == {"list_prefix"}
 
 
@@ -336,14 +352,13 @@ def test_main_exits_nonzero_only_for_an_armed_refusal(monkeypatch, capsys):
     monkeypatch.setattr(server_config, "load_configuration", lambda path: path)
     monkeypatch.setattr(server, "build_server", lambda config: Composition())
     verdict = {}
-    monkeypatch.setattr(gate, "run_gate", lambda composition, foundry_for, *, armed, override: gate._decide(
-        {"gate": gate.GATE_SCHEMA, "armed": armed, "refused": verdict.get("refused", [])}, armed, override))
+    monkeypatch.setattr(gate, "run_gate", lambda composition, foundry_for, *, armed: gate._decide(
+        {"gate": gate.GATE_SCHEMA, "armed": armed, "refused": verdict.get("refused", [])}, armed))
     verdict["refused"] = [{"agent_id": "agent-a", "reason": "row_profile_unsupported"}]
     assert gate.main(["--config", "c.json", "--armed"]) == 1
     assert gate.main(["--config", "c.json"]) == 0
-    assert gate.main(["--config", "c.json", "--armed", "--override", '{"release":"r"}']) == 0
     lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("DEPLOY_COMPAT_GATE ")]
-    assert [json.loads(line.split(" ", 1)[1])["decision"] for line in lines] == ["refuse", "observe", "override"]
+    assert [json.loads(line.split(" ", 1)[1])["decision"] for line in lines] == ["refuse", "observe"]
 
 
 def test_the_deploy_store_reads_the_partition_the_api_writes():
@@ -372,10 +387,10 @@ def test_versions_and_images_a_binding_row_references_never_appear_in_a_cleanup_
     protected = gate.evaluate([A], store.rows, read_with(foundry), armed=False)["protected"]
     every = [{"agent_name": "fa-stage-a", "version": str(number)} for number in range(100, 160)]
     deletable, kept = gate.retention_candidates(every, protected)
-    # The current SID's creation and recorded versions and the previous SID's version are kept; 120 (an older
-    # previous SID) is not referenced by the ADR rule.
-    assert {item["version"] for item in kept} == {"150", "145", "141"}
-    assert not {"150", "145", "141"} & {item["version"] for item in deletable}
+    # The definition of every version that wrote the Agent's state is kept (it says with which SDK pair); the image
+    # only of the current SID's versions and the previous SID's, not of 120 (an older previous SID).
+    assert {item["version"] for item in kept} == {"150", "145", "141", "120"}
+    assert not {"150", "145", "141", "120"} & {item["version"] for item in deletable}
     images = [IMAGE + "c" * 64, "cr.example.azurecr.io/fa-behavior-assistant-desktop:6f1e2d3c4b5a@sha256:" + "b" * 64,
               IMAGE + "9" * 64]
     deletable, kept = gate.retention_candidates(images, protected)
@@ -589,30 +604,10 @@ def test_a_stop_whose_reply_fails_is_read_back_once_before_it_is_reported(ci_arm
     assert ci_arm.arm_calls[-2:] == [("POST", "stop"), ("GET", "job-execution-1")]
 
 
-def test_ci_override_is_bound_to_this_release_and_logged(ci, monkeypatch, tmp_path, capsys):
-    ci.STAGE["compatibility_gate_armed"] = True
-    override = {"release": "2026.10.20-31", "approved_by": "Neal", "approved_at": "2026-10-20T01:00:00+08:00",
-                "reason": "retiring agent-x"}
-    ci.release_path.write_text(json.dumps({"version": "2026.10.20-31", "compatibility_gate_override": override}),
-                               encoding="utf-8")
-    summary = tmp_path / "summary.md"
-    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    ci.JOB_STATUS = "Succeeded"
-    ci.gate(api_ref(ci))
-    assert "--override" in ci.jobs[-1] and "retiring agent-x" in ci.jobs[-1]
-    assert "OVERRIDE" in summary.read_text(encoding="utf-8") and "::warning::" in capsys.readouterr().out
-    # The next release keeps a stale override: meta stops before any build.
-    ci.release_path.write_text(json.dumps({"version": "2026.10.21-32", "compatibility_gate_override": override}),
-                               encoding="utf-8")
-    with pytest.raises(SystemExit, match="one release only"):
-        ci.check()
-    ci.release_path.write_text(json.dumps({"version": "2026.10.20-31", "compatibility_gate_override": {
-        "release": "2026.10.20-31"}}), encoding="utf-8")
-    with pytest.raises(SystemExit, match="compatibility_gate_override needs"):
-        ci.gate_settings()
+def test_ci_gate_arming_is_a_boolean(ci):
     ci.STAGE["compatibility_gate_armed"] = "yes"
     with pytest.raises(SystemExit, match="compatibility_gate_armed"):
-        ci.gate_settings()
+        ci.check()
 
 
 def test_ci_gate_runs_from_the_new_api_image_only(ci):
@@ -626,17 +621,3 @@ def test_workflow_runs_the_gate_before_any_environment_write():
     order = [workflow.index(text) for text in ("ci_deploy.py build api", "ci_deploy.py gate", "ci_deploy.py sync",
                                                "ci_deploy.py api ", "ci_deploy.py follow")]
     assert order == sorted(order)
-
-
-def test_the_checked_in_stage_profile_and_release_pass_the_gate_settings_rules():
-    """The checked-in stage profile and release file go through the real ``gate_settings``: arming is a boolean and
-    an override names exactly this release with its four short fields. A legitimate arming (the 2d-ii release PR)
-    or one-release override keeps this green; a malformed or stale one fails it, as meta would."""
-    module = load_ci()
-    stage = json.loads((ROOT / "deploy" / "stage" / "stage.json").read_text(encoding="utf-8"))
-    module.STAGE = stage
-    module.CONFIG = ROOT / "deploy" / "stage" / "stage.json"
-    armed, override = module.gate_settings()
-    assert armed is stage.get("compatibility_gate_armed", False)
-    if override is not None:
-        assert override["release"] == module.release()

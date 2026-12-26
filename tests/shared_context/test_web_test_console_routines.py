@@ -1,9 +1,13 @@
 """The existing signed bridge reads scheduled originals and never becomes a producer."""
 
 from datetime import timedelta
+import hashlib
 
 import pytest
 
+from shared_context.behavior_native_turn_wire import (
+    NativePublicTurn, NativeReceipt, NativeRelayAcceptance, NativeResultReference,
+)
 from test_conversation_transfer_startup import synthetic_standing_v1
 from instruction_flow_helpers import instruction_models
 from test_m3_auth import jwk_client, signing_key, token
@@ -12,7 +16,8 @@ from test_native_turn_api import native_api
 from test_web_test_console_native import first, native_console, progress, send
 from test_web_test_console_hitl import hitl_console, route, ui_post
 from test_web_test_console_questions import attention_of, body as answer_body, question_call
-from web_test_console.adapter import canonical
+from test_web_test_console_responses import responses_api, responses_console
+from web_test_console.adapter import ConsoleError, canonical
 from web_test_console.native import RECEIVED_PHASE
 
 
@@ -28,6 +33,13 @@ def reminder_hitl_console(request, monkeypatch):
     monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
     monkeypatch.delenv("FA_NATIVE_ROUTINE_CLOCK", raising=False)
     return request.getfixturevalue("hitl_console")
+
+
+@pytest.fixture
+def routine_responses_console(request, monkeypatch):
+    monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_ROUTINE_CLOCK", "api")
+    return request.getfixturevalue("responses_console")
 
 
 def test_progress_finds_the_scheduled_original_without_a_human_submit_or_retry_button(routine_console, signing_key):
@@ -143,3 +155,72 @@ def test_reminder_uses_the_same_original_question_and_does_not_recreate_closed_a
         case.c.h.time += timedelta(seconds=601)
     assert attention_of(case, draft) == []
     assert not [call for call in case.calls if call[1].endswith(("/trigger", "/decisions"))]
+
+
+def test_scheduled_runs_that_ended_while_no_page_was_open_are_all_shown(routine_responses_console, monkeypatch, signing_key):
+    """A run with nothing new sends nothing to Teams, so the workbench must show every one, not only the latest."""
+    case, env = routine_responses_console
+    remote, agent = case.api.remote, case.api.foundry.target.agent_id
+    raw = remote.text.encode()
+
+    def ended(rid, number, **changes):
+        result = NativeResultReference(
+            turn_number=number, turn_key=f"turn:{number}", result_digest=str(number) * 64,
+            text_sha256=hashlib.sha256(raw).hexdigest(), text_bytes=len(raw), text_parts=2, checkpoint_sha256="a" * 64)
+        remote.records[rid] = NativeReceipt.model_validate({**remote.records[rid].model_copy(update={
+            "status": "completed", "turn_number": number, "result": result, "response_id": f"resp-{number}",
+            "dispatch": None}).model_dump(), **changes})
+        env.state["holder"] = rid
+
+    draft = first(case)
+    assert send(case, draft).status_code == 200
+    ended(draft["request_id"], 1)
+    assert progress(case, draft["thread_id"]).status_code == 200
+    due = case.c.h.time.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    body = daily_definition(
+        enabled=True, conversation_id=remote.records[draft["request_id"]].conversation_id,
+        schedule={"kind": "daily", "time_zone": "UTC", "local_time": due.strftime("%H:%M")})
+    owner = case.c.h.headers(signing_key, "Behavior.Read Behavior.Approve")
+    saved = case.api.client.post(f"/native-routines/v1/agents/{agent}/definitions", json=body, headers=owner)
+    assert saved.status_code == 200, saved.text
+    rids = []
+    asked = NativeRelayAcceptance(message_id="peer-reply-never", recipient_agent_id="peer", conversation_id="peer-cid",
+                                  submit_digest="b" * 64, status="accepted")
+    for day in range(3):
+        at = due + timedelta(days=day)
+        case.c.h.time = at + timedelta(seconds=2)
+        run = {"routine_id": "daily-summary", "scheduled_for": at.isoformat()}
+        rids.append(clock_call(case.api.composition, agent, "trigger", run).json()["request_id"])
+        ended(rids[-1], 2 + day, outcome={"status": "done", "nothing_new": True},
+              **({"delegation": asked} if day == 0 else {}))
+        assert clock_call(case.api.composition, agent, "trigger", run).status_code == 200
+    read = []
+
+    def history(cid, token, *, after_turn=0):
+        read.append(after_turn)
+        turns = [NativePublicTurn(
+            conversation_id=cid, request_id=value.request_id, turn_number=value.turn_number, user_text=None,
+            routine=value.routine, routine_text=value.command.content, result=value.result)
+            for value in remote.records.values() if value.routine is not None and value.turn_number > after_turn]
+        return case.ui.console.native_instructions.conversations[draft["thread_id"]], turns
+
+    adapter = case.ui.console.native_instructions.adapter
+    conversation = adapter.conversation
+    monkeypatch.setattr(adapter, "conversation", lambda cid, token: conversation(cid, token).model_copy(
+        update={"last_turn": 4, "last_request_id": rids[-1]}))  # the double always answers 0
+
+    def unreadable(*_, **__):
+        raise ConsoleError("NATIVE_STATE_INVALID", 502)
+
+    monkeypatch.setattr(adapter, "history", unreadable)
+    unread = progress(case, draft["thread_id"])
+    assert unread.status_code == 200 and unread.json()["composer"]["routines"]["earlier_unread"] is True
+    monkeypatch.setattr(adapter, "history", history)
+    view = progress(case, draft["thread_id"])
+    assert view.status_code == 200, view.text
+    shown = [task for task in view.json()["tasks"] if task.get("routine")]
+    assert [task["task_id"] for task in shown] == rids
+    assert all(task["native_receipt"]["nothing_new"] and task["actions"]["read-reply"]["enabled"] for task in shown)
+    composer = progress(case, draft["thread_id"]).json()["composer"]
+    assert read == [1], "read once, from the first turn the page does not know"
+    assert "earlier_unread" not in composer["routines"] and composer["awaiting_agent_reply"] is False

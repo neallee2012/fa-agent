@@ -20,6 +20,7 @@ from shared_context.behavior_native_turn_api import agent_client
 from shared_context.behavior_native_turn_wire import NativeEnvironmentView, NativeSessionCut, NativeSessionRead
 from shared_context.native_binding import NativeBindingStore
 from shared_context.native_turns import TURNS_STORE
+from shared_context.sdk_pin import KNOWN_RELEASES
 from test_native_abandon_source import binding_rows
 import test_native_abandon_source as abandon
 from test_native_binding import bound, declared
@@ -2050,38 +2051,70 @@ def test_with_the_idle_flag_a_compatible_idle_source_is_left_and_records_nothing
     _switched_at_only(fixture)  # U8: the switch rebuilt the row with its switch time
 
 
+def sdk_pairs(monkeypatch, runs, reads=None):
+    """What each version's image runs, and what it declares to read (``reads``; by default only its own pair)."""
+    declared = {version: {pair} for version, pair in runs.items()} | (reads or {})
+    monkeypatch.setattr(behavior_native_sessions, "_release_of", lambda runtime, target, version: runs.get(version))
+    monkeypatch.setattr(behavior_native_sessions, "_reads_of", lambda runtime, target, version: declared.get(version))
+
+
+NEWER, OLDER = ("2.0.16", "1.0.129"), ("1.0.34", "1.0.112")
+
+
+def test_a_cut_moves_an_agent_back_to_an_older_sdk_image_that_reads_what_it_saved(file_api, monkeypatch):
+    """A release taken back: only what the target reads counts, not which version is newer."""
+    fixture = ready(file_api, monkeypatch)
+    sdk_pairs(monkeypatch, {fixture.source.agent_version: NEWER, fixture.destination.agent_version: OLDER},
+              {fixture.destination.agent_version: {OLDER, NEWER}})
+    assert cut(fixture)[:2] == ("ready", None)
+    _moved_with_files(fixture)
+
+
+@pytest.mark.parametrize("target_reads,allowed", [({OLDER}, False), (set(KNOWN_RELEASES), True)])
+def test_state_an_earlier_sid_wrote_still_counts_for_an_image_that_reads_less(
+        file_api, monkeypatch, target_reads, allowed):
+    """2.0 -> 1.0.34 that reads it -> an earlier 1.0.34 that does not: the current SID never ran 2.0, but the Agent's
+    checkpoints from the SID before it did."""
+    from types import SimpleNamespace
+    fixture = ready(file_api, monkeypatch)
+    row = abandon.row(fixture)
+    row = row.model_copy(update={"previous_sessions": (SimpleNamespace(agent_version="40"),)})
+    sdk_pairs(monkeypatch, {"40": NEWER, fixture.source.agent_version: OLDER, "39": OLDER}, {"39": target_reads})
+    assert behavior_native_sessions._reads_saved(None, fixture.source, "39", row) is allowed
+
+
 @pytest.mark.parametrize("idle_upgrade", [False, True])
-def test_a_cut_never_moves_an_agent_onto_an_older_sdk_release(file_api, monkeypatch, idle_upgrade):
-    """ADR-0009 §3 (c) Guard A: the selector moved back to an older SDK image (same profile) leaves the Agent on its
+def test_a_cut_never_moves_an_agent_onto_an_image_that_cannot_read_what_it_saved(file_api, monkeypatch, idle_upgrade):
+    """ADR-0009 §3 (c): the selector on an SDK image that does not read the Agent's state (same profile) leaves it on its
     SID; a version's release never changes, so every turn end gives the same answer and creates nothing."""
     fixture = ready(file_api, monkeypatch)
     sessions(fixture).idle_upgrade = idle_upgrade
     newer, older = ("1.0.28", "1.0.105"), ("1.0.26", "1.0.103")
     pairs = {fixture.source.agent_version: newer, fixture.destination.agent_version: older}
-    monkeypatch.setattr(behavior_native_sessions, "_release_of", lambda runtime, target, version: pairs.get(version))
+    sdk_pairs(monkeypatch, pairs)
     before = abandon.row(fixture)
     for _ in range(2):
-        assert cut(fixture) == ("target_incompatible", behavior_native_sessions.OLDER_SDK_RELEASE, None)
+        assert cut(fixture) == ("target_incompatible", behavior_native_sessions.UNREADABLE_SDK_RELEASE, None)
         assert abandon.row(fixture) == before
     assert fixture.destination.session_id not in fixture.files.targets
 
 
 def test_a_cut_that_cannot_read_a_release_decides_nothing(file_api, monkeypatch):
-    """Guard A guards an irreversible move: a release read that fails waits for the next turn end."""
+    """The move is irreversible: a release read that fails waits for the next turn end."""
     from shared_context.errors import Problem
     fixture = ready(file_api, monkeypatch)
 
     def unreadable(runtime, target, version):
         raise Problem(503, "AGENT_VERSION_FOLLOWING", "unreadable")
-    monkeypatch.setattr(behavior_native_sessions, "_release_of", unreadable)
+    monkeypatch.setattr(behavior_native_sessions, "_reads_of", unreadable)
     before = abandon.row(fixture)
     assert cut(fixture) == ("target_unread", "AGENT_VERSION_FOLLOWING", None)
     assert abandon.row(fixture) == before and fixture.destination.session_id not in fixture.files.targets
 
 
-def test_a_decided_switch_never_creates_a_sid_on_an_older_sdk_release(file_api, monkeypatch):
-    """Guard A where every new SID is created (``_destination``): the cut carrying out a written §7a decision (the
-    source retired) onto a selector moved back would start an older runtime on the Agent's newer checkpoints."""
+def test_a_decided_switch_never_creates_a_sid_on_an_image_that_cannot_read_the_state(file_api, monkeypatch):
+    """The same rule where every new SID is created (``_destination``): the cut carrying out a written §7a decision
+    (the source retired) must not start an image on checkpoints it cannot read."""
     fixture = ready(file_api, monkeypatch)
     enforcing(fixture, monkeypatch)
     del fixture.files.targets[fixture.source.session_id]
@@ -2089,7 +2122,7 @@ def test_a_decided_switch_never_creates_a_sid_on_an_older_sdk_release(file_api, 
         fixture.source.agent_id, hosted_session_id=fixture.source.session_id, basis="retired",
         source_status="missing", created_agent_version=fixture.source.agent_version)
     pairs = {fixture.source.agent_version: ("1.0.28", "1.0.105"), fixture.destination.agent_version: ("1.0.26", "1.0.103")}
-    monkeypatch.setattr(behavior_native_sessions, "_release_of", lambda runtime, target, version: pairs.get(version))
+    sdk_pairs(monkeypatch, pairs)
     from shared_context.errors import Problem
     with pytest.raises(Problem) as refused:  # the cut worker logs the code and the next turn end tries again
         cut(fixture)
@@ -2098,12 +2131,12 @@ def test_a_decided_switch_never_creates_a_sid_on_an_older_sdk_release(file_api, 
     assert fixture.destination.session_id not in fixture.files.targets
 
 
-def test_a_caller_that_passes_no_row_still_gets_guard_a_at_creation(file_api, monkeypatch):
+def test_a_caller_that_passes_no_row_still_gets_the_check_at_creation(file_api, monkeypatch):
     """``follow``, ``retarget`` and the legacy locators call ``_destination`` without the row; ``candidate`` reads it."""
     from shared_context.errors import Problem
     fixture = ready(file_api, monkeypatch)
     pairs = {fixture.source.agent_version: ("1.0.28", "1.0.105"), fixture.destination.agent_version: ("1.0.26", "1.0.103")}
-    monkeypatch.setattr(behavior_native_sessions, "_release_of", lambda runtime, target, version: pairs.get(version))
+    sdk_pairs(monkeypatch, pairs)
     client = agent_client(fixture.case.composition, control(fixture))
     with pytest.raises(Problem) as refused:
         sessions(fixture)._destination(client, fixture.destination.agent_version, lambda: None, mark=False)
@@ -2111,9 +2144,9 @@ def test_a_caller_that_passes_no_row_still_gets_guard_a_at_creation(file_api, mo
     assert fixture.destination.session_id not in fixture.files.targets
 
 
-def test_an_incompatible_row_still_gets_guard_a_at_creation(file_api, monkeypatch):
-    """Counterexample 2 goes on: the SID drifted onto an older image and the row says incompatible, which
-    ``bound_row`` hides from row-less callers; the new SID must not land on that older release either."""
+def test_an_incompatible_row_still_gets_the_check_at_creation(file_api, monkeypatch):
+    """Counterexample 2 goes on: the SID drifted onto such an image and the row says incompatible, which
+    ``bound_row`` hides from row-less callers; the new SID must not land on that release either."""
     from shared_context import native_binding
     from shared_context.errors import Problem
     fixture = ready(file_api, monkeypatch)
@@ -2122,7 +2155,7 @@ def test_an_incompatible_row_still_gets_guard_a_at_creation(file_api, monkeypatc
                                            agent_version="43", source="vm",
                                            state_profile=native_binding.INCOMPATIBLE_STATE_PROFILE)
     pairs = {src: ("1.0.28", "1.0.105"), dst: ("1.0.26", "1.0.103"), "43": ("1.0.26", "1.0.103")}
-    monkeypatch.setattr(behavior_native_sessions, "_release_of", lambda runtime, target, version: pairs.get(version))
+    sdk_pairs(monkeypatch, pairs)
     client = agent_client(fixture.case.composition, control(fixture))
     with pytest.raises(Problem) as refused:
         sessions(fixture)._destination(client, dst, lambda: None, mark=False)
@@ -2131,7 +2164,7 @@ def test_an_incompatible_row_still_gets_guard_a_at_creation(file_api, monkeypatc
 
 
 def test_a_creation_whose_binding_row_cannot_be_read_creates_nothing(file_api, monkeypatch):
-    """Guard A needs the row's history: an unreadable Table is not a row-less Agent, so no SID is created."""
+    """The check needs the row's history: an unreadable Table is not a row-less Agent, so no SID is created."""
     from shared_context import native_binding
     from shared_context.errors import Problem
     fixture = ready(file_api, monkeypatch)

@@ -6475,6 +6475,12 @@ test("native routine history is scheduled data rather than a new human message",
   assert.equal(turn.children[1].textContent,task.routine_text);
   assert.equal(shownText(turn.children[3]),task.reply.data.text.trimEnd());
   assert.equal(ui.calls.some(call=>call.method==="POST"),false);
+  assert.equal(turn.children.some(node=>node.className==="reason nothing-new"),false);
+  task.native_receipt.nothing_new=true;
+  const quiet=turnNode(await open(data));
+  assert.equal(shownText(quiet.children[3]),task.reply.data.text.trimEnd());
+  assert.equal(quiet.children.find(node=>node.className==="reason nothing-new").textContent,
+    "助理回報這次沒有新消息。");
 });
 
 test("routine reminders annotate existing attention without another approval card or writer",async()=>{
@@ -6496,6 +6502,10 @@ test("routine reminders annotate existing attention without another approval car
   data.composer.attention=[];data.composer.native_hitl.references=[];data.composer.routines.reminders=[];
   ui.render(data);
   assert.equal(ui.nodes.get("attention-panel").hidden,true);
+  data.composer.routines.earlier_unread=true;
+  ui.render(data);
+  assert.equal(ui.nodes.get("attention-panel").hidden,false);
+  assert.match(ui.text("work-reminder-status"),/較早的排程執行暫時讀不到/);
 });
 
 test("one routine issue remains visible without hiding another original attention item",async()=>{
@@ -13518,14 +13528,14 @@ test("HITL 10-10: a card from the owner's own turn shows 等你決定 without a 
 });
 
 test("HITL 10-10: a question from the owner's own turn waits without a deadline; a background one keeps its time",async()=>{
-  for(const wait of ["interactive","background"]){
+  for(const wait of ["interactive","detached","background"]){
     const data=hitlChat(),entry=questionItem(data.composer.thread_id),qid=entry.item.item_id;
-    if(wait==="interactive")Object.assign(entry.item,{wait,expires_at:"2026-01-02T00:00:00Z"});
+    if(wait!=="background")Object.assign(entry.item,{wait,expires_at:"2026-01-02T00:00:00Z"});
     data.composer.attention=[entry];
     const ui=await open(data,{now:Date.parse(when)+5*60*1000,hitl:async()=>({ok:true,json:async()=>({})})});
     const card=hitlNodes(ui,"data-question-card",qid)[0];
     const note=card.children.find(child=>/這只是回答問題/.test(child.textContent||""));
-    assert.equal(note.textContent.split("；")[0],wait==="interactive"?"等你回答":"請在 08:10 前回答");
+    assert.equal(note.textContent.split("；")[0],wait==="background"?"請在 08:10 前回答":"等你回答");
     assert.equal(hitlNodes(ui,"data-question-choice",qid).every(button=>!button.disabled),true);
   }
 });

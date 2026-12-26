@@ -90,6 +90,25 @@ def failed_pct(requests, window):
 | project failed_pct = iff(total < 5, 0.0, 100.0 * failed / total)"""
 
 
+def worst_agent_failed_pct(window):
+    # The worst agent, not all calls together: a busy one hides one that fails every call. Some calls to the Teams
+    # relay read 500 although the reply arrived (2026-12-26), so it is not counted.
+    return f"""AppRequests
+| where TimeGenerated > ago({window}) and AppRoleName == 'agentsv2' and Name == 'invoke_agent'
+| extend agent = tostring(Properties['gen_ai.agent.name'])
+| where agent !startswith 'fa-teams-relay'
+| summarize total = count(), failed = countif(Success == false) by agent
+| summarize failed_pct = coalesce(max(iff(total < 5, 0.0, 100.0 * failed / total)), 0.0)"""
+
+
+def crashes(app):
+    # Seen without any visitor: a workbench that keeps dying is counted when nobody has it open. A release ends with 0.
+    return f"""ContainerAppSystemLogs
+| where TimeGenerated > ago(15m) and ContainerAppName == '{app}' and Reason == 'ContainerTerminated'
+| where Log !has "exit code '0'"
+| summarize crashes = count()"""
+
+
 def console_failed_pct(app, floor, only=""):
     return f"""ContainerAppHTTPLogs
 | where TimeGenerated > ago(15m) and ContainerAppName == '{app}'{only}
@@ -134,14 +153,15 @@ def entities(profile):
                                   "GreaterThanOrEqual", 50, 5, "Percent"),
                             query("http-write-failed-pct-15m",
                                   console_failed_pct(console, 5, " and Method !in ('GET', 'HEAD', 'OPTIONS')"),
-                                  "GreaterThanOrEqual", 50, 5, "Percent"))}),
+                                  "GreaterThanOrEqual", 50, 5, "Percent"),
+                            query("crashes-15m", crashes(console), "GreaterThanOrEqual", 3, 1, "Count"))}),
         "api": (f"API {api}", MODEL, "Standard",
                 {**container_app(f"{stage}/{APP}/{api}", True),
                  **logs(query("tracebacks-15m", api_tracebacks(api), "GreaterThanOrEqual", 5, 1, "Count"))}),
         "hosted": ("Hosted 助理執行", MODEL, "Standard",
                    {**azure_resource(f"{shared}/Microsoft.CognitiveServices/accounts/{profile['foundry_account']}"),
                     **logs(query("invoke-failed-pct-1h",
-                                 failed_pct("AppRoleName == 'agentsv2' and Name == 'invoke_agent'", "1h"),
+                                 worst_agent_failed_pct("1h"),
                                  "GreaterThanOrEqual", 30, 10, "Percent"))}),
         "data": ("共享資料", MODEL, "Standard", None),
         "context-storage": (f"Table 與 Blob {table}", "data", "Standard",

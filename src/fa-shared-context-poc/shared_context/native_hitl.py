@@ -19,7 +19,7 @@ from .native_hitl_wire import (
     NativeHitlPendingCreate, NativeHitlReadback, NativeHitlRule, NativeHitlRuleChange,
     NativeHitlRuleInput, NativeHitlRules, Revision, NativeHitlAuthorize, NativeHitlAuthorization, NativeHitlEnd,
     NativeHitlTurn, NativeHitlPendingQuery, NativeHitlPendingPage, hitl_key, pending_id,
-    NativeHitlAnswer, NativeHitlQuestionCreate, NativeHitlQuestionPage, NativeHitlQuestionPending,
+    NativeHitlAnswer, NativeHitlCall, NativeHitlQuestion, NativeHitlQuestionCreate, NativeHitlQuestionPage, NativeHitlQuestionPending,
     NativeHitlQuestionReadback, NativeHitlQuestionReference, NativeQuestionRequiredItem, question_id,
     ConnectorConsentCreate, ConnectorConsentDecision, ConnectorConsentPage, ConnectorConsentPending,
     ConnectorConsentReadback, ConnectorConsentReference, NativeConnectRequiredItem, consent_id, ENDS_WITH_TURN,
@@ -38,6 +38,11 @@ _WAITS = (NativeHitlPendingCreate, NativeHitlQuestionCreate, ConnectorConsentCre
 # The sign-in link ends about ten minutes after it is issued (ADR-0019) and may already be 60 s old when its card opens
 # (native_toolbox.LIST_FAILURE_BACKOFF_SECONDS), so the deadline a Connect card shows stays inside the link's life.
 CONNECT_WAIT_SECONDS = 540
+# ADR-0029: a question the API asks about unattended work waits for the owner without a limit; every card row needs an
+# expiry, so this one is far away. Not in ``wait_seconds``, whose longest value bounds how far back Team attention looks.
+OWNER_ASK_SECONDS = 10 * 365 * 24 * 3600
+# Its open-card row lasts a day and is renewed while it waits (``keep_listed``): an answered one leaves the list's scan.
+LISTED = timedelta(days=1)
 # The Agent's own idempotent closing writes: re-running a lost apply cannot grant, decide or restart anything.
 _REAPPLY = (NativeHitlEnd, NativeHitlClose)
 # The states an Agent's close may replace, and with which observation; a still-pending effect_unknown also
@@ -139,10 +144,15 @@ class _OpenCard(_Scope):
     expires_at: datetime
 
 
-def _open_card(card_id, card):
+def _open_card(card_id, card, until=None):
+    until = until or card.expires_at
     row = _OpenCard(tenant_id=card.tenant_id, team_id=card.team_id, card_id=card_id, card_kind=card.kind,
-                    created_at=card.created_at, expires_at=card.expires_at)
-    return _write(open_card_key(card.expires_at, card_id), row, "create")
+                    created_at=card.created_at, expires_at=until)
+    return _write(open_card_key(until, card_id), row, "create")
+
+
+def _turn_key(tenant_id, team_id, turn):
+    return hitl_key("turn", tenant_id, team_id, turn.agent_id, turn.conversation_id, turn.request_id)
 
 
 class _QuestionAnswer(_Scope):
@@ -403,9 +413,17 @@ class NativeHitlService:
     def _wait_ended(pending, index):
         return index.closed and ENDS_WITH_TURN[pending.command.wait]
 
+    @classmethod
+    def _question_turn(cls, question):
+        """The turn whose index row says when ``question`` stops taking an answer: the one that waits on it. An
+        ``ask_owner`` question names the turn it is about, long ended, and closes under its own ID."""
+        turn = cls._turn(question.command.question.call)
+        return (turn.model_copy(update={"request_id": question.command.question.call.tool_call_id})
+                if question.command.wait == "detached" else turn)
+
     @staticmethod
     def _index_key(principal, turn):
-        return hitl_key("turn", principal.tenant_id, principal.team, turn.agent_id, turn.conversation_id, turn.request_id)
+        return _turn_key(principal.tenant_id, principal.team, turn)
 
     def _index(self, principal, turn, rows):
         key = self._index_key(principal, turn)
@@ -487,7 +505,7 @@ class NativeHitlService:
         if row is None:
             return reads
         question = self._load(row, command.question_id, NativeHitlQuestionPending)
-        return (*reads, self._index_key(principal, self._turn(question.command.question.call)))
+        return (*reads, self._index_key(principal, self._question_turn(question)))
 
     def _click_reads(self, principal, command, legacy):
         reads = (command.consent_id,
@@ -695,7 +713,7 @@ class NativeHitlService:
             self._authorize(principal)
             question = self._question(principal, qid, {qid: self.store.read_record(qid)})
             answer = self._answer(principal, question)
-            turn = self._turn(question.command.question.call)
+            turn = self._question_turn(question)
             ikey = self._index_key(principal, turn)
             _, index = self._index(principal, turn, {ikey: self.store.read_record(ikey)})
             now = self._now()
@@ -913,12 +931,16 @@ class NativeHitlService:
 
     def detached_cards(self, tenant_id, team_id, turn):
         """The detached cards ``turn`` raised, in the order it raised them (its turn index row)."""
-        key = hitl_key("turn", tenant_id, team_id, turn.agent_id, turn.conversation_id, turn.request_id)
+        key = _turn_key(tenant_id, team_id, turn)
         row = self.store.read_record(key)
         if row is None:
             return ()
         return tuple(pid for pid in _record({key: row}, key, _TurnIndex).pending_ids
                      if self._load(self.store.read_record(pid), pid, NativeHitlPending).command.wait == "detached")
+
+    def card_command(self, pid):
+        """The saved command of approval card ``pid``: its action and how it waits."""
+        return self._load(self.store.read_record(pid), pid, NativeHitlPending).command
 
     def end_detached(self, pid):
         """ADR-0028 step 2 「API 自己能關卡」: the alert incident of detached card ``pid`` ended, so the card closes as
@@ -945,11 +967,67 @@ class NativeHitlService:
                             changes)
         self._card_changed(pid)
 
+    def ask_owner(self, turn, ask_id, question, choices):
+        """ADR-0029 結案卡: question ``ask_id`` (a digest) the API asks the owner about the unattended work that
+        ``turn`` began; returns its question ID. No turn waits on it: it is in no turn's index, so Hosted, which reads
+        the cards of its own turns, never meets it, and only ``end_question`` closes it (``_question_turn``).
+        API-internal, so no Agent identity; create-only, so a resend returns the question first saved."""
+        scope = self.resolve_agent(turn.agent_id)
+        tenant, team = str(scope.tenant_id), scope.team_id
+        call = NativeHitlCall(**turn.model_dump(), sdk_session_id=ask_id, tool_call_id=ask_id)
+        asked = NativeHitlQuestion(call=call, question=question, choices=choices, allow_freeform=False)
+        qid, now = question_id(tenant, team, call), self._now()
+        pending = NativeHitlQuestionPending(
+            tenant_id=tenant, team_id=team, question_id=qid, agent_oid=str(scope.identity.oid),
+            command=NativeHitlQuestionCreate(request_id=ask_id, question=asked, question_digest=asked.sha256,
+                                             wait="detached"),
+            created_at=now, expires_at=now + timedelta(seconds=OWNER_ASK_SECONDS))
+        index = _TurnIndex(tenant_id=tenant, team_id=team, turn=self._question_turn(pending), question_ids=(qid,))
+        ikey = _turn_key(tenant, team, index.turn)
+
+        def changes(rows):
+            if rows[qid] is not None:
+                return ControlChanges(result={"question_id": qid})
+            return ControlChanges(writes=(_write(qid, pending, "create"), _open_card(qid, pending, now + LISTED),
+                                          _write(ikey, index, "create")), result={"question_id": qid})
+
+        self.store.transact(ControlRequest(request_id=hitl_key("owner-ask", tenant, team, qid), request_digest=qid,
+                                           read_set=(qid, ikey)), changes)
+        return qid
+
+    def keep_listed(self, question):
+        """The clock's renewal of an ``ask_owner`` question that still waits: its open-card row of the current day. One
+        row at a time is live, so the question is listed once."""
+        qid, days = question.question_id, (self._now() - question.created_at) // LISTED + 1
+        row = _open_card(qid, question, question.created_at + days * LISTED)
+        if self.store.read_record(row.row_id) is None:
+            self.store.transact(
+                ControlRequest(request_id=hitl_key("owner-ask-listed", question.tenant_id, question.team_id, row.row_id),
+                               request_digest=qid, read_set=(row.row_id,)),
+                lambda rows: ControlChanges(writes=() if rows[row.row_id] is not None else (row,),
+                                            result={"question_id": qid}))
+
+    def end_question(self, qid):
+        """The work an ``ask_owner`` question is about went on or ended without its answer: it takes none any more. An
+        answer that won the race stays saved, so a caller that goes on reads it after this."""
+        question = self._load(self.store.read_record(qid), qid, NativeHitlQuestionPending)
+        ikey = _turn_key(question.tenant_id, question.team_id, self._question_turn(question))
+
+        def changes(rows):
+            index = _record(rows, ikey, _TurnIndex)
+            return ControlChanges(writes=() if index.closed else (
+                _write(ikey, index.model_copy(update={"closed": True}), "replace"),), result={"question_id": qid})
+
+        self.store.transact(ControlRequest(request_id=hitl_key("owner-ask-end", question.tenant_id, question.team_id, qid),
+                                           request_digest=qid, read_set=(ikey,)), changes)
+
     def _question_changes(self, principal, intent, rows, now, result):
         command = intent.command
         scope = _team_scope(principal)
         call = command.question.call
         self._agent(principal, call)
+        if command.wait == "detached":  # only ``ask_owner`` writes one
+            raise Problem(403, "NATIVE_HITL_SCOPE_DENIED", "an Agent's question ends with its turn")
         ikey, index = self._index(principal, self._turn(call), rows)
         if index.closed:
             raise Problem(409, "NATIVE_HITL_TURN_CLOSED", "the original turn no longer has a live question wait")
@@ -1031,7 +1109,7 @@ class NativeHitlService:
             raise Problem(409, "NATIVE_HITL_STATE_CONFLICT", "the original question already has its one answer")
         if now >= question.expires_at:
             raise Problem(410, "NATIVE_HITL_EXPIRED", "an expired question cannot receive a new answer")
-        _, index = self._index(principal, self._turn(question.command.question.call), rows)
+        _, index = self._index(principal, self._question_turn(question), rows)
         if index.closed:
             raise Problem(409, "NATIVE_HITL_TURN_CLOSED", "the original SDK wait has ended")
         asked = question.command.question

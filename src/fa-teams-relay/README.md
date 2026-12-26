@@ -174,7 +174,7 @@ API 沒有給結果（連不上、4xx、等到上限；relay 內部失敗另記 
 
 **告警回合的提問卡（Neal 2026-12-06）。** relay 沒有自己的旗標：告警或排程回合呼叫 `ask_user` 時，API 送一則
 `{"kind": "question", "reference", "notice"（`qn-`＋40 位小寫十六進位）, "question"（1～2,000 字）, "choices"（0～10 項，每項 1～200 字）,
-"allow_freeform", "minutes_left"（1～60）}`；`choices` 空而 `allow_freeform` 是 false 回 422。relay 送成一則 Adaptive Card（`execute` 模式 1.5，`submit` 模式 1.4，`submit` 模式同樣資料改用 `Action.Submit`）：
+"allow_freeform", "minutes_left"（1～60，選填）}`；沒有 `minutes_left` 時沒有回合在等，卡上不寫期限和「也可以直接打字」；`choices` 空而 `allow_freeform` 是 false 回 422。relay 送成一則 Adaptive Card（`execute` 模式 1.5，`submit` 模式 1.4，`submit` 模式同樣資料改用 `Action.Submit`）：
 標題「助理有問題要問你，請在約 m 分鐘內回答」（粗體）、問題（API 在前面寫明是哪則告警、哪個排程或你允許的那一步；最多 20 行，其餘接在最後一行；每行照 `visible()` 轉寫；成對的 `**` 畫成粗體、行內程式碼用等寬字，記號不顯示，其他 Markdown 照原文）、每個選項一個按鈕
 （verb `fa_answer`，送出的是 `{fa_answer: notice, pick: "k"}`，由 API 依編號對回存的選項），`allow_freeform` 時再加輸入框 `fa_answer_text`（必填，最多 2,000 字）與
 「送出我的回答」（資料 `{fa_answer: notice, pick: "other"}`）；按鈕前面一行淡色字「沒回答的話，助理會先用手上的資料做完。」。

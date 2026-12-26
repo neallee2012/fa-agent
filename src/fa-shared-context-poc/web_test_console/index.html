@@ -3720,7 +3720,8 @@ function renderSkillReviews(ready){
 // failed reply the list is read back first: the version in it means saved. Otherwise a refusal drops the change, and an
 // unknown outcome keeps it (``pending``) to be resent only as the same body.
 const ALERT_PATH="/api/alert-bindings",ALERT_INVALID="ALERT_BINDING_RESPONSE_INVALID";
-const ALERT_WATCH={proposed:"告警還沒結束：修復動作等你批准",verifying:"告警還沒結束：已修復，觀察中"};
+const ALERT_WATCH={proposed:"告警還沒結束：修復動作等你批准",verifying:"告警還沒結束：已修復，觀察中",
+  working:"告警還沒結束：助理還在處理，或在等你決定"};
 const alertBindings={view:null,busy:"",error:null,note:"",pending:null,form:null,revision:0};
 function clearAlertBindings(){
   alertBindings.revision++;
@@ -6197,7 +6198,7 @@ function renderQuestionCard(entry,inline=false){
   const disabled=!hitlReady()||!hitlTargetReady(target)||hitlActive(key)||Date.parse(item.expires_at)<=Date.now();
   note.className=error?"reason danger":"reason";
   note.textContent=error?friendlyError(error):
-    (item.wait==="interactive"?"等你回答":`請在 ${hitlShortTime(item.expires_at)} 前回答`)+"；這只是回答問題，不會批准任何操作。"+
+    (item.wait!=="background"&&item.wait?"等你回答":`請在 ${hitlShortTime(item.expires_at)} 前回答`)+"；這只是回答問題，不會批准任何操作。"+
     (hitlTargetReady(target)?"":"原助理的工作台入口不可用，不會改送其他助理。");
   if(item.choices.length){
     const options=document.createElement("div"),buttons=[];
@@ -6374,11 +6375,12 @@ function renderAttention(){
   const routineIssues=(routineState?.issues||[]).filter(item=>typeof item.routine_id==="string"
     &&["ROUTINE_LOCAL_TIME_MISSING","ROUTINE_LOCAL_TIME_AMBIGUOUS","NATIVE_RID_MISSING"].includes(item.code));
   const routineError=routineState?.error;
-  el("work-reminder-status").hidden=!reminders.length&&!routineIssues.length&&!routineError;
+  const earlierText=routineState?.earlier_unread===true?"較早的排程執行暫時讀不到，更新回覆時會再讀。":"";
+  el("work-reminder-status").hidden=!reminders.length&&!routineIssues.length&&!routineError&&!earlierText;
   const reminderText=reminders.length?`原工作仍待處理（只讀原回條，不另開工作）：${reminders.map(item=>item.request_id).join("、")}`:"";
   const issueText=routineIssues.length?"部分排程／原件未確認，不重送："+routineIssues.map(item=>`${item.routine_id}（${item.code}）`).join("、"):"";
   text("work-reminder-status",routineError?"原工作提醒未確認："+friendlyError(routineError):
-    [reminderText,issueText].filter(Boolean).join("；"));
+    [reminderText,issueText,earlierText].filter(Boolean).join("；"));
   const teamShown=teamHitlError||teamHitlManual&&teamHitlBusy;
   el("team-attention-status").hidden=!teamHitlSupported()||!teamShown;
   text("team-attention-status",teamHitlError?"全 Team 待辦尚未讀完；已核對的原卡保留，可更新清單重讀。":
@@ -6432,7 +6434,7 @@ function renderAttention(){
     open.addEventListener("click",()=>{if(run.thread_id!==selectedThread)switchThread(run.thread_id)});
     note.append(open);list.append(note);
   }
-  el("attention-panel").hidden=!list.children.length&&!reminders.length&&!routineIssues.length&&!routineError&&!teamShown;
+  el("attention-panel").hidden=!list.children.length&&!reminders.length&&!routineIssues.length&&!routineError&&!earlierText&&!teamShown;
   el("hitl-history-panel").hidden=!history.length;
   const retained=el("hitl-history-items");retained.replaceChildren();
   for(const reference of history)retained.append(renderHitlCard(reference,"",selectedThread));
@@ -8110,6 +8112,10 @@ function renderConversation(tasks){
     for(const item of task.native_receipt?.unavailable_sources||[]){
       const note=document.createElement("p");note.className="reason tool-source-unavailable";
       note.textContent=unavailableSourceText(item);turn.append(note);
+    }
+    if(task.native_receipt?.nothing_new===true){
+      const note=document.createElement("p");note.className="reason nothing-new";
+      note.textContent="助理回報這次沒有新消息。";turn.append(note);
     }
     if(task.continuation_state){
       const value=task.continuation_state,note=document.createElement("p");note.className="reason";

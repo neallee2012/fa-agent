@@ -1,9 +1,11 @@
 """Remote-mode pieces with an in-memory Blob stand-in; no Azure, Entra or Container Apps is contacted."""
 from __future__ import annotations
 
+import base64
+import io
+import random
 import sqlite3
 import tarfile
-import io
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,7 +15,7 @@ from azure.core.exceptions import HttpResponseError, ResourceExistsError
 
 from web_test_console.adapter import ConsoleError
 from web_test_console.remote import (
-    EasyAuthTokenProvider, LeasedArchive, RemoteBoundary, pack, unpack,
+    BLOCK_BYTES, EasyAuthTokenProvider, LeasedArchive, RemoteBoundary, _block_name, _end, _segments,
 )
 from test_m3_auth import jwk_client, signing_key  # fixtures used by picker_api
 from assistant_api_helpers import assistant_api, picker_api
@@ -36,20 +38,44 @@ class FakeBlob:
     """
 
     def __init__(self):
-        self.data, self.lease_id, self.uploads, self.next_lease = None, None, 0, 0
+        self.data, self.lease_id, self.next_lease = None, None, 0
+        self.blocks, self.staged = {}, {}  # committed (in order) and not yet committed
+        self.uploads, self.sent = 0, 0  # writes that replaced the content, bytes received since the last reset
 
     def exists(self):
         return self.data is not None
 
-    def upload_blob(self, data, overwrite=False, lease=None):
+    def _guard(self, lease):
         if self.lease_id is not None and (lease is None or lease.id != self.lease_id):
             raise _http_error(412)
+
+    def upload_blob(self, data, overwrite=False, lease=None, length=None):
+        self._guard(lease)
         if self.data is not None and not overwrite:
             raise ResourceExistsError(message="exists")
-        self.data, self.uploads = bytes(data), self.uploads + 1
+        self.data = bytes(data) if isinstance(data, bytes) else data.read(length)
+        self.blocks, self.staged = {}, {}
+        self.uploads, self.sent = self.uploads + 1, self.sent + len(self.data)
+
+    def stage_block(self, block_id, data, lease=None):
+        self._guard(lease)
+        self.staged[block_id] = data
+        self.sent += len(data)
+
+    def commit_block_list(self, block_list, lease=None):
+        self._guard(lease)
+        have = {**self.blocks, **self.staged}
+        if not all(block.id in have for block in block_list):
+            raise _http_error(400)
+        self.data = b"".join(have[block.id] for block in block_list)
+        self.blocks, self.staged = {block.id: have[block.id] for block in block_list}, {}
+        self.uploads += 1
+
+    def get_block_list(self, block_list_type="committed", lease=None):
+        return [SimpleNamespace(id=name) for name in self.blocks], []
 
     def download_blob(self, lease=None, max_concurrency=1):
-        return SimpleNamespace(readall=lambda: self.data)
+        return SimpleNamespace(readinto=lambda stream: stream.write(self.data))
 
 
 class FakeLease:
@@ -84,6 +110,26 @@ def _journal(path, value):
 def _read(path):
     with closing(sqlite3.connect(path)) as db:
         return db.execute("SELECT outcome FROM intents WHERE task_id='rid-1'").fetchone()[0]
+
+
+def unpack(raw):
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as archive:
+        return {member.name: archive.extractfile(member).read() for member in archive}
+
+
+def pack(files):
+    """What every version before block uploads wrote."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as archive:
+        for name in sorted(files):
+            info = tarfile.TarInfo(name)
+            info.size, info.mode = len(files[name]), 0o600
+            archive.addfile(info, io.BytesIO(files[name]))
+    return buffer.getvalue()
+
+
+def _refuse(*_args, **_kwargs):
+    raise _http_error(503)
 
 
 def _replica(blob, root, lost):
@@ -136,7 +182,7 @@ def test_failed_upload_is_reported_before_the_caller_can_continue(tmp_path):
     blob, lost = FakeBlob(), []
     archive = _replica(blob, tmp_path / "state", lost)
     _journal(tmp_path / "state" / "console.sqlite3", "UNKNOWN")
-    blob.upload_blob = lambda *args, **kwargs: (_ for _ in ()).throw(_http_error(503))
+    blob.stage_block = blob.upload_blob = _refuse
     with pytest.raises(ConsoleError) as refused:
         archive.persist(tmp_path / "state" / "console.sqlite3")
     assert refused.value.code == "REMOTE_STATE_UNAVAILABLE" and len(lost) == 1
@@ -202,27 +248,174 @@ def test_restore_never_overwrites_files_already_in_the_container(tmp_path):
     ("../escape.sqlite3", tarfile.REGTYPE), ("/abs.sqlite3", tarfile.REGTYPE), ("a/./b", tarfile.REGTYPE),
     ("link", tarfile.SYMTYPE), ("folder", tarfile.DIRTYPE), ("a/b/c/d/e", tarfile.REGTYPE),
 ])
-def test_unpack_accepts_only_plain_relative_files(name, kind):
+def test_restore_accepts_only_plain_relative_files(tmp_path, name, kind):
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as archive:
         info = tarfile.TarInfo(name)
         info.type = kind
         archive.addfile(info, io.BytesIO(b"") if kind == tarfile.REGTYPE else None)
-    with pytest.raises(ConsoleError):
-        unpack(buffer.getvalue())
+    _refused_restore(tmp_path, buffer.getvalue())
 
 
-def test_unpack_rejects_duplicates_and_round_trips_plain_files():
-    assert unpack(pack({"a.sqlite3": b"1", "agents/x/journal.sqlite3": b"2"})) == {
-        "a.sqlite3": b"1", "agents/x/journal.sqlite3": b"2"}
+def _refused_restore(tmp_path, raw):
+    blob = FakeBlob()
+    blob.data = raw
+    with pytest.raises(ConsoleError) as refused:
+        _replica(blob, tmp_path / "state", [])
+    assert refused.value.code == "REMOTE_STATE_INVALID"
+    assert not any(path.is_file() for path in (tmp_path / "state").rglob("*"))
+
+
+def test_restore_rejects_duplicates_and_a_cut_off_archive(tmp_path):
+    _refused_restore(tmp_path, pack({"a.sqlite3": b"1" * 5000})[:3000])
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w") as archive:
         for _ in range(2):
             info = tarfile.TarInfo("a.sqlite3")
             info.size = 1
             archive.addfile(info, io.BytesIO(b"1"))
+    _refused_restore(tmp_path, buffer.getvalue())
+
+
+@pytest.mark.parametrize("size", [0, 1, 512, BLOCK_BYTES - 1, BLOCK_BYTES, BLOCK_BYTES + 1, 3 * BLOCK_BYTES + 700])
+def test_the_archive_is_byte_for_byte_what_older_versions_write(size):
+    files = {"console.sqlite3": random.Random(size).randbytes(size), "agents/b/journal.sqlite3": b"x" * 600}
+    body = b"".join(segment for name in sorted(files) for segment in _segments(name, files[name]))
+    assert body + _end(len(body)) == pack(files) and _end(0) == pack({})
+
+
+def test_block_names_are_as_long_as_the_ones_the_sdk_makes_for_a_whole_upload_in_pieces():
+    # Azure refuses a name of another length while a cut-off write's blocks still wait on the Blob, and an older version
+    # uploads an archive over 64 MB in pieces: with other lengths, rolling back could leave it unable to save.
+    from azure.storage.blob._shared.uploads import BlockBlobChunkUploader
+
+    uploader = BlockBlobChunkUploader(
+        service=SimpleNamespace(stage_block=lambda *_args, **_kwargs: None), total_size=1, chunk_size=1, stream=None,
+        parallel=False, encryptor=None, padder=None, progress_hook=None)
+    _, encoded = uploader._upload_chunk(0, b"x")
+    assert len(base64.b64decode(encoded)) == len(_block_name(b"x"))
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_journal_that_grew_past_the_cap_unsaved_never_reaches_the_blob_with_another_write(tmp_path, monkeypatch, whole):
+    from web_test_console import remote
+
+    monkeypatch.setattr(remote, "MAX_ARCHIVE_BYTES", 128 * 1024)
+    _journal(tmp_path / "seed" / "a.sqlite3", "x")
+    _journal(tmp_path / "seed" / "b.sqlite3", "x")
+    blob, lost = FakeBlob(), []
+    blob.data = saved = pack({name: (tmp_path / "seed" / name).read_bytes() for name in ("a.sqlite3", "b.sqlite3")})
+    archive = _replica(blob, tmp_path / "state", lost)
+    archive.by_block = not whole
+    _journal(tmp_path / "state" / "a.sqlite3", "x" * 200 * 1024)
+    _journal(tmp_path / "state" / "b.sqlite3", "small")
+    for name in ("a.sqlite3", "b.sqlite3"):  # a is committed locally but refused; b must not carry it along
+        with pytest.raises(ConsoleError) as refused:
+            archive.persist(tmp_path / "state" / name)
+        assert refused.value.code == "REMOTE_STATE_FULL"
+    assert blob.data == saved and not archive.lost and archive.by_block is not whole
+    _replica(blob, tmp_path / "restarted", lost)
+
+
+def _two_big_journals(root):
+    noise = random.Random(1)
+    for name in ("agents/a/journal.sqlite3", "console.sqlite3"):
+        _journal(root / name, noise.randbytes(400_000).hex())
+
+
+def test_only_changed_blocks_are_uploaded_and_an_older_archive_is_taken_over_as_it_is(tmp_path):
+    _two_big_journals(tmp_path / "seed")
+    names = ("agents/a/journal.sqlite3", "console.sqlite3")
+    blob, lost = FakeBlob(), []
+    blob.data = pack({name: (tmp_path / "seed" / name).read_bytes() for name in names})
+    archive = _replica(blob, tmp_path / "state", lost)
+    journal = tmp_path / "state" / names[0]
+
+    def write(task):
+        blob.sent = 0
+        with closing(sqlite3.connect(journal)) as db, db:
+            db.execute("INSERT INTO intents VALUES (?, ?)", (task, "y" * 9000))
+        archive.persist(journal)
+        assert blob.data == pack({name: (tmp_path / "state" / name).read_bytes() for name in names})
+        return blob.sent
+
+    assert write("first") > 1_600_000  # the older archive has no named blocks, so all of it goes up once
+    # The first journal grows, yet nothing of the one after it is sent again.
+    assert write("second") < 6 * BLOCK_BYTES
+    restarted = _replica(blob, tmp_path / "restarted", lost)
+    journal, archive = tmp_path / "restarted" / names[0], restarted
+    blob.sent = 0
+    with closing(sqlite3.connect(journal)) as db, db:
+        db.execute("INSERT INTO intents VALUES ('third', 'z')")
+    restarted.persist(journal)
+    assert blob.sent < 6 * BLOCK_BYTES and restarted.by_block and lost == []
+
+
+def test_an_upload_cut_off_midway_leaves_the_last_complete_archive(tmp_path):
+    blob, lost = FakeBlob(), []
+    archive = _replica(blob, tmp_path / "state", lost)
+    journal = tmp_path / "state" / "console.sqlite3"
+    _journal(journal, "kept")
+    archive.persist(journal)
+    saved = blob.data
+    _journal(journal, "z" * 300_000)
+    stage, sent = blob.stage_block, []
+
+    def cut_off(*args, **kwargs):
+        if len(sent) == 2:
+            raise ConnectionError("cut off")
+        sent.append(args[0])
+        stage(*args, **kwargs)
+
+    blob.stage_block, blob.upload_blob = cut_off, _refuse
     with pytest.raises(ConsoleError):
-        unpack(buffer.getvalue())
+        archive.persist(journal)
+    assert blob.staged and blob.data == saved and lost == [tmp_path / "state"]
+    del blob.stage_block, blob.upload_blob
+    restored = _replica(blob, tmp_path / "restored", lost)
+    assert _read(tmp_path / "restored" / "console.sqlite3") == "kept"
+    _journal(tmp_path / "restored" / "console.sqlite3", "next")
+    restored.persist(tmp_path / "restored" / "console.sqlite3")
+    assert blob.data == pack({"console.sqlite3": (tmp_path / "restored" / "console.sqlite3").read_bytes()})
+
+
+@pytest.mark.parametrize("broken", ["get_block_list", "stage_block", "commit_block_list"])
+def test_a_refused_block_write_falls_back_to_whole_uploads_and_loses_nothing(tmp_path, capsys, broken):
+    blob, lost = FakeBlob(), []
+    setattr(blob, broken, _refuse)
+    archive = _replica(blob, tmp_path / "state", lost)
+    _two_big_journals(tmp_path / "state")
+    link = tmp_path / "state" / "agents" / "a" / "config.json"
+    link.write_bytes(b"{}")
+    archive.persist_file(link)
+    for name in ("agents/a/journal.sqlite3", "console.sqlite3"):
+        archive.persist(tmp_path / "state" / name)
+    paths = [path for path in (tmp_path / "state").rglob("*") if path.is_file()]
+    assert blob.data == pack({path.relative_to(tmp_path / "state").as_posix(): path.read_bytes()
+                                       for path in paths}) and len(paths) == 3
+    assert not archive.by_block and not archive.lost and lost == []
+    assert capsys.readouterr().err.count("REMOTE_STATE_WHOLE_UPLOADS") == 1
+
+
+def test_two_writers_never_mix_and_the_replaced_one_does_not_try_a_whole_upload(tmp_path, capsys):
+    blob, lost = FakeBlob(), []
+    old = _replica(blob, tmp_path / "old", lost)
+    _journal(tmp_path / "old" / "console.sqlite3", "a" * 200_000)
+    commit, taken = blob.commit_block_list, []
+
+    def take_over_first(*args, **kwargs):  # the new replica starts between the old one's blocks and its commit
+        if not taken:
+            taken.append(_replica(blob, tmp_path / "new", lost))
+            _journal(tmp_path / "new" / "console.sqlite3", "new")
+            taken[0].persist(tmp_path / "new" / "console.sqlite3")
+        commit(*args, **kwargs)
+
+    blob.commit_block_list = take_over_first
+    with pytest.raises(ConsoleError):
+        old.persist(tmp_path / "old" / "console.sqlite3")
+    assert lost == [tmp_path / "old"] and not taken[0].lost
+    assert blob.data == pack({"console.sqlite3": (tmp_path / "new" / "console.sqlite3").read_bytes()})
+    assert "REMOTE_STATE_WHOLE_UPLOADS" not in capsys.readouterr().err
 
 
 def test_only_the_configured_platform_principal_is_admitted_and_its_token_is_used():
@@ -557,3 +750,32 @@ def test_remote_bundle_changes_only_the_client_and_paths_and_pins_new_bytes(pick
     assert launcher.main(args) == 2
     assert launcher.main(args[:4] + ["0" * 64] + args[5:-1] + [str(tmp_path / "other")]) == 2
     assert launcher.main(args[:6] + ["not-a-uuid"] + args[7:-1] + [str(tmp_path / "third")]) == 2
+
+
+def test_the_release_check_finds_a_lost_record_or_journal_and_accepts_new_ones(tmp_path, capsys):
+    from web_test_console import archive_backup
+
+    def archive(**journals):
+        blob = FakeBlob()
+        files = {"agents/x/config.json": b"{}"}
+        for name, tasks in journals.items():
+            path = tmp_path / f"{name}-{len(list(tmp_path.iterdir()))}.sqlite3"
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("CREATE TABLE intents (task_id TEXT, phase TEXT, outcome TEXT, PRIMARY KEY(task_id, phase))")
+                db.executemany("INSERT INTO intents VALUES (?, 'work', 'the reply')", [(task,) for task in tasks])
+            files[f"{name}.sqlite3"] = path.read_bytes()
+        blob.data = pack(files)
+        return blob
+
+    before = archive(a=["1", "2"], b=["1"])
+    assert archive_backup.check(before, archive(a=["1", "2", "3"], b=["1"]))
+    assert not archive_backup.check(before, archive(a=["1", "3", "4"], b=["1"]))  # more rows, but one of the old is lost
+    assert not archive_backup.check(before, archive(a=["1", "2"]))
+    damaged = archive(a=["1", "2"], b=["1"])
+    whole = damaged.data
+    page = whole.index(b"SQLite format 3") + 4096  # the first table's records; its index is another page
+    damaged.data = whole[:page] + bytes(4096) + whole[page + 4096:]
+    assert not archive_backup.check(before, damaged)
+    damaged.data = whole[:3000]
+    assert not archive_backup.check(before, damaged)
+    assert capsys.readouterr().out.count("RECORDS MISSING") == 4

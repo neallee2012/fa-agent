@@ -376,7 +376,7 @@ def test_the_owner_lists_this_agents_bindings_with_their_current_version_and_ope
     assert [item["binding"]["binding_id"] for item in only] == [first_id]
 
 
-def test_one_unfinished_turn_per_binding_later_alerts_are_kept_not_opened_and_summarised_next_time(alert_api):
+def test_one_unfinished_turn_per_binding_and_an_alert_that_came_meanwhile_gets_the_next(alert_api):
     case = alert_api
     binding_id = bind(case)["binding"]["binding_id"]
     first = post(case, binding_id, alert("alert-1")).json()
@@ -387,20 +387,42 @@ def test_one_unfinished_turn_per_binding_later_alerts_are_kept_not_opened_and_su
     resolved = post(case, binding_id, alert("alert-1", condition="Resolved"))
     assert resolved.status_code == 202 and resolved.json()["outcome"] == "resolved"
     assert sends(case) == before and list(alert_turns(case)) == [first["request_id"]]
-    # A resend of the busy alert stays not opened, even after the binding is free again.
+    # ADR-0029 §2, whatever Hosted runs: the write that frees the binding gives it to the busy alert, sent once.
     case.remote.completed(first["request_id"])
     case.clock.tick()
-    assert post(case, binding_id, alert("alert-2")).json()["outcome"] == "binding_busy"
     view = case.client.get(case.owner_prefix + "/" + binding_id, headers=case.headers).json()
-    assert view["in_flight"] is None and view["unopened_count"] == 2
-    assert [(item["reason"], item["monitor_condition"]) for item in view["unopened"]] == [
-        ("binding_busy", "Fired"), ("resolved", "Resolved")]
-    third = post(case, binding_id, alert("alert-3")).json()
-    assert third["outcome"] == "dispatch" and sends(case) == before + 1
-    summary = case.remote.records[third["request_id"]].routine.trigger_data["unopened_since_last_turn"]
-    assert summary["count"] == 2 and len(summary["recent"]) == 2
-    view = case.client.get(case.owner_prefix + "/" + binding_id, headers=case.headers).json()
-    assert view["in_flight"] == third["request_id"] and view["unopened_count"] == 0
+    assert (view["in_flight"], view["unopened_count"]) == (busy.json()["request_id"], 0)
+    assert [(item["reason"], item["monitor_condition"]) for item in view["unopened"]] == [("resolved", "Resolved")]
+    case.clock.tick()
+    assert post(case, binding_id, alert("alert-2")).json() == {**busy.json(), "outcome": "dispatch"}
+    assert sends(case) == before + 1
+    data = case.remote.records[busy.json()["request_id"]].routine.trigger_data
+    assert "unopened_since_last_turn" not in data and "alertContext" in data
+
+
+def test_a_refused_alert_gives_the_binding_and_what_it_was_to_look_into_to_the_next(alert_api, monkeypatch):
+    from shared_context.errors import Problem
+    from shared_context.native_alerts import NativeAlertService
+
+    case = alert_api
+    binding_id = bind(case)["binding"]["binding_id"]
+    first, second, third, fourth = (post(case, binding_id, alert(f"alert-{number}")).json()["request_id"]
+                                    for number in range(1, 5))
+    build = NativeAlertService._first_submission
+
+    def gone(intent, *rest):
+        if intent.request_id == second:
+            raise Problem(409, "NATIVE_CONVERSATION_MISSING", "synthetic")
+        return build(intent, *rest)
+
+    monkeypatch.setattr(NativeAlertService, "_first_submission", staticmethod(gone))
+    case.remote.completed(first)
+    for _ in range(3):
+        case.clock.tick()
+    assert set(alert_turns(case)) == {first, third}
+    waiting = case.remote.records[third].routine.trigger_data["unopened_since_last_turn"]
+    assert waiting["count"] == 1 and waiting["recent"][0]["alertId"].endswith("alert-4")
+    assert [item["reason"] for item in view_of(case, binding_id)["unopened"]] == ["refused"]
 
 
 def test_a_saved_alert_not_sent_before_a_restart_is_sent_once_by_the_clock(alert_api):
@@ -537,7 +559,7 @@ def test_a_4xx_after_hosted_holds_the_rid_never_frees_the_binding(alert_api):
 
 def test_after_an_owner_edit_the_old_unfinished_alert_still_holds_the_binding_until_it_ends(alert_api, monkeypatch):
     """Claude r2 P2-B (ADR-0018 §4): at most one unfinished turn per binding across versions; the old turn is still
-    observed to its end, its usage is recorded, and only then does the binding take a new alert."""
+    observed to its end, its usage is recorded, and only then does the binding go to the alert that waited."""
     from shared_context.behavior_native_turn_api import NativeTurnGateway
 
     case = alert_api
@@ -556,9 +578,9 @@ def test_after_an_owner_edit_the_old_unfinished_alert_still_holds_the_binding_un
                                                    account(control, result, composition))[1]))
     case.remote.completed(first)
     case.clock.tick()
-    assert first in accounted and view_of(case, binding_id)["in_flight"] is None
-    third = post(case, binding_id, alert("alert-3")).json()
-    assert third["outcome"] == "dispatch" and list(alert_turns(case)) == [first, third["request_id"]]
+    assert first in accounted and view_of(case, binding_id)["in_flight"] == busy["request_id"]
+    case.clock.tick()
+    assert list(alert_turns(case)) == [first, busy["request_id"]]
 
 
 def test_a_transient_store_failure_in_the_authority_check_keeps_the_alert_for_the_next_tick(alert_api, monkeypatch):

@@ -280,13 +280,14 @@ def test_seed_matches_the_complete_definition_not_an_older_same_build_flag_set()
     assert desired["environment_variables"]["FA_NATIVE_HITL_ENABLED"] == "1"
 
 
-def test_a_seed_version_declares_the_pair_its_image_runs():
+def test_a_seed_version_declares_what_its_image_runs_and_reads():
     """ADR-0009 M11 C6: an undeclared definition is taken for 1.0.26/1.0.103, so a newer image under it would not start."""
-    from shared_context.sdk_pin import PINNED_RELEASE_TEXT, RELEASE_ENV
+    from shared_context.sdk_pin import declared_releases
     module = stage_module("seed_agents.py")
     for agent in module.STAGE["agents"]:
-        desired = module.definition(agent, "registry.invalid/agent@sha256:" + "a" * 64)
-        assert desired["environment_variables"][RELEASE_ENV] == PINNED_RELEASE_TEXT, agent["name"]
+        image = "registry.invalid/agent@sha256:" + "a" * 64
+        desired = module.definition(agent, image)
+        assert declared_releases(image).items() <= desired["environment_variables"].items(), agent["name"]
 
 
 def test_console_overlay_over_a_first_install_replaces_each_flag_once(monkeypatch):

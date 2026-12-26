@@ -5,7 +5,7 @@ import pytest
 from shared_context.behavior_agent_versions import HostedVersions, route, sync_all
 from shared_context.behavior_agent_onboarding import FoundryCallError
 from shared_context.errors import Problem
-from shared_context.sdk_pin import PINNED_RELEASE_TEXT
+from shared_context.sdk_pin import declared_releases
 from test_agent_versions import A, Clock, Foundry, R, _sync
 
 
@@ -220,7 +220,7 @@ def test_new_definition_inherits_the_agents_served_flags_not_an_unpublished_cand
     foundry.add(R.agent_name, 5, "candidate", definition=candidate)
     foundry.selectors[R.agent_name] = "4"
     desired, label = desired_source(image_source(foundry, R, "next:image"))()
-    assert desired["environment_variables"] == {"FA_NATIVE_HITL_ENABLED": "0", **PIN}
+    assert desired["environment_variables"] == {"FA_NATIVE_HITL_ENABLED": "0", **declared_releases("next:image")}
     assert label == "agent-r:4"
     assert foundry.versions[R.agent_name][1]["definition"] == candidate
 
@@ -236,11 +236,11 @@ def test_a_new_image_runs_its_own_runtime_not_the_one_the_old_definition_named()
     foundry.add(R.agent_name, 4, "old", definition=served)
     foundry.selectors[R.agent_name] = "4"
     desired, _ = desired_source(image_source(foundry, R, "next:image"))()
-    assert desired["environment_variables"] == {"TZ": "Asia/Taipei", **PIN}
+    assert desired["environment_variables"] == {"TZ": "Asia/Taipei", **declared_releases("next:image")}
 
 
-# ADR-0009 §3 (c): sync writes the pair the new image runs next to the image.
-PIN = {"FA_SDK_RELEASE": PINNED_RELEASE_TEXT}
+# ADR-0009 §3 (c): sync writes what the new image runs and reads next to the image.
+PIN = declared_releases("new:image")
 NATIVE_GROUPS = {"FA_NATIVE_TURNS": "foundry-native-v3", "FA_NATIVE_GROUPS_ENABLED": "1"}  # ADR-0009 3d-ii: v3 only
 
 
@@ -357,7 +357,7 @@ def test_identical_historical_definition_does_not_switch_away_from_the_served_ve
     from shared_context import behavior_agent_versions as versions
 
     foundry = Foundry(R)
-    desired = {"kind": "hosted", "image": "same:image", "environment_variables": dict(PIN),
+    desired = {"kind": "hosted", "image": "same:image", "environment_variables": declared_releases("same:image"),
                "session_configuration": {"idle_timeout_seconds": 900}}
     foundry.add(R.agent_name, 4, "same", definition=desired)
     foundry.add(R.agent_name, 5, "same", definition=desired)

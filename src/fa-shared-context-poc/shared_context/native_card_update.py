@@ -25,7 +25,7 @@ from .errors import Problem
 from .native_card_notice import _LOST, MAX_ATTEMPTS, NoticeMessage, message_key, owner_reference
 from .native_hitl import NativeHitlPending
 from .native_hitl_attention import approval_code
-from .native_teams_relay import CHAT_PARTITION, RelayStep, TeamsRelay, detached_reply, relay_step
+from .native_teams_relay import CHAT_PARTITION, RelayStep, TeamsRelay, detached_reply
 
 # Between two tries of one card.
 PAUSE_SECONDS = 10
@@ -124,6 +124,6 @@ class CardUpdates:
         relay, sender = self.notices.relays.get(row.agent_id), self.notices.sender
         reference = None if relay is None else owner_reference(self.hitl, self.records, owner, relay, row.agent_id)
         token = None if reference is None else sender.token(label=LABEL)
-        return token is not None and sender.send(relay.invocations_url, relay_step(
-            view.pending.command, RelayCardUpdate, reference=reference, message=row.message,
+        return token is not None and sender.send(relay.invocations_url, self.notices.step(
+            view.pending, RelayCardUpdate, reference=reference, message=row.message,
             code=approval_code(row.pending_id), state=state, text=text), token, label=LABEL) == "sent"

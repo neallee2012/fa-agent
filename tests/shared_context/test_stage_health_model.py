@@ -61,7 +61,7 @@ def test_the_workbench_is_judged_by_its_share_of_failed_requests(script):
     # One restart under one open page made 5 errors in 5 minutes and paged Sev1 (2026-12-26).
     console = script.desired(STAGE)[1]["console"]["signalGroups"]
     assert [s["name"] for s in console["azureResource"]["signals"]] == ["replicas"]
-    everything, writes = console["azureLogAnalytics"]["signals"]
+    everything, writes, _ = console["azureLogAnalytics"]["signals"]
     for failed in (everything, writes):
         assert failed["queryText"].startswith("ContainerAppHTTPLogs\n")
         assert f"ContainerAppName == '{STAGE['console_app']}'" in failed["queryText"]
@@ -71,6 +71,21 @@ def test_the_workbench_is_judged_by_its_share_of_failed_requests(script):
         assert failed["evaluationRules"]["degradedRule"]["threshold"] == 5
     assert "total < 10" in everything["queryText"] and "Method" not in everything["queryText"]
     assert "total < 5," in writes["queryText"] and "Method !in ('GET'" in writes["queryText"]
+
+
+def test_a_workbench_that_keeps_crashing_counts_without_visitors(script):
+    crashes = script.desired(STAGE)[1]["console"]["signalGroups"]["azureLogAnalytics"]["signals"][-1]
+    assert crashes["name"] == "crashes-15m"
+    assert crashes["queryText"].startswith("ContainerAppSystemLogs\n")
+    assert f"ContainerAppName == '{STAGE['console_app']}'" in crashes["queryText"]
+    assert "Log !has \"exit code '0'\"" in crashes["queryText"]  # a release stops the old container with 0
+    assert crashes["evaluationRules"]["unhealthyRule"]["threshold"] == 3  # 2026-12-26 had two, and both recovered
+
+
+def test_one_failing_agent_is_not_hidden_by_the_busy_one(script):
+    hosted, = script.desired(STAGE)[1]["hosted"]["signalGroups"]["azureLogAnalytics"]["signals"]
+    assert "agent !startswith 'fa-teams-relay'" in hosted["queryText"]
+    assert "by agent\n| summarize failed_pct = coalesce(max(" in hosted["queryText"]
 
 
 def test_a_non_stage_profile_is_refused(script):

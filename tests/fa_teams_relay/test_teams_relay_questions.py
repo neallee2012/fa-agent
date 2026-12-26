@@ -300,3 +300,13 @@ def test_a_saved_answer_stays_on_the_card_when_a_later_press_of_it_is_handled_an
         assert writes == []
 
     asyncio.run(scenario())
+
+
+def test_a_question_no_turn_waits_on_names_no_deadline_and_invites_no_typing(relay):
+    chat = relay()
+    notice = {key: value for key, value in NOTICE.items() if key != "minutes_left"}
+    assert chat.invoke({**notice, "allow_freeform": False}).json() == {"state": "sent"}
+    content = sent_card(chat)
+    lines = [run["text"] for block in content["body"] if block["type"] == "RichTextBlock" for run in block["inlines"]]
+    assert lines == ["助理有問題要問你", "要先停 vm-a 嗎？", "還是等\\u202e明天？"]
+    assert len(content["actions"]) == 2

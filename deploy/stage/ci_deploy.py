@@ -30,8 +30,8 @@ come from the selected profile (api_environment), so an ENV change is a normal P
   python3 deploy/stage/ci_deploy.py gate <api-ref>  -> ADR-0009 phase 3b compatibility gate, before sync: the new API
                                                        image (sync job, API identity) reads every binding row and the
                                                        version definitions they name, never a session; stops only
-                                                       when the profile arms it (compatibility_gate_armed) and no
-                                                       approved release override applies (deploy/README.md#compat-gate)
+                                                       when the profile arms it (compatibility_gate_armed,
+                                                       deploy/README.md#compat-gate)
   python3 deploy/stage/ci_deploy.py sync <api-ref> <hosted-ref>
   python3 deploy/stage/ci_deploy.py api <api-ref>
   python3 deploy/stage/ci_deploy.py follow <api-ref> <hosted-ref>  -> verify versions, then finish all Agent follows;
@@ -162,7 +162,7 @@ def check():
     feed_config()
     api_secrets()
     console_overlay(STAGE.get("console_environment") or {})
-    gate_settings()
+    gate_armed()
 
 
 def meta():
@@ -235,7 +235,7 @@ def _release_file():
 
 
 def release():
-    """The selected profile's release version, for the run summary and the gate override's binding."""
+    """The selected profile's release version, for the run summary."""
     path = _release_file()
     if not path.exists():
         return "none"
@@ -245,32 +245,18 @@ def release():
     return version
 
 
-# ADR-0009 phase 3b compatibility gate (deploy/README.md#compat-gate). Arming is a reviewed profile change; the
-# override is a reviewed release-file change bound to that one release (a stage release PR is Neal's decision), so
-# both are logged in git, and the override again in the run summary and the gate's job log.
-OVERRIDE_KEYS = {"release", "approved_by", "approved_at", "reason"}
+# ADR-0009 phase 3b compatibility gate (deploy/README.md#compat-gate). Arming, or not, is a reviewed profile change.
 # The gate's own wait (18 polls x 10 s = 3 min), not the sync job's 30 min: a hung gate execution is stopped, and
 # then is a warning unarmed and a refusal armed (deploy/README.md#compat-gate, "時間").
 GATE_POLL_ATTEMPTS = 18
 
 
-def gate_settings():
-    """(armed, override or None), checked in meta before any build: a stale or malformed override stops the run."""
+def gate_armed():
+    """Whether a refusal stops the deploy; checked in meta before any build."""
     armed = STAGE.get("compatibility_gate_armed", False)
     if type(armed) is not bool:
         raise SystemExit("compatibility_gate_armed must be true or false")
-    path = _release_file()
-    override = (json.loads(path.read_text(encoding="utf-8")).get("compatibility_gate_override")
-                if path.exists() else None)
-    if override is None:
-        return armed, None
-    if (not isinstance(override, dict) or set(override) != OVERRIDE_KEYS
-            or not all(isinstance(value, str) and value.strip() and len(value) <= 400 for value in override.values())):
-        raise SystemExit(f"{path}: compatibility_gate_override needs exactly {sorted(OVERRIDE_KEYS)} as short text")
-    if override["release"] != release():
-        raise SystemExit(f"{path}: compatibility_gate_override names release {override['release']!r}, not this "
-                         f"release {release()!r}; an override is for one release only, remove it")
-    return armed, override
+    return armed
 
 
 # Web PubSub hints (v16; shared_context/realtime_push.py). Same formats the API checks at startup.
@@ -885,7 +871,7 @@ def sync(api_ref, hosted_ref, *, follow=False):
     print(f"sync {name} Succeeded")
 
 
-def _gate_script(armed, override):
+def _gate_script(armed):
     """The gate from the new API image: its SUPPORTED_STATE_PROFILES is the new API's set (no second source)."""
     raw = _config_bytes()
     blob = base64.b64encode(zlib.compress(raw, 9)).decode()
@@ -893,8 +879,6 @@ def _gate_script(armed, override):
     argv = ["--config", f"{runtime_root}/config.json"]
     if armed:
         argv.append("--armed")
-    if override is not None:
-        argv += ["--override", json.dumps(override, sort_keys=True, ensure_ascii=False)]
     return "\n".join([
         "import base64,hashlib,logging,zlib",
         "from pathlib import Path",
@@ -915,15 +899,9 @@ def gate(api_ref):
     Unarmed it only reports (a failed run is a warning); armed, a refusal or an unreadable row/definition stops."""
     if not api_ref.startswith(STAGE["registry"] + "/fa-behavior-api@sha256:"):
         raise SystemExit("api image must be a digest reference from the selected registry")
-    armed, override = gate_settings()
-    if override is not None:
-        note = (f"compatibility gate override for release {override['release']} approved by {override['approved_by']} "
-                f"at {override['approved_at']}: {override['reason']}")
-        print(f"::warning::{note}")
-        _gate_summary(f"OVERRIDE ({note})")
+    armed = gate_armed()
     try:
-        status, name = _run_job(api_ref, _gate_script(armed, override), attempts=GATE_POLL_ATTEMPTS,
-                                stop_on_timeout=True)
+        status, name = _run_job(api_ref, _gate_script(armed), attempts=GATE_POLL_ATTEMPTS, stop_on_timeout=True)
     except (Exception, SystemExit) as error:
         _gate_summary(f"did not run to the end (armed={armed}): {type(error).__name__}: {error}")
         if armed:
@@ -939,30 +917,30 @@ def gate(api_ref):
     # The job's status carries no output: the project-vetoed versions (ADR-0009 4d) are in the same log.
     where = (f"read DEPLOY_COMPAT_GATE in the {STAGE['sync_job']} execution {name} log (Log Analytics); "
              "each DEPLOY_VERSION_VETOED line there is a project-vetoed version: consider moving the selector back")
-    decision = _gate_decision(status, armed, override)
-    _gate_summary(f"job {name} {status} (armed={armed}, override={override is not None}); decision: {decision}; "
+    decision = _gate_decision(status, armed)
+    _gate_summary(f"job {name} {status} (armed={armed}); decision: {decision}; "
                   f"refusal count and per-Agent verdicts: {where}")
     if status == "Succeeded":
         # "finished", not "passed": unarmed, a Succeeded job may still carry decision=observe with refusals.
-        print(f"compatibility gate {name} finished (armed={armed}, override={override is not None}); "
+        print(f"compatibility gate {name} finished (armed={armed}); "
               f"decision: {decision}; report: {where}")
         return
     if not armed:
         print(f"::warning::compatibility gate {name} {status} while not armed; the deploy goes on. {where}")
         return
-    raise SystemExit(f"compatibility gate {name} {status}: a binding row records a profile this API does not support, "
-                     f"or the rows/definitions could not be read; nothing was deployed. {where}. Move those Agents "
-                     "first, or merge an approved one-release override (deploy/README.md#compat-gate)")
+    raise SystemExit(f"compatibility gate {name} {status}: this build cannot read what an Agent saved, or the "
+                     f"rows/definitions could not be read; nothing was deployed. {where}. Deploy a build that reads "
+                     "it, or move those Agents first (deploy/README.md#compat-gate)")
 
 
-def _gate_decision(status, armed, override):
+def _gate_decision(status, armed):
     """What the job status proves about the gate's decision. An ARM job execution carries only a status (no exit
     code, no output), so the refusal count is in the job log alone; main() exits 1 only for an armed refusal."""
     if status != "Succeeded":
         return "refuse, or the rows/definitions could not be read" if armed else f"unknown (job {status})"
     if not armed:
         return "pass or observe (refusals, if any, are only reported)"
-    return "pass or override (refusals, if any, passed by the override)" if override else "pass (0 refusals)"
+    return "pass (0 refusals)"
 
 
 def _gate_summary(text):

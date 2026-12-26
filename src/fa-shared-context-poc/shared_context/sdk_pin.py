@@ -14,8 +14,9 @@ SDK_VERSION: SdkVersion = get_args(SdkVersion)[0]
 RUNTIME_VERSION: RuntimeVersion = get_args(RuntimeVersion)[0]
 RUNTIME_PATH = f"/opt/copilot/{RUNTIME_VERSION}/prebuilds/linux-x64/copilot-runtime"
 
-# (sdk, runtime) pairs written by earlier builds; add one only with a test that this runtime resumes its saved state.
-OLDER_RELEASES: tuple[tuple[str, str], ...] = (("1.0.13", "1.0.83"), ("1.0.26", "1.0.103"))  # test_*_cross_version_native
+# Other (sdk, runtime) pairs this build reads; add one only with a test that this runtime resumes its saved state
+# (test_*_cross_version_native). The last is the next upgrade's, so this build still reads what it saved after a rollback.
+OLDER_RELEASES: tuple[tuple[str, str], ...] = (("1.0.13", "1.0.83"), ("1.0.26", "1.0.103"), ("2.0.16", "1.0.129"))
 KNOWN_RELEASES = ((SDK_VERSION, RUNTIME_VERSION), *OLDER_RELEASES)
 # Saved records validate against these, so a record written by a known earlier release still parses.
 KnownSdkVersion = Literal[tuple(sdk for sdk, _ in KNOWN_RELEASES)]
@@ -26,9 +27,22 @@ WIRE_RELEASE = ("1.0.26", "1.0.103")
 # The pair each state profile's sent material names. Plain strings, since this module imports nothing of FA's;
 # ``test_sdk_pin`` holds the keys to ``native_responses_wire``'s constants.
 PROFILE_RELEASES = {"foundry-native-v2": OLDER_RELEASES[0], "foundry-native-v3": WIRE_RELEASE}
-# ADR-0009 §3 (c) Guard A/B: the Hosted definition ENV naming the pair its image runs ("<sdk>/<runtime>"). Sync writes
-# it where it writes the image; the image refuses to start under another pair, so the API may trust it.
-RELEASE_ENV = "FA_SDK_RELEASE"
+# ADR-0009 §3 (c): the Hosted definition ENVs naming the pair its image runs ("<sdk>/<runtime>") and every pair whose
+# saved state it reads (comma-separated). Sync writes both where it writes the image; the image refuses to start under
+# a declaration that is not its own, so the API may trust them.
+RELEASE_ENV, READS_ENV = "FA_SDK_RELEASE", "FA_SDK_READS"
 PINNED_RELEASE_TEXT = f"{SDK_VERSION}/{RUNTIME_VERSION}"
+READS_TEXT = ",".join("/".join(pair) for pair in KNOWN_RELEASES)
+
+
+def declared_releases(image: str) -> dict[str, str]:
+    """What sync writes with ``image``. ``READS_ENV`` names the image it speaks for: a build from before that ENV copies
+    it onto its own image unchanged, and must not be taken to read what this build reads."""
+    return {RELEASE_ENV: PINNED_RELEASE_TEXT, READS_ENV: f"{image}={READS_TEXT}"}
+
+
 # Every v3 version published before the declaration existed (stage 40-43) runs this pair; fixed, not the pin.
 UNDECLARED_RELEASE = ("1.0.26", "1.0.103")
+# What versions published before ``READS_ENV`` existed ran, in release order: each reads its own pair and those before
+# it. History, so it never grows: every later version declares what it reads.
+RELEASES_BEFORE_READS = (("1.0.13", "1.0.83"), UNDECLARED_RELEASE, ("1.0.34", "1.0.112"))

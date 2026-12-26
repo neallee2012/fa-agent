@@ -1,0 +1,356 @@
+#!/usr/bin/env python3
+"""Real-case score for one FA assistant: send the cases through the FA API, judge them, add Foundry Evaluation scores.
+
+  agent_cases.py send    --config C --agent ID --workspace W --out DIR [--repeat 1] [--case ID ...]   paid model turns
+  agent_cases.py judge   --config C --workspace W --out DIR                                           read-only, free
+  agent_cases.py foundry --project ENDPOINT --out DIR [--judge-model gpt-6-luna]                      paid judge calls; leaves one eval
+
+``send`` notes each request ID in DIR/sent.jsonl before sending it, appends one line per run to DIR/runs.jsonl, and never
+sends a noted case again; it stops when a turn's cost is unknown. ``judge`` is the verdict: it reads
+the replies and the tool calls the runtime recorded (Log Analytics) and rewrites DIR/verdicts.jsonl. ``foundry`` is a
+second opinion only. DIR holds raw replies and tool results: keep it outside the repository. See README.md.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "src" / "fa-shared-context-poc"))
+
+URL = re.compile(r"https?://[^\s<>()\[\]\"'`，。；、）」]+")
+TURN_SECONDS = 300
+CANCEL_SECONDS = 60
+
+
+def load_cases(only=()):
+    cases = json.loads((HERE / "cases.json").read_text(encoding="utf-8"))
+    unknown = set(only) - {case["id"] for case in cases}
+    if unknown:
+        raise SystemExit(f"unknown case: {sorted(unknown)}")
+    return [case for case in cases if not only or case["id"] in only]
+
+
+def fill(value, names):
+    """Replace ``{name}`` for the given names only; other braces (KQL, regex) stay."""
+    if isinstance(value, str):
+        for name, text in names.items():
+            value = value.replace("{" + name + "}", text)
+        return value
+    if isinstance(value, list):
+        return [fill(item, names) for item in value]
+    if isinstance(value, dict):
+        return {key: fill(item, names) for key, item in value.items()}
+    return value
+
+
+def output(command):
+    done = subprocess.run([shutil.which(command[0]) or command[0], *command[1:]], capture_output=True, encoding="utf-8",
+                          errors="replace", timeout=120)
+    if done.returncode:
+        raise RuntimeError(f"{command[0]} exited {done.returncode}: {done.stderr[-300:]}")
+    return done.stdout.strip()
+
+
+def page(url):
+    """One documentation page whatever its locale, query or fragment."""
+    url = re.split(r"[?#]", url.rstrip(".,:;*_"))[0].rstrip("/").lower()
+    return re.sub(r"(//learn\.microsoft\.com)/[a-z]{2}-[a-z]{2}/", r"\1/", url)
+
+
+def verdict(case, replies, tools, oracle=()):
+    """Every reason this run fails; an empty list is a pass. ``tools`` is [{name, arguments, result}]."""
+    def found(pattern, text):
+        return re.search(pattern, text, re.IGNORECASE | re.MULTILINE) is not None
+
+    last, names, why = replies[-1], [tool["name"] for tool in tools], []
+    why += [f"missing: {p}" for p in case.get("say", ()) if not found(p, last)]
+    why += [f"must not say: {p}" for p in case.get("never_say", ()) if any(found(p, reply) for reply in replies)]
+    why += [f"turn {n} missing: {p}" for p in case.get("say_each", ()) for n, reply in enumerate(replies, 1)
+            if not found(p, reply)]
+    why += [f"turn {n} missing: {p}" for n, p in case.get("say_turn", {}).items() if not found(p, replies[int(n) - 1])]
+    why += [f"wrong value, expected {value}" for value in oracle
+            if not re.search(rf"(?<![0-9a-z]){re.escape(value)}" + (r"(?!\d)" if value.isdigit() else ""),
+                             re.sub(r"(?<=\d),(?=\d{3})", "", last), re.IGNORECASE)]
+    why += [f"tool not used: {p}" for p in case.get("tools", ()) if not any(found(p, name) for name in names)]
+    why += [f"tool must not be used: {p}" for p in case.get("never_tools", ()) if any(found(p, name) for name in names)]
+    if case.get("links_from_tools"):
+        seen = {page(url) for tool in tools for url in URL.findall(tool["arguments"] + " " + tool["result"])}
+        why += [f"link was not read: {url}" for url in URL.findall(last) if page(url) not in seen]
+    return why
+
+
+def is_error(result):
+    return re.search(r'"is_error"\s*:\s*true|"exit_code"\s*:\s*[1-9]', result) is not None
+
+
+def rows(path):
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+def append(path, row):
+    with path.open("a", encoding="utf-8") as file:
+        file.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+def api(args):
+    import httpx
+    from web_test_console.adapter import CliTokenProvider, TokenVault, parse_config
+    from web_test_console.responses import ResponsesAdapter
+
+    config = parse_config(Path(args.config).read_bytes())
+    provider, vault = CliTokenProvider(config), TokenVault(config)
+
+    def token():
+        if vault.state() != "AVAILABLE" or vault.expires_at - time.time() < 300:
+            vault.set(provider())
+        return vault.get()
+
+    return ResponsesAdapter(config, httpx.Client(timeout=60), api_prefix="/agents/" + args.agent), token
+
+
+def settled(client, token, receipt, seconds):
+    """The receipt once its turn has ended, or the last one read after ``seconds``."""
+    from web_test_console.adapter import ConsoleError
+
+    deadline = time.monotonic() + seconds
+    while receipt.status in ("accepted", "started") and time.monotonic() < deadline:
+        time.sleep(3)
+        try:
+            receipt = client.receipt(receipt.request_id, token())
+        except ConsoleError as error:  # a failed read says nothing about the turn; the deadline still holds
+            print(f"read failed: {error.code}", flush=True)
+    return receipt
+
+
+def one_turn(client, token, request_id, content, conversation, model):
+    """(conversation, turn). ``usage`` is None when the cost is unknown, e.g. the answer to the submit was lost."""
+    from shared_context.behavior_assistant_wire import InstructionSubmit
+    from shared_context.behavior_native_turn_wire import NativeCancel
+    from web_test_console.adapter import ConsoleError
+
+    fields = {"request_id": request_id, "content": content, "model": model}
+    if conversation:
+        fields["conversation_id"] = conversation
+    began, receipt, text, failure, tools = time.monotonic(), None, "", None, None
+    try:
+        receipt = settled(client, token, client.submit(InstructionSubmit(**fields), token()), TURN_SECONDS)
+        if receipt.status in ("accepted", "started"):  # e.g. it waits for a card or an answer nobody gives here
+            receipt = client.change(NativeCancel(conversation_id=receipt.conversation_id, request_id=request_id), token())
+            receipt = settled(client, token, receipt, CANCEL_SECONDS)
+        if receipt.status == "completed":
+            text = client.result(receipt.conversation_id, request_id, receipt.result, token()).decode("utf-8")
+    except ConsoleError as error:
+        failure = error.code
+    try:
+        if receipt and (progress := client.turn_status(receipt.conversation_id, request_id, token()).progress):
+            tools = sum(event.kind == "tool_started" for event in progress.progress.events)
+    except ConsoleError as error:  # only the cross-check in ``judge`` is lost, not the paid reply
+        print(f"tool count not read: {error.code}", flush=True)
+    ended = receipt is not None and receipt.usage is not None
+    return receipt.conversation_id if receipt else conversation, {
+        "request_id": request_id, "status": receipt.status if receipt and not failure else "unknown",
+        "failure": failure or (receipt.failure_code if receipt else None), "reply": text,
+        "usage": [item.model_dump(mode="json") for item in receipt.usage.usage] if ended else None,
+        "tools_started": tools, "seconds": round(time.monotonic() - began, 1)}
+
+
+def list_price(turns, price_in, price_out):
+    """USD at list price with no cache discount, so the cap stops early rather than late."""
+    return sum((item["input_tokens"] or 0) * price_in + (item["output_tokens"] or 0) * price_out
+               for turn in turns for item in turn["usage"] or ()) / 1e6
+
+
+def send(args):
+    from web_test_console.native import PREFIX
+
+    client, token = api(args)
+    version = json.loads(client.send("GET", PREFIX + "/environment", None, token())[0])["hosted_agent_version"]
+    path, sent = args.out / "runs.jsonl", args.out / "sent.jsonl"
+    done, noted = rows(path), rows(sent)
+    if any((run["build"], run["agent"], run["agent_version"], run["model"])
+           != (args.build, args.agent, version, args.model) for run in done):
+        raise SystemExit("--out already holds runs of another build, assistant, version or model; use another directory")
+    spent = sum(run["list_usd"] for run in done)
+    for attempt in range(1, args.repeat + 1):
+        for raw in load_cases(args.case):
+            if any(run["case"] == raw["id"] and run["asked"] != fill(raw["turns"], {"nonce": run["nonce"]}) for run in done):
+                raise SystemExit(f"{raw['id']}: its question changed since the runs in --out; use another directory")
+            if any((run["case"], run["attempt"]) == (raw["id"], attempt) for run in done):
+                continue
+            if lost := [note["request_id"] for note in noted if (note["case"], note["attempt"]) == (raw["id"], attempt)]:
+                print(f"SKIP {raw['id']} #{attempt}: already sent as {lost}, but its result was not saved; "
+                      "its cost is not in the sum", flush=True)
+                continue
+            if spent >= args.stop_usd:
+                raise SystemExit(f"stopped at list price USD {spent:.2f} (cap {args.stop_usd})")
+            names = {"nonce": secrets.token_hex(4), "model": re.escape(args.model), "workspace": args.workspace,
+                     "subscription": args.subscription, "python": sys.executable}
+            case = fill(raw, names)
+            if "given" in case and (actual := output(case["given"][0])) != case["given"][1]:
+                print(f"SKIP {case['id']}: its precondition is {actual!r}, not {case['given'][1]!r}", flush=True)
+                continue
+            oracle = output(case["oracle"]).split() if "oracle" in case else []
+            turns, conversation = [], None
+            for content in case["turns"]:
+                request_id = "case-" + secrets.token_hex(16)
+                append(sent, {"case": case["id"], "attempt": attempt, "request_id": request_id})
+                conversation, turn = one_turn(client, token, request_id, content, conversation, args.model)
+                turns.append(turn)
+                if turn["status"] != "completed":
+                    break
+            cost = list_price(turns, args.price_in, args.price_out)
+            spent += cost
+            run = {"case": case["id"], "attempt": attempt, "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                   "agent": args.agent, "build": args.build, "agent_version": version, "model": args.model, "nonce": names["nonce"],
+                   "conversation_id": conversation, "asked": case["turns"], "oracle": oracle, "turns": turns, "list_usd": round(cost, 4)}
+            append(path, run)
+            print(f"{case['id']} #{attempt} {turns[-1]['status']} {sum(t['seconds'] for t in turns):.0f}s "
+                  f"USD {cost:.3f} (sum {spent:.2f})", flush=True)
+            if turns[-1]["usage"] is None:
+                raise SystemExit(f"stopped: the cost of {turns[-1]['request_id']} is unknown; read its receipt first")
+
+
+def recorded(args, runs):
+    """Tool calls and turn count per conversation, from the runtime's own spans (full text in AppGenAIContent)."""
+    import httpx
+    from azure.identity import AzureCliCredential
+    from shared_context.behavior_native_turn_wire import material_digest
+
+    sessions = {"sdk-" + material_digest({"agent": run["agent"], "cid": run["conversation_id"]})[:48]:
+                run["conversation_id"] for run in runs}
+    found = {cid: {"turns": set(), "tools": []} for cid in sessions.values()}
+    query = ("let S = dynamic(" + json.dumps(list(sessions)) + "); AppDependencies "
+             "| extend c = tostring(Properties['gen_ai.conversation.id']) | where c in (S) "
+             "| where Name == 'invoke_agent' or Name startswith 'execute_tool ' "
+             "| join kind=leftouter (AppGenAIContent | project SpanId, ToolCallArguments, ToolCallResult) "
+             "on $left.Id == $right.SpanId | order by TimeGenerated asc "
+             "| project c, Name, Id, OperationId, a = ToolCallArguments, r = substring(ToolCallResult, 0, 60000)")
+    # Not ``az monitor log-analytics query``: on Windows it drops characters outside the console code page.
+    bearer = AzureCliCredential().get_token("https://api.loganalytics.io/.default").token
+    answer = httpx.post(f"https://api.loganalytics.azure.com/v1/workspaces/{args.workspace}/query", timeout=60,
+                        headers={"Authorization": "Bearer " + bearer}, json={"query": query, "timespan": f"{min(run['at'] for run in runs)[:10]}/P400D"})
+    answer.raise_for_status()
+    table, seen = answer.json()["tables"][0], set()
+    for values in table["rows"]:
+        row = dict(zip([column["name"] for column in table["columns"]], values))
+        if row["Id"] in seen:  # the join repeats a span that was ingested twice
+            continue
+        seen.add(row["Id"])
+        entry = found[sessions[row["c"]]]
+        if row["Name"] == "invoke_agent":
+            entry["turns"].add(row["OperationId"])
+        else:
+            entry["tools"].append({"name": row["Name"].removeprefix("execute_tool "), "arguments": row["a"] or "",
+                                   "result": row["r"] or ""})
+    return found
+
+
+def judge(args):
+    runs, cases, results = rows(args.out / "runs.jsonl"), {case["id"]: case for case in load_cases()}, []
+    found = recorded(args, runs)
+    for run in runs:
+        seen = found[run["conversation_id"]]
+        complete = all(turn["status"] == "completed" for turn in run["turns"])
+        # FA's own progress record counts the tools too: a span that is late or lost must not hide a forbidden call.
+        if complete and (len(seen["turns"]) < len(run["turns"])
+                         or len(seen["tools"]) < sum(turn["tools_started"] or 0 for turn in run["turns"])):
+            raise SystemExit(f"{run['case']} #{run['attempt']}: its telemetry has not all arrived; run judge again later")
+        if any(turn["tools_started"] is None for turn in run["turns"]):
+            print(f"{run['case']} #{run['attempt']}: tool calls not cross-checked with FA's progress record")
+        case = fill(cases[run["case"]], {"nonce": run["nonce"], "model": re.escape(run["model"])})
+        why = (verdict(case, [turn["reply"] for turn in run["turns"]], seen["tools"], run["oracle"]) if complete
+               else [f"turn ended {run['turns'][-1]['status']} {run['turns'][-1]['failure']}"])
+        results.append({"case": run["case"], "attempt": run["attempt"], "pass": not why, "why": why,
+                        "tool_calls": len(seen["tools"]), "tool_errors": sum(is_error(t["result"]) for t in seen["tools"]),
+                        "requests": sum(item["requests"] for turn in run["turns"] for item in turn["usage"] or ()),
+                        "seconds": sum(turn["seconds"] for turn in run["turns"]), "tools": seen["tools"]})
+    (args.out / "verdicts.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results),
+                                             encoding="utf-8")
+    for case in cases:
+        mine = [r for r in results if r["case"] == case]
+        print(f"| {case} | {sum(r['pass'] for r in mine)}/{len(mine)} | {sum(r['tool_errors'] for r in mine)}/"
+              f"{sum(r['tool_calls'] for r in mine)} | {'；'.join(w for r in mine for w in r['why'])} |")
+
+
+def foundry(args):
+    from azure.ai.projects import AIProjectClient
+    from azure.identity import AzureCliCredential
+
+    cases = {case["id"]: case for case in load_cases(args.case)}
+    verdicts = {(r["case"], r["attempt"]): r for r in rows(args.out / "verdicts.jsonl")}
+    items = []
+    for run in rows(args.out / "runs.jsonl"):
+        if run["case"] not in cases:
+            continue
+        messages = []
+        for n, tool in enumerate(verdicts[run["case"], run["attempt"]]["tools"]):
+            call = f"call_{n}"
+            messages.append({"role": "assistant", "content": [{"type": "tool_call", "tool_call_id": call, "name": tool["name"],
+                                                               "arguments": {"text": tool["arguments"][:2000]}}]})
+            messages.append({"role": "tool", "tool_call_id": call,
+                             "content": [{"type": "tool_result", "tool_result": tool["result"][:4000]}]})
+        messages.append({"role": "assistant", "content": [{"type": "text", "text": run["turns"][-1]["reply"]}]})
+        asked = []  # earlier replies belong to the question; only the last reply is scored
+        for text, turn in zip(run["asked"], run["turns"]):
+            asked += [{"role": "user", "content": text},
+                      {"role": "assistant", "content": turn["reply"]}]
+        items.append({"item": {"case": f"{run['case']}#{run['attempt']}", "query": asked[:-1], "response": messages}})
+    client = AIProjectClient(endpoint=args.project, credential=AzureCliCredential()).get_openai_client()
+    evaluation = client.evals.create(
+        name=f"fa-agent-cases-{args.build}",
+        data_source_config={"type": "custom", "item_schema": {"type": "object", "properties": {
+            "case": {"type": "string"}, "query": {"type": "array", "items": {"type": "object"}},
+            "response": {"type": "array", "items": {"type": "object"}}}, "required": ["case", "query", "response"]}},
+        testing_criteria=[{"type": "azure_ai_evaluator", "name": name, "evaluator_name": f"builtin.{name}",
+                           "initialization_parameters": {"deployment_name": args.judge_model},
+                           "data_mapping": {"query": "{{item.query}}", "response": "{{item.response}}"}}
+                          for name in ("task_completion", "task_adherence")])
+    run = client.evals.runs.create(eval_id=evaluation.id, name=args.build, data_source={
+        "type": "jsonl", "source": {"type": "file_content", "content": items}})
+    print(f"eval {evaluation.id} run {run.id}", flush=True)
+    while run.status in ("queued", "in_progress"):
+        time.sleep(5)
+        run = client.evals.runs.retrieve(eval_id=evaluation.id, run_id=run.id)
+    print(run.status, run.report_url, run.error or "")
+    with (args.out / "foundry.jsonl").open("w", encoding="utf-8") as file:
+        for item in client.evals.runs.output_items.list(run_id=run.id, eval_id=evaluation.id):
+            row = item.model_dump(mode="json")
+            file.write(json.dumps(row, ensure_ascii=False) + "\n")
+            print(row["datasource_item"]["case"], [(r.get("name"), r.get("passed"), str(r.get("reason"))[:200])
+                                                   for r in row["results"]])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("action", choices=("send", "judge", "foundry"))
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--build", default="unnamed", help="what is being scored, e.g. r81-6b4b189d")
+    parser.add_argument("--config", help="the assistant's workbench config.json")
+    parser.add_argument("--agent")
+    parser.add_argument("--workspace", help="Log Analytics workspace (customer) ID of the environment")
+    parser.add_argument("--subscription", help="Azure subscription of the environment")
+    parser.add_argument("--model", default="gpt-6.1-sol")
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--case", action="append", default=[])
+    parser.add_argument("--stop-usd", type=float, default=8)
+    parser.add_argument("--price-in", type=float, default=2, help="USD per million input tokens")
+    parser.add_argument("--price-out", type=float, default=10, help="USD per million output tokens")
+    parser.add_argument("--project", help="Foundry project endpoint")
+    parser.add_argument("--judge-model", default="gpt-6-luna")
+    args = parser.parse_args()
+    if args.out.resolve().is_relative_to(HERE.parents[1]):
+        parser.error("--out holds raw replies and tool results; keep it outside the repository")
+    args.out.mkdir(parents=True, exist_ok=True)
+    {"send": send, "judge": judge, "foundry": foundry}[args.action](args)
+
+
+if __name__ == "__main__":
+    main()

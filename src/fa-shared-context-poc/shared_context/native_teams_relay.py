@@ -257,6 +257,7 @@ TEXT = {
     "denied_instead": "你之前已經拒絕這一步了，這次的「允許」沒有生效。還需要的話，請在這裡寫出要做什麼。",
     "answered_before": "你之前已經回答過這個問題了，這次沒有再送出。當時的回答：「{answer}」。",
     "expired": "這張卡已經過期，沒有生效。還需要的話，請在這裡寫出要做什麼。",
+    "question_moved_on": "這件事有新的進展，這張卡不用回答了。",
     # Closed before it expired, undecided and not run: its turn or alert ended first, say.
     "closed": "這張卡已經關閉，這一步沒有執行。還需要的話，請在這裡寫出要做什麼。",
     "retry": "這次沒有送成，請再試一次。",
@@ -1067,6 +1068,8 @@ class TeamsRelay:
         reply = self._answer(owner, chat, notice, view, rid, text, freeform, mine)
         if reply != ANSWERED:
             return reply
+        if view.question.command.wait == "detached":  # ``ask_owner``: no turn goes on with it by itself
+            return reply.model_copy(update={"text": _on_card("answered_card", text) if one_card else _said(text)})
         if not own:
             return reply.model_copy(update={"text": _on_card("answered_card_going_on", text)}) if one_card else reply
         return self._asker(gateway, owner, scope, agent_id, relay_oid, chat, key, asked.call.request_id,
@@ -1175,6 +1178,9 @@ class TeamsRelay:
             if view.answer is not None:
                 return ANSWERED if view.answer.request_id == rid or mine(view.answer) else HANDLED.model_copy(update={
                     "text": _on_card("answered_before", view.answer.answer)})
+            detached = view.question.command.wait == "detached"
+            if detached and view.turn_closed:
+                return EXPIRED.model_copy(update={"text": TEXT["question_moved_on"]})
             if view.observed_at >= notice.answer_by or view.expired or view.turn_closed:
                 return EXPIRED
             if attempt:
@@ -1184,7 +1190,7 @@ class TeamsRelay:
                 self.hitl.submit(owner, NativeHitlAnswer(
                     request_id=rid, question_id=notice.question_id, question_digest=view.reference.question_digest,
                     answer=text, was_freeform=freeform))
-                if self.follow:
+                if self.follow and not detached:
                     # The turn goes on in its own conversation: what the owner types next continues there too.
                     self._follow_turn(owner, notice.agent_id, chat, asked.call.request_id)
                 return ANSWERED

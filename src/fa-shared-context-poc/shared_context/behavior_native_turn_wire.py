@@ -1096,6 +1096,15 @@ class NativeEnvironmentNotice(WireModel):
         return self
 
 
+class NativeOutcome(WireModel):
+    """ADR-0029: how an unattended turn says it left its work. ``wait_minutes``: how long until looking again makes
+    sense. ``unreported``: the turn ended without saying. ``nothing_new``: the owner learns nothing from this result."""
+    status: Literal["done", "not_done", "unreported"]
+    summary: Annotated[str, Field(max_length=1200)] = ""
+    wait_minutes: Annotated[int, Field(ge=0, le=1440)] | None = Field(default=None, exclude_if=lambda value: value is None)
+    nothing_new: bool = Field(default=False, exclude_if=lambda value: not value)
+
+
 class NativeReceipt(WireModel):
     state_profile: NativeStateProfile = UNLABELED_STATE_PROFILE
     agent_id: Identifier
@@ -1118,6 +1127,8 @@ class NativeReceipt(WireModel):
     cancel_requested: bool = False
     delivered: bool = False
     usage: TurnModelUsage | None = None
+    # Read now, written by a later Hosted release, so a rollback of that release still reads its receipts (ADR-0029).
+    outcome: NativeOutcome | None = Field(default=None, exclude_if=lambda value: value is None)
     response_id: NativeResponseId | None = Field(default=None, exclude_if=lambda value: value is None)
     dispatch: NativeResponseDispatch | None = Field(default=None, exclude_if=lambda value: value is None)
     assembly: NativeAssembly | None = Field(default=None, exclude_if=lambda value: value is None)
@@ -1135,6 +1146,13 @@ class NativeReceipt(WireModel):
     @property
     def human_origin(self) -> bool:
         return self.source is None and self.routine is None
+
+    @property
+    def nothing_new(self) -> bool:
+        """The assistant's own word that the work is done and the owner has nothing to learn from it (ADR-0029);
+        False when it did not say."""
+        return (self.status == "completed" and self.outcome is not None and self.outcome.status == "done"
+                and self.outcome.nothing_new)
 
     @property
     def observed_assembly(self) -> NativeAssembly:

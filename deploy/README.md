@@ -1012,6 +1012,47 @@ the same commands without copying or editing Python scripts.
 腳本不建角色指派：模型的 system identity 要有監控資源的 Reader 與 `log-fa-stage` 的 Monitoring Reader，訊號才會評估
 （[2026-12-16 紀錄](../docs/progress.md#stage-health-model-1216)）。沒有 5xx 時 API 的 `http-5xx` 顯示 Unknown 是預期。
 
+<a id="outage-email"></a>
+## FA 自己壞掉時寄信（選用，批准）
+
+平常的告警走 Azure Monitor → FA 的 API → 助理 A → Teams relay → Teams。
+[`infra/shared-context/outage-email.bicep`](../infra/shared-context/outage-email.bicep) 只補這條路自己斷掉的三種情況，由 Azure Monitor 直接寄信，不經過 FA：
+
+| 規則 | 什麼時候寄 | 多快（推算，沒有實測） |
+|---|---|---|
+| API 停了 | 5 個外部地點有 3 個以上連不到 API 的 `/healthz` | 約 15～30 分鐘；`probeFrequency=300` 較快 |
+| Teams 通知送不出去 | API 最近兩次把通知交給 relay 都失敗（同一則重送也算一次，改舊卡片不算） | 第二次失敗後約 15～20 分鐘 |
+| 助理叫不動 | 最近三次呼叫助理 A 都失敗，或 API 連續三次沒辦法把同一個告警交給它 | 第三次失敗後約 15～20 分鐘 |
+
+每條規則發生時寄一封、恢復時寄一封，中間不重複寄。「API 停了」要等 30 分鐘內都沒有失敗、再連三次檢查正常才算恢復，所以 `Resolved` 約在 API 恢復後 40 分鐘才寄（2026-12-26 實測 39 分鐘）；這段時間 API 又停的話[不會再寄一封](https://learn.microsoft.com/azure/azure-monitor/alerts/alerts-overview)，算同一次故障，還沒收到 `Resolved` 就先當作沒修好。主旨寫 `Fired` 是發生，`Resolved` 是恢復。後兩條規則最多往回看兩天，所以兩天內都沒有新的嘗試，也會寄 `Resolved`，不代表已經修好。反過來，連續失敗後就沒有人再用，告警會一直開著，到兩天為止。
+
+**「助理叫不動」不一定是助理壞了：** 告警交不出去的任何原因都算，例如告警交到一半，它的設定被停用或改掉。這時 API 會一直重試，信也不會變成 `Resolved`；原因看 API 紀錄的 `FA_ALERT_CLOCK_REFUSED`。告警後來交成功時，`Resolved` 最多可能晚約 90 分鐘。
+
+**可能收到兩份：** 三條規則各看一段路，大範圍的 Foundry 故障可能同時觸發兩條。API 時好時壞、或助理只是部分失敗時，Teams 也可能收到健康模型的告警。
+
+**不寄信的：** 工作台壞了、助理 B 不能回覆，這時上面那條路還通，由健康模型送 Teams（助理一小時內要有 5 次以上呼叫才會判斷）。只失敗一次也不寄，所以沒有重送、只丟一次的通知不會有信。排程跑了卻沒有結果、或 FA 還活著卻沒送出結果，由平台的工作結果機制處理，不在這裡重做。
+
+**蓋不到的：**
+
+- API 的 `/healthz` 正常，但它連不到 Table 或身分驗證壞掉。
+- API 還活著、排程的時鐘卻停住：現在沒有紀錄可以判斷。
+- relay 壞了，但 API 沒有主動要送的通知：主人在 Teams 聊天的來回不算。通知沒有可用的 Teams 對話而放棄時，也不算一次失敗。
+- 助理 A 壞了但沒有人呼叫；或呼叫都逾時、又沒有告警要交給它，因為逾時的呼叫平台可能不留紀錄。
+- 工作台沒有結束卻不再回應，或一直回 5xx，而當時用的人很少。
+- Log Analytics 停收紀錄時，後兩條規則看不到東西；第一條會不會受影響沒有查證。
+
+```powershell
+az deployment group create --subscription <subscription> -g <stage 資源群組> -f infra/shared-context/outage-email.bicep -p ownerEmail=<信箱>
+```
+
+- **會建立**：1 個 action group、1 個外部檢查、3 條告警規則。不改現有資源。
+- **信箱**只從參數給，不寫進 repo（會同步到公開版）。每次部署都要給同一個，換信箱就是換參數再部署。
+- **第一次用的信箱**要在 [30 分鐘內輸入 Azure 寄來的驗證碼](https://learn.microsoft.com/azure/azure-monitor/alerts/action-groups)，沒驗證就收不到。沒收到驗證信時，到這個 action group 的頁面按 Resend（2026-12-26 第一封沒有收到，重寄才收到）。
+- **費用**（West US 3，2026-12-26 查 Azure 零售價）：每月約 US$8.30，其中外部檢查 US$7.20（`probeFrequency=300` 是 US$21.60）、三條規則共 US$1.10。信件每月 1,000 封內免費。
+- **測試**：加 `-p probePath=/outage-email-test` 部署，API 不會停，等「API 停了」的信；再照原指令部署一次，等 `Resolved` 的信。這只測到第一條規則和寄信；後兩條不弄壞 relay 或助理就沒辦法整段測，只用假資料和真實紀錄查過查詢。
+- **退回**：加 `-p enabled=false` 部署，檢查和規則都停，不再計費。刪除資源要另外批准。
+- 信件的外框、欄位名稱和按鈕是 Azure 的英文格式，時間是 UTC，改不了；FA 能寫的是規則名稱和說明，後兩條還能寫主旨。第一條的主旨是 `Fired:Sev1 Azure Monitor Alert FA stage 的 API 停了 on …`。
+
 <a id="compat-gate"></a>
 ## 部署前相容閘門（ADR-0009 phase 3b）
 
@@ -1024,18 +1065,19 @@ API 只有在**沒有任何綁定列還記著舊 profile、也沒有 session 還
   資料面權限），所以「新 API 的支援集合」就是那個 image 裡的 `native_binding.SUPPORTED_STATE_PROFILES`，沒有第二份。
   第一次安裝（azd 首次 `deploy`）還沒有綁定列，不跑；中途停下、API app 已經存在的續跑，在 `check` 之後、sync 之前跑。
 - **讀什麼：** 只讀這個 Team 的全部綁定列（`NativeBindingStore.rows()`，分頁讀到底）和這些列引用的版本 definition
-  （`get_version`）。**零 session 呼叫**：不 list／get／invoke／stop session、不讀 Session Files、不寫任何東西
-  （`shared_context/native_deploy_gate.py`；測試以只答 `get_version` 的替身確認）。
+  （每位 Agent 列一次版本，`list_versions`）。**零 session 呼叫**：不 list／get／invoke／stop session、不讀 Session Files、不寫任何東西
+  （`shared_context/native_deploy_gate.py`；測試以只答版本讀取的替身確認）。
 - **什麼算不相容：** 每個服務中的 Agent，(a) 綁定列的 `state_profile` 不在新 API 的支援集合；或 (b) 紀錄的實際版本
   （`observed.agent_version`）的 definition 宣告的 `FA_NATIVE_TURNS` 不在支援集合；或 (c) 讀不到 definition、
   讀不到綁定列。(c) 證明不了收斂條件，所以閘門打開時一律算拒絕（fail closed）。已不在服務清單的 Agent 留下的列只檢查 (a)。
   退回較舊的 API image 也算：例如 phase 2c 之前的 image 讀不了還帶著未送出 `switch_notice` 的列，打開時就以 `rows_unread`
   拒絕（[共用 README](../src/fa-shared-context-poc/README.md#g-phase2c-clear)）。
-- **SDK／runtime 組合（[ADR-0009 M11](../docs/adr/0009-version-model-g-actual-version-idle-upgrade.md#m11-sdk-out-of-profile)
-  的 Guard A／B）：** profile 都相容時，再看目前 SID 的建立版本與紀錄版本各自的 definition 宣告的 `FA_SDK_RELEASE`
-  （沒宣告的 v3 是 1.0.26／1.0.103）：新 API 的 `KNOWN_RELEASES` 沒有它，算 `definition_release_unknown`（新 API
-  解不開那個 image 的回條，例如 API 退版）；新 build 的 pin 比它舊，算 `release_older_than_row`（等於把 Agent 送回
-  讀不了自己 checkpoint 的舊 SDK）。
+- **SDK／runtime 組合（[ADR-0009 M11](../docs/adr/0009-version-model-g-actual-version-idle-upgrade.md#m11-sdk-out-of-profile)）：**
+  profile 都相容時，再看目前 SID 的建立版本、第一次漂移到的版本、紀錄版本，以及列上所有之前的 SID 的版本，各自跑的組合（`FA_SDK_RELEASE`；沒宣告的 v3 是
+  1.0.26／1.0.103），是不是都在新 build 的 `KNOWN_RELEASES` 裡；有一組不在就算 `definition_release_unknown`。不比版本新舊：
+  較舊的 build 只要讀得懂，就可以退回去。執行時換環境用同一個判斷（`native_deploy_gate.reads_all`），對象是目標版本宣告的
+  `FA_SDK_READS`（sync 由 `KNOWN_RELEASES` 產生，寫明是哪個 image 的；沒宣告、或 image 對不上的，照 `RELEASES_BEFORE_READS`，讀得懂自己和更早的組合）。
+  **第 81 版以前的閘門是舊程式，不看之前的 SID：任何助理跑過 SDK 2.0 之後，不能再部署第 81 版或更早。**
 - **還沒有綁定列的 Agent（`unclaimed`）只報告、不拒絕：** ADR 第 7 點檢查的是綁定列**紀錄的** profile，沒有列就沒有
   紀錄可查（剛 onboarding 的 Agent、stage C／D 這類還沒被 API 觀察過的 Agent）；否則每次打開後的部署都會被它們擋住。
   它們第一次被觀察時才認領綁定列（`NativeBindingStore.claim`）。閘門不能判斷它的 session 是不是所選版本推導出的
@@ -1047,7 +1089,7 @@ API 只有在**沒有任何綁定列還記著舊 profile、也沒有 session 還
 - **還沒退役、已不服務的 Agent 留下的列（`unserved_rows`）：** 只檢查紀錄的 profile，打開時 v1 一樣拒絕；退役的列
   （`retired_rows`）只報告，不擋。
 - **報告：** job log 一行 `DEPLOY_COMPAT_GATE {...}`（Log Analytics），含每個 Agent 的判定、`decision`
-  （`pass`／`observe`／`refuse`／`override`）與保護清單（見下節）。CI 只看得到 job 成功或失敗（ARM 的 execution 沒有 exit code 或輸出），
+  （`pass`／`observe`／`refuse`）與保護清單（見下節）。CI 只看得到 job 成功或失敗（ARM 的 execution 沒有 exit code 或輸出），
   step summary 只寫狀態能證明的判定與這一行的位置；拒絕筆數與詳細原因讀這一行。報告也列出專案層否決的版本
   （`vetoed_versions`，每個另有一行 `DEPLOY_VERSION_VETOED … suggest=selector_rollback`，ADR-0009 4d，Neal 2026-10-20）：
   只提示考慮把 selector 移回，不影響判定。
@@ -1070,18 +1112,9 @@ API 只有在**沒有任何綁定列還記著舊 profile、也沒有 session 還
 （或它之前的 PR）一併改，經 PR 審查留紀錄。打開之後，拒絕或讀不到都讓部署在任何環境寫入之前停下。**stage：** 2d-ii 的
 PR（#891）在 `stage.json` 打開，合併到 main 不部署，帶 2d-ii 的 release 部署時就是武裝的。**dev：** 協調者 2026-10-21 決定 dev 比照 stage，`deploy/dev/dev.json` 也已打開（路徑只寫成文字，因為 `deploy/dev/` 不進公開匯出）。
 
-**一次性例外（override）：** 打開後真的必須先部署（例如要退役的 Agent 還綁在舊版本），在該環境的 release 檔
-（stage 是 `deploy/stage/release.json`）加：
-
-```json
-"compatibility_gate_override": {"release": "<這次的 version>", "approved_by": "Neal", "approved_at": "<時間>", "reason": "<原因>"}
-```
-
-- 只對 `release` 等於這次 `version` 的那一個 release 有效；下一個 release 還留著就在 `meta`（任何 build 之前）停下，
-  要求拿掉，所以不會悄悄延續。沒有 release 檔的環境（`release()` 是 `none`）不能用 override，只能改回不打開。
-- 批准：stage 的 release PR 由 Neal 決定合併，override 隨它一起經批准；其他環境照該環境的批准規則。
-- 紀錄：git 歷史、run 的 `::warning::` 與 step summary（`compatibility gate: OVERRIDE (...)`）、job log 的
-  `decision=override` 與 override 內容。閘門仍照常讀一次，把被放行的 Agent 寫進報告。
+**沒有一次性放行（2026-12-26 起）：** `release.json` 的 `compatibility_gate_override` 已刪除，上線以來沒有用過。閘門只在新 build
+讀不懂助理已存的資料、或讀不到綁定列與定義時才擋，硬放行會讓對話讀不回來。要往下走就部署讀得懂的 build、先搬走或退役那位
+Agent；真的必須先部署時，用經審查的 PR 把 profile 的 `compatibility_gate_armed` 改成 `false`，部署後改回。
 
 **2d-i（P3）起綁定列寫版本宣告的 profile：** 2d-ii 的 API 只支援 v2，所以三個寫入點都寫該 session 版本 definition
 實際宣告的 `FA_NATIVE_TURNS`（`behavior_native_sessions.NativeSessions._row_profile`，經 `HostedVersions.profile` 讀
@@ -1102,8 +1135,8 @@ PR（#891）在 `stage.json` 打開，合併到 main 不部署，帶 2d-ii 的 r
 ## 綁定列引用的版本與 image 不刪（ADR-0009 phase 3b）
 
 - **規則：** 每個綁定列的目前 SID 建立時的版本、紀錄的實際版本，以及之前 SID 清單最後一個（前一個 SID）的版本，
-  連同這些版本 definition 裡的 ACR image（以 digest 比對），不刪、不讓保留政策清掉。刪除任何版本、image 或 session
-  仍需另外批准。
+  連同這些版本 definition 裡的 ACR image（以 digest 比對），不刪、不讓保留政策清掉。更早的 SID 的版本也不刪
+  （閘門要讀它的 definition 才知道用哪一組 SDK 存過資料），它們的 image 可以清。刪除任何版本、image 或 session 仍需另外批准。
 - **保護清單：** 閘門報告的 `protected`（`versions`、`images`）每次部署都會算一次。任何清除清單都要先經
   `native_deploy_gate.retention_candidates(candidates, protected)`，被引用的一律留在 `kept`。
 - **現況（2026-10-15 核對）：** repo 沒有任何刪除單一 Agent 版本或 ACR image 的腳本（測試掃描 `deploy`、`scripts`、

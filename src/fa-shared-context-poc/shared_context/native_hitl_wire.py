@@ -134,7 +134,8 @@ MAX_CHOICES = 10
 # Agent-sent turn keeps the short expiry. Older records have no field; background is left out of dumps so their
 # stored bytes and digests stay exactly as written.
 WaitKind = Literal["interactive", "background"]
-# ADR-0028 step 2: only an approval card may outlive its turn; a question or Connect card still ends with it.
+# ADR-0028 step 2: an approval card may outlive its turn. ADR-0029: so does the question the API itself asks the owner
+# about unattended work (``NativeHitlService.ask_owner``). A Connect card still ends with its turn.
 ApprovalWaitKind = Literal["interactive", "background", "detached"]
 # Whether a card's wait ends with its original turn: a detached card outlives it (ADR-0028 step 2).
 ENDS_WITH_TURN = {"interactive": True, "background": True, "detached": False}
@@ -640,7 +641,7 @@ class NativeHitlQuestionCreate(Command):
     kind: Literal["question_create"] = "question_create"
     question: NativeHitlQuestion
     question_digest: Digest
-    wait: WaitKind = _wait_field()
+    wait: ApprovalWaitKind = _wait_field()
 
     @model_validator(mode="after")
     def exact_question(self):
@@ -695,7 +696,7 @@ class NativeQuestionRequiredItem(WireModel):
     created_at: datetime
     expires_at: datetime
     purpose: Literal["attention-only-not-approval"] = "attention-only-not-approval"
-    wait: WaitKind = _wait_field()
+    wait: ApprovalWaitKind = _wait_field()
 
     @model_validator(mode="after")
     def stable_reference(self):

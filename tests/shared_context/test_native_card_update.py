@@ -21,10 +21,10 @@ from shared_context.native_detached_executor import DetachedExecutor
 from shared_context.native_teams_relay import TEXT
 from relay_source import relay_source
 from test_m3_auth import jwk_client, signing_key  # fixtures
-from test_native_card_notice_send import REFERENCE, card, notify, report, sent_bodies, stored  # fixture
+from test_native_card_notice_send import REFERENCE, SAID, card, notify, report, sent_bodies, stored  # fixture
 from test_native_hitl import change, hitl, post  # fixture
 from test_native_hitl_allowed import authorize
-from test_native_hitl_detached import decide, raise_card
+from test_native_hitl_detached import decide, detached as detached_command, raise_card
 
 
 def sent(*messages, state="sent"):
@@ -253,3 +253,23 @@ def test_a_registered_agents_own_service_changes_cards_through_the_owners(cards)
     peer = SimpleNamespace(runtime=c.composition.runtime, verifier=c.composition.verifier, _agent_message_owner=c.composition)
     install_native_hitl_routes(app, peer, environ={ENABLED_ENV: "1"})
     assert app.state.native_hitl.card_updates is c.live.card_updates is not None
+
+
+@pytest.mark.parametrize("read", ["ok", "refused", "no room"])
+def test_a_detached_card_says_which_alert_it_is_for_as_sent_and_as_changed(cards, read):
+    c = cards
+
+    def named(pid):
+        if read == "refused":
+            raise Problem(503, "FOUNDRY_INVOCATION_UNKNOWN", "offline")
+        return "告警「cpu-high」："
+    c.live.detached_executor = SimpleNamespace(named=named, allowed=lambda pid: None)
+    said = SAID.model_copy(update={"purpose": "p" * 200}) if read == "no room" else SAID
+    c.answers.append(sent("teams-1"))
+    response = post(c, "/pending", detached_command(c).model_copy(update={"explanation": said}), c.agent)
+    assert response.status_code == 200, response.text
+    choose(c, response.json()["result"]["pending_id"], "deny")
+    [changed] = c.told()
+    [shown] = sent_bodies(c)[0]["cards"]
+    purpose = ("告警「cpu-high」：" if read == "ok" else "") + said.purpose
+    assert shown["explanation"] == changed["explanation"] == {"purpose": purpose, "reason": said.reason}

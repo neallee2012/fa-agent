@@ -1,5 +1,6 @@
 """Every ended scheduled turn sends one result message to the owner's Teams chat through the Agent's notify relay
-(``FA_NATIVE_HITL_RESULT_NOTICE=1``), and its occurrence settles only once that message is sent or given up (ADR-0020).
+(``FA_NATIVE_HITL_RESULT_NOTICE=1``), and its occurrence settles only once that message is sent or given up (ADR-0020);
+a turn that says it has nothing new settles without one.
 
 The API app, the routine clock and store, and ``ResultNotice`` CAS are real; the Team data Table, Hosted, the relay's
 HTTP and the managed identity token are offline doubles."""
@@ -13,6 +14,7 @@ import httpx
 import pytest
 
 from conftest import InMemoryRepository
+from shared_context.behavior_native_turn_wire import NativeReceipt
 from shared_context.behavior_team_registry import resolve_agent_scope
 from shared_context.native_hitl_wire import RESULT_NOTICE_ENV, NativeHitlTurn
 from shared_context.native_result_event import install_result_notice_routes
@@ -57,7 +59,8 @@ def notified(case, *, reach=True, **extra):
         return case.answers.pop(0)() if case.answers else httpx.Response(200, json={"state": "sent"})
 
     app = case.client.app
-    app.state.native_hitl = SimpleNamespace(_now=lambda: case.c.h.time)
+    case.cards = ()
+    app.state.native_hitl = SimpleNamespace(_now=lambda: case.c.h.time, detached_cards=lambda *_: tuple(case.cards))
     install_result_notice_routes(app, case.composition, environ=environ(case.agent_id, **extra), records=case.records,
                                  credential=case.token, relay_transport=httpx.MockTransport(relay))
     scope = resolve_agent_scope(case.composition.runtime.store, case.composition.config, case.agent_id)
@@ -179,6 +182,78 @@ def test_without_an_address_a_relay_or_the_flag_nothing_is_sent_and_the_next_slo
     case.c.h.time = due + timedelta(days=1, seconds=2)
     case.clock.tick()
     assert expected_rid(case, due + timedelta(days=1)) in routine_records(case)
+
+
+def said(case, rid, **outcome):
+    """What the assistant said of the turn as it ended (ADR-0029)."""
+    case.remote.records[rid] = NativeReceipt.model_validate({
+        **case.remote.records[rid].model_dump(), "outcome": outcome})
+
+
+def test_a_run_whose_assistant_says_nothing_is_new_sends_nothing_and_settles(routines, caplog):
+    case = routines
+    due, rid = started(case)
+    ended(case, rid)
+    said(case, rid, status="done", nothing_new=True)
+    later(case, minutes=1)
+    assert case.calls == [] and hr_rows(case) == [] and owed(case) == []
+    assert f"FA_ROUTINE_RESULT_NOTICE_UNSENT rid={rid[:8]} reason=nothing_new" in caplog.text
+    case.c.h.time = due + timedelta(days=1, seconds=2)
+    case.clock.tick()
+    assert expected_rid(case, due + timedelta(days=1)) in routine_records(case)
+
+
+@pytest.mark.parametrize("outcome", [
+    {"status": "done"}, {"status": "not_done", "nothing_new": True}, {"status": "unreported", "nothing_new": True}])
+def test_anything_less_than_done_with_nothing_new_is_sent(routines, outcome):
+    case = routines
+    _, rid = started(case)
+    ended(case, rid)
+    said(case, rid, **outcome)
+    later(case, minutes=1)
+    assert len(case.calls) == 1 and SENT in texts(case)[0] and owed(case) == []
+
+
+def test_a_turn_that_broke_after_saying_nothing_is_new_is_sent(routines):
+    case = routines
+    due, rid = started(case)
+    said(case, rid, status="done", nothing_new=True)
+    case.remote.records[rid] = case.remote.records[rid].model_copy(
+        update={"status": "unknown", "failure_code": "NATIVE_TURN_UNKNOWN"})
+    later(case, minutes=1)
+    assert texts(case) == [wording(due, FAILED)]
+
+
+@pytest.mark.parametrize("cards", [("card-1",), None])
+def test_a_run_whose_card_was_raised_or_cannot_be_read_is_sent_whatever_it_says(routines, cards):
+    """The card's own notice is tried once; when that failed, this message is how the owner hears of it."""
+    case = routines
+    due, rid = started(case)
+    ended(case, rid)
+    said(case, rid, status="done", nothing_new=True)
+    case.cards = cards
+    later(case, minutes=1)
+    assert texts(case) == [wording(due, SENT)]
+
+
+def test_a_continuation_says_whether_anything_is_new(routines):
+    case = routines
+    _, rid = started(case)
+    child = handed_off(case, rid, "admitted")
+    ended(case, child)
+    said(case, child, status="done", nothing_new=True)
+    later(case, minutes=1)
+    assert case.calls == [] and owed(case) == []
+
+
+def test_the_owner_who_allowed_a_card_still_gets_its_result(routines):
+    case = routines
+    due, rid = started(case)
+    case.notices.hold(rid, case.agent_id, RELAY, TEAMS_MESSAGE, case.c.h.time)
+    ended(case, rid)
+    said(case, rid, status="done", nothing_new=True)
+    later(case, minutes=10)
+    assert texts(case) == [wording(due, SENT)] and owed(case) == []
 
 
 def test_a_result_the_card_path_already_sent_is_not_sent_again(routines):
@@ -317,7 +392,8 @@ def test_a_hanging_relay_never_takes_the_alert_passes_time(routines):
 
     case.answers += [hang] * 6
     case.clock.monotonic = lambda: now[0]
-    case.clock.alerts = SimpleNamespace(tick=lambda note, deadline, clock: passes.append(clock() < deadline))
+    case.clock.alerts = SimpleNamespace(tick=lambda note, deadline, clock: passes.append(clock() < deadline),
+                                        work=SimpleNamespace(send_owed=lambda note, clock: None))
     for _ in range(12):
         before = len(case.calls)
         assert later(case, minutes=1)["deferred"] == 0

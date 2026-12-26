@@ -19,7 +19,7 @@ from shared_context.errors import Problem
 from shared_context.native_hitl_runtime import NativeHitlClient
 from shared_context.native_hitl_wire import (
     CARD_NOTICE_ENV, NATIVE_HITL_PREFIX, UNATTENDED_ASK_ENV, NativeHitlAnswer, NativeHitlEnd,
-    NativeHitlQuestionReadback,
+    NativeHitlPendingQuery, NativeHitlQuestionReadback,
 )
 from shared_context.native_question_notice import (
     QuestionNotice, install_question_notice_routes, question_notice_key,
@@ -297,9 +297,11 @@ def test_a_question_with_no_choice_and_no_own_reply_gives_up_at_once(asked):
 # The press on the card: /teams-relay/v1/answers.
 
 
-def relay(c, relay_oid=RELAY, one_card=False):
+def relay(c, relay_oid=RELAY, one_card=False, follow=None):
     service = TeamsRelay(c.composition, {RELAY: "native-a", OTHER_RELAY: "native-a"}, c.records,
                          hitl=c.app.state.native_hitl, card_notice=True)
+    if follow is not None:
+        service.follow, service._follow_turn = True, lambda *turn: follow.append(turn[-1])
     service._scope = lambda agent_id: SimpleNamespace(tenant_id=TENANT, team_id=c.agent.team, human_oid=HUMAN_OID)
     return lambda pick="2", text=None, **extra: service.answer(relay_oid, RelayAnswer(**{
         "activity_id": "act-1", "chat_id": "a:personal", "user_oid": HUMAN_OID, "notice": c.notice, "pick": pick,
@@ -644,3 +646,95 @@ def test_a_person_s_or_another_agent_s_turn_still_asks_only_in_the_workbench(ask
         await case.gate.close()
 
     asyncio.run(check())
+
+
+# ADR-0029 結案卡: a question the API asks about unattended work, which no turn waits on.
+
+
+CLOSE_OR_GO_ON = ("同意結案", "繼續查")
+
+
+@pytest.fixture
+def owner_ask(asked):
+    c = asked
+    c.service = c.app.state.native_hitl
+    c.ask = lambda text: c.service.ask_owner(TURN, "a" * 64, text, CLOSE_OR_GO_ON)
+    c.qid = c.ask("告警「cpu-high」查到原因了。")
+    assert post(c, "/end", NativeHitlEnd(request_id="end-one", turn=TURN), c.agent).status_code == 200
+    c.notice = question_notice_key(c.qid)
+    c.announce = lambda: c.app.state.question_notices.announce(c.owner, c.qid)
+
+    def answer():
+        view = c.service.read_question(c.owner, c.qid)
+        return None if view.answer is None else view.answer.answer, view.attention is not None
+    c.answer = answer
+    return c
+
+
+def test_an_owner_ask_is_sent_once_without_a_deadline_and_points_no_chat(owner_ask):
+    c = owner_ask
+    assert c.announce() is True and c.announce() is True
+    assert c.calls == [{"kind": "question", "reference": REFERENCE, "notice": c.notice,
+                        "question": "告警「cpu-high」查到原因了。", "choices": list(CLOSE_OR_GO_ON),
+                        "allow_freeform": False}]
+    chat = Chat.in_partition(c.records, c.partition, "native-a", RELAY, REFERENCE["conversation"]["id"])
+    assert chat.asked()[0] is None  # what the owner types stays an ordinary message
+
+
+def test_an_owner_ask_is_sent_again_until_the_relay_takes_it(owner_ask):
+    """An Agent's question is given up after three tries; work that waits only on this one would stop unheard."""
+    c = owner_ask
+    c.answers.extend([lambda: httpx.Response(500)] * 5)
+    for sends in range(1, 6):
+        assert c.announce() is False and c.announce() is False and len(c.calls) == sends
+        c.now += native_question_notice.LEASE
+    assert c.announce() is True and len(c.calls) == 6
+
+
+def test_an_agent_cannot_report_an_owner_ask(owner_ask):
+    c = owner_ask
+    with pytest.raises(Problem) as refused:
+        c.app.state.question_notices.report(c.agent, c.qid, c.now + timedelta(minutes=5))
+    assert refused.value.body["error"]["code"] == "QUESTION_NOTICE_NOT_BACKGROUND"
+
+
+def test_an_answered_owner_ask_moves_no_chat_to_its_conversation(owner_ask):
+    c, followed = owner_ask, []
+    c.announce()
+    assert relay(c, one_card=True, follow=followed)("2").card == "answered" and followed == []
+
+
+@pytest.mark.parametrize("one_card,text", [(True, "已送出你的回答：「繼續查」。"), (False, "✅ 已送出你的回答：「繼續查」。")])
+def test_an_owner_ask_is_answered_weeks_later_after_every_turn_ended(owner_ask, one_card, text):
+    c = owner_ask
+    c.announce()
+    c.now += timedelta(days=400)
+    entry = c.service.read_question(c.owner, c.qid).attention
+    assert (entry.wait, entry.choices) == ("detached", CLOSE_OR_GO_ON)
+    assert entry.question.call.request_id == TURN.request_id  # the workbench names the work by its first turn
+    assert c.service.questions(c.agent, NativeHitlPendingQuery(turn=TURN)).references == ()
+    assert c.answer() == (None, True)
+    assert relay(c, one_card=one_card)("2") == ANSWERED.model_copy(update={"text": text})
+    assert c.answer() == ("繼續查", False)
+    assert c.service.rules(c.owner).revision == 0
+
+
+def test_an_owner_ask_that_ended_takes_no_answer(owner_ask):
+    c = owner_ask
+    c.announce()
+    c.service.end_question(c.qid)
+    c.service.end_question(c.qid)
+    assert relay(c)("1") == EXPIRED.model_copy(update={"text": "這件事有新的進展，這張卡不用回答了。"})
+    assert c.answer() == (None, False)
+    assert c.announce() is True and c.service.read_question(c.owner, c.qid).attention is None
+
+
+def test_a_resent_owner_ask_is_the_question_first_saved(owner_ask):
+    c = owner_ask
+    assert c.ask("別的字") == c.qid
+    assert c.service.read_question(c.owner, c.qid).question.command.question.question == "告警「cpu-high」查到原因了。"
+
+
+def test_an_agent_cannot_raise_a_question_that_outlives_its_turn(asked):
+    response = post(asked, "/questions", ask(asked).model_copy(update={"wait": "detached"}), asked.agent)
+    assert (response.status_code, response.json()["error"]["code"]) == (403, "NATIVE_HITL_SCOPE_DENIED")

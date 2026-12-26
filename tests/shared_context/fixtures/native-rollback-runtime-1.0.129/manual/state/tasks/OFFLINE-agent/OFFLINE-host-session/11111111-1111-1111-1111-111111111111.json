@@ -1,0 +1,31 @@
+{
+  "object": "task",
+  "id": "11111111-1111-1111-1111-111111111111",
+  "agent_name": "OFFLINE-agent",
+  "session_id": "OFFLINE-host-session",
+  "status": "suspended",
+  "title": "fa-native-agent-turn-v1:11111111",
+  "lease": null,
+  "payload": {
+    "input": null,
+    "turn_started_at": "2026-12-26T05:44:23.551201+00:00",
+    "schema_version": "1",
+    "last_input_id": "more-2",
+    "retry_attempt": null
+  },
+  "tags": {
+    "task_name": "fa-native-agent-turn-v1"
+  },
+  "suspension_reason": "run_completion",
+  "source": {
+    "type": "agentserver.task",
+    "name": "fa-native-agent-turn-v1",
+    "server_version": "azure-ai-agentserver-core/2.2.0 (python/3.12)",
+    "hosting_environment": ""
+  },
+  "etag": "local-f65eaf92c1b45374",
+  "created_at": "2026-12-26T05:44:19.815886+00:00",
+  "updated_at": "2026-12-26T05:44:27.443039+00:00",
+  "started_at": "2026-12-26T05:44:19.815886+00:00",
+  "completed_at": null
+}

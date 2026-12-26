@@ -13,6 +13,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 INFRA = ROOT / "infra" / "shared-context"
+SHARED_CONTEXT = ROOT / "src" / "fa-shared-context-poc" / "shared_context"
 ENTRYPOINTS = tuple(path.name for path in sorted(INFRA.glob("*.bicep")))
 PINS = {
     "app/container-app": "0.23.0",
@@ -30,6 +31,10 @@ PINS = {
     "network/network-security-group": "0.5.3",
     "operational-insights/workspace": "0.16.1",
     "insights/component": "0.8.0",
+    "insights/action-group": "0.8.0",
+    "insights/webtest": "0.3.2",
+    "insights/metric-alert": "0.4.1",
+    "insights/scheduled-query-rule": "0.6.1",
     "signal-r-service/web-pub-sub": "0.7.2",
     "cognitive-services/account": "0.19.0",
     "document-db/database-account": "0.21.1",
@@ -78,6 +83,46 @@ def settings(template, name):
 @pytest.mark.parametrize("filename", ENTRYPOINTS)
 def test_shared_context_entrypoint_compiles(compiled, filename):
     assert compiled[filename]["metadata"]["_generator"]["name"] == "bicep"
+
+
+def test_outage_mail_never_goes_through_fa_and_holds_no_address(compiled):
+    template = compiled["outage-email.bicep"]
+    assert "defaultValue" not in template["parameters"]["ownerEmail"]
+    assert not re.search(r"[\w.]+@[\w-]+\.\w", (INFRA / "outage-email.bicep").read_text(encoding="utf-8"))
+    group = settings(template, "outage-email-group")
+    assert [key for key in group if key.endswith("Receivers")] == ["emailReceivers"]
+    rules = [item["properties"]["parameters"] for item in resources(template)
+             if "actions" in item.get("properties", {}).get("parameters", {})]
+    assert len(rules) == 2  # the API rule and the loop over the log rules
+    for rule in rules:
+        assert "outage-email-group" in json.dumps(rule["actions"])
+        assert rule["enabled"]["value"] == "[parameters('enabled')]"
+    assert settings(template, "outage-email-probe")["enabled"] == "[parameters('enabled')]"
+    # The test path must stay an override: as the default it would mail an outage that is not there.
+    assert template["parameters"]["probePath"]["defaultValue"] == "/healthz"
+
+
+def test_the_outage_log_rules_fire_only_when_every_last_try_failed(compiled):
+    relay, assistant = (rule["query"] for rule in compiled["outage-email.bicep"]["variables"]["logRules"])
+    for query, last, failed in ((relay, 2, "Log !has ''state=sent''"), (assistant, 3, "Success == false")):
+        assert f"| top {last} by TimeGenerated\n| summarize failed = countif({failed})\n| where failed == {last}" in query
+    assert "parameters('apiAppName')" in relay and "parameters('assistantName')" in assistant
+    assert "Log !has ''FA_CARD_UPDATE_RELAY''" in relay
+    # The second sign of an assistant that cannot be called: the API's own line for an alert it keeps failing to hand over.
+    assert "FA_ALERT_CLOCK_BACKOFF .*failures=(\\d+)" in assistant and "| where failed >= 3" in assistant
+    # That this pattern reads the line the clock really writes: tests/shared_context/test_native_alert_backoff.py.
+    stage = (ROOT / "deploy/stage/stage.json").read_text(encoding="utf-8")
+    assert '"FA_ALERT_RETRY_BACKOFF_MAX_SECONDS": "3900"' in stage and "ago(75m)" in assistant  # a longer wait needs both
+    assert 'LABEL = "FA_CARD_UPDATE_RELAY"' in (SHARED_CONTEXT / "native_card_update.py").read_text(encoding="utf-8")
+    pattern = re.compile(re.search(r"matches regex @''(.+?)''", relay)[1])
+    # The log lines of native_card_notice.py; lines about messages from Teams and the summary after a try do not count.
+    source = (SHARED_CONTEXT / "native_card_notice.py").read_text(encoding="utf-8")
+    for form, line in (('"%s status=%d state=%s"', "FA_ALERT_FACTS_RELAY status=500 state=None"),
+                       ('"%s outcome=unknown error=%s"', "FA_RESULT_NOTICE_RELAY outcome=unknown error=ReadTimeout"),
+                       ('"%s outcome=credential_unavailable"', "FA_CARD_NOTICE_RELAY outcome=credential_unavailable")):
+        assert form in source and pattern.search(line)
+    assert not pattern.search("FA_TEAMS_RELAY agent_id=x state=running")
+    assert not pattern.search("FA_ALERT_FACTS_WOKE agent_id=x attempt=1 state=None")
 
 
 def test_official_resource_modules_use_the_audited_fixed_versions():

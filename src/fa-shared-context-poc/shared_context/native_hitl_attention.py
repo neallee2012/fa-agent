@@ -194,6 +194,10 @@ def attention_call(item):
             item.question if item.type == "question_required" else item.consent).call
 
 
+def _owner_ask(item):
+    return item.type == "question_required" and item.wait == "detached"
+
+
 def read_team_attention(service, principal, *, cursor=None, limit=20, resolve_origin):
     service._authorize(principal, owner=True)
     if type(limit) is not int or not 1 <= limit <= 20:
@@ -226,7 +230,10 @@ def read_team_attention(service, principal, *, cursor=None, limit=20, resolve_or
         if (str(scope.tenant_id), scope.team_id) != (principal.tenant_id, principal.team):
             # Outside the skip: a card of another Team in this Team's partition fails the page, never a shorter list.
             raise Problem(403, "NATIVE_HITL_SCOPE_DENIED", "this pending call belongs to another Agent Team")
-        origin = resolve_origin(call)
+        # The API asked it itself (``ask_owner``); reading its turn would wake the VM at every refresh while it waits.
+        origin = (NativeHitlAttentionOrigin(state="verified", root=NativeTurnAddress(
+            agent_id=call.agent_id, conversation_id=call.conversation_id, request_id=call.request_id))
+            if _owner_ask(item) else resolve_origin(call))
         if service._now() < item.expires_at:
             entries.append(NativeHitlTeamAttentionEntry(item=item, origin=origin))
     service._authorize(principal, owner=True)
@@ -250,9 +257,9 @@ def turn_ahead(service, gateway, principal, original):
             call = attention_call(entry.item)
             if call.agent_id != original.agent_id or call.request_id == original.request_id:
                 continue
-            if entry.item.type == "approval_required" and (
+            if _owner_ask(entry.item) or entry.item.type == "approval_required" and (
                     service.read(principal, entry.item.approval.pending_id).pending.command.wait == "detached"):
-                continue  # its turn goes on by itself (ADR-0028 step 2)
+                continue  # no turn waits on it (ADR-0028 step 2, ADR-0029)
             try:
                 turn, _ = gateway.read(principal, NativeRead(request_id=call.request_id))
             except Problem as error:

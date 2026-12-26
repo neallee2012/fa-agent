@@ -8,7 +8,7 @@
 Team 主人以前只能直接呼叫 `/alerts/v1` 建立告警綁定。現在助理的 ⚙ →「告警」（`#settings-tab-alerts`，在排程後面）可以看清單、建立、修改、停用與啟用。API 契約見[共用 README](../README.md)，規則見 [ADR-0018](../../../docs/adr/0018-alert-ingress-push.md)。
 
 - **何時出現**：和排程同一個條件（`routines_available`），因為告警入口要用 API 的排程時鐘。API 沒開告警入口（404）時顯示「這個環境還沒開放告警入口」。
-- **每列**：啟用或停用、告警是否還沒結束（處理中、等你批准修復、修復後觀察中）、資源範圍或寄件者、指示、webhook 網址與「複製」、最後修改時間。啟用的排前面。
+- **每列**：啟用或停用、告警是否還沒結束（處理中、等你批准修復、修復後觀察中，或助理還在處理／等你決定，ADR-0029）、資源範圍或寄件者、指示、webhook 網址與「複製」、最後修改時間。啟用的排前面。
 - **建立**：填範圍與指示。模型沿用目前打開的對話（`conversation_id`），沒有已送過訊息的對話就不能保存。新綁定直接啟用。寄件者綁定（任意來源）可以看、改、停用，不能從畫面建立。
 - **保存**：建立、修改、停用、啟用都是存一個完整的新版本，頁內確認一次，送一次。`request_id` 由頁面產生，也是存下來的版本編號。
 - **結果不明**：先重讀清單，看到這個編號就算已保存；沒看到就鎖住其他變更，只提供「用原編號重送」，內容相同。
@@ -563,6 +563,16 @@ API、bridge、權限與請求內容都沒變。設定頁還是同一頁（`#set
   - 證據（standin：真 bridge＋真簽章 API＋假 Hosted、固定回覆；dev 未實測）：連線後批准對話依序顯示原訊息與 10 次排程執行、各有回覆，沒有「排程」分組；
     之後用鍵盤送的追問記在同一個 `conversation_id`、排在排程後面並完成。
 
+<a id="routine-earlier-runs"></a>
+- **沒開頁面時跑完的排程也看得到（2026-12-26，CODE/offline）**：以前在 Responses 對話裡，bridge 只讀最後一個回合和每份排程最近一次執行，
+  中間幾次要到「平台對話歷史」才找得到。現在整段讀對話時，回合編號有缺就讀 Hosted 存的回合（`GET …/conversations/{id}/history`），
+  把其中做完的排程回合補進來；沒有缺就不讀。每次最多往前看 20 個回合（`EARLIER_TURNS`），更早的仍要到「平台對話歷史」找。
+  回合中途停了的那幾次不在 Hosted 存的回合裡，不會補上；它們照 ADR-0020 的條件送 Teams。補上的只供顯示，不算在等另一位助理回覆。
+  回覆照舊捲到才載入。讀不到時保留已顯示的，畫面寫「較早的排程執行暫時讀不到，更新回覆時會再讀。」。
+- **沒有新消息的那一次（2026-12-26，CODE/offline，等 Hosted 會寫 `outcome` 才會出現）**：助理回報沒有新消息時不傳 Teams
+  （[ADR-0020](../../../docs/adr/0020-pending-card-notify.md#routine-result-notice)）。執行和回覆照常顯示在對話裡，回覆下面多一行
+  「助理回報這次沒有新消息。」；它只說助理的回報，不說有沒有傳。bridge 只在排程回合的回條符合時才帶 `native_receipt.nothing_new`；告警與執行回合不帶。
+
 <a id="routine-interval-workbench"></a>
 - **固定間隔排程（12-01）**：卡片參數多了可選的 `every_minutes`（見 [Shared Context README](../README.md#native-routine-interval)）。工作台一定要和 API 同版，否則間隔卡會被看成每天一次。
   - **卡片摘要**：「要排程：全天每 60 分鐘，從 09:00 起算（Asia/Taipei；接下來 10:00、11:00、12:00）在這個對話執行：「…」」。
@@ -727,7 +737,7 @@ Neal 2026-10-07 08:29（附 stage 截圖）：「按下HTLT的按鈕時，應該
 **等你決定（2026-10-10，Neal 決定，對齊 [Grok Bot approvals](https://docs.x.ai/grok-bot/approvals-security-and-privacy)）：**
 `wait` 為 `interactive` 的批准卡只寫「等你決定」，提問卡寫「等你回答」，不顯示時間；詳細裡也不列期限。按鈕一直可按，
 直到狀態變成已決定、中止或回合結束（API 的 24 小時清理上限到了也會變成已到期）。`background`（排程、其他 Agent 的回合）
-和沒有 `wait` 的舊卡照舊顯示「…前有效／前回答」。
+和沒有 `wait` 的舊卡照舊顯示「…前有效／前回答」。`detached` 的提問（API 自己問的結案卡，ADR-0029）沒有期限，也只寫「等你回答」。
 
 **不變（防資料損失、重送與明顯錯誤）：** request ID、journal 先以 FULL 寫入再送一次、UNKNOWN 只核對、Team route、`Behavior.Approve`、
 期限與規則版本核對、「批准不等於效果完成」都沒有改。
@@ -2407,6 +2417,55 @@ Shared 的必要差異只有把 H2 私有 control receipt decoder 移到共用
 - 原兩軸複核 `3d69ad98` 各0P1／0P2；PR需要的 `e13a08e0` 普通整合僅有兩份狀態文件衝突，
   H3邏輯及P2修復不變。9個onboarding／原P2交會DOM案例通過，不重跑完整矩陣。
 
+<a id="archive-release-check"></a>
+### 改到存檔方式時的發版檢查（2026-12-26）
+
+**權限與連線**：紀錄檔所在的儲存帳戶沒有開放公開網路，只有工作台容器用自己的身分碰得到，它在這個 container 已有 `Storage Blob Data Contributor`，包含建立 snapshot，所以不用加權限。指令因此要在容器裡跑（`az containerapp exec`）。在 stage 建 snapshot、還原、換設定都是寫入，要先包含在 Neal 的發版同意裡。
+
+1. **上版前：確認進得去，並留一份**（從這一步到第 3 步之前，先不要用工作台送訊息；app 要保持執行，不然進不了容器）。`exec` 是互動式的，要在真的終端機開：
+
+   ```powershell
+   az containerapp exec -n ca-fa-console-stage -g rg-faexample-stage --subscription <stage 訂用帳戶> --command sh
+   ```
+
+   舊映像還沒有這個工具：先輸入 `cat > /tmp/archive_backup.py <<'EOF'`，貼上 `web_test_console/archive_backup.py` 全文，再輸入 `EOF`。`URL` 和 `ID` 用 app 參數裡的 `--state-blob-url`、`--managed-identity-client-id`：
+
+   ```sh
+   python /tmp/archive_backup.py save --blob-url "$URL" --client-id "$ID"
+   ```
+
+   記下 `SNAPSHOT` 後面的時間，並確認列出的檔案和筆數合理。**這一步失敗就不要上版。**
+2. **照常發版。** 等 `ca-fa-console-stage` 換版時的互相重開結束。
+3. **登入工作台送兩則訊息**，兩則都要有回覆，舊對話也還在。第一則會把全部小塊上傳一次，慢幾秒是正常的。
+4. **紀錄一筆不少**：再進一次容器（新映像已內建工具），要看到 `COMPLETE`。它表示備份裡的每一筆都還在、檔案沒有損壞；它不比對每一筆的內容，因為回條更新本來就會改內容：
+
+   ```sh
+   python -m web_test_console.archive_backup check --blob-url "$URL" --client-id "$ID" --snapshot "<第 1 步的時間>"
+   ```
+
+5. **真的只傳有變的部分**：看儲存帳戶 blob 服務的 `Ingress` 和 `Transactions`，用 `ApiName` 分開、每分鐘一格。第二則訊息那段時間要有 `PutBlock`、`PutBlockList`，而且 `PutBlock` 加 `PutBlob` 的流量遠小於 27 MB。（登入資料也存在同一個帳戶，所以可能看到很小的 `PutBlob`，那不是整包上傳。）
+6. **沒有退回整包**：這個查詢從換版起要是 0 筆。有的話紀錄仍是安全的，只是和舊版一樣慢；把那一行的錯誤代碼交回來查。
+
+   ```kusto
+   ContainerAppConsoleLogs | where ContainerAppName == "ca-fa-console-stage" | where Log has "REMOTE_STATE_WHOLE_UPLOADS"
+   ```
+
+7. **重啟後還在**：重啟目前的 revision，再做一次第 4 步。
+
+**出錯時怎麼還原**（從影響最小的開始）：
+
+- **先換回上一版映像。** 舊版讀得懂新版寫的檔案，這樣不會少任何紀錄。換回後用貼上的工具再做一次第 4 步。
+- **只有紀錄檔壞了才還原**：第 4 步出現 `RECORDS MISSING`（檔案讀不出來時也會顯示），或新舊版都開不起來（log 有 `REMOTE_CONFIGURATION_REJECTED`）。在容器裡執行下面這行。它會先把目前的內容也留一份 snapshot，再放回第 1 步那份；執行中的工作台會自己重開並讀回。第 1 步之後新增的紀錄不會在裡面。**看到 `RESTORED` 才算完成**：工作台重開時可能把連線切斷，斷線或出錯就再進去跑一次，最後再做第 4 步。已換回舊版時，舊映像沒有這個工具，容器重開後 `/tmp` 的檔案也會消失，所以要重新貼上，改用 `python /tmp/archive_backup.py restore …`。
+
+  ```sh
+  python -m web_test_console.archive_backup restore --blob-url "$URL" --client-id "$ID" --snapshot "<第 1 步的時間>"
+  ```
+
+- **容器一直開不起來、進不去時**：暫時把 app 的啟動指令換成 `python -m http.server 8080 --directory /data`，讓容器活著，進去還原後再換回原本的指令和參數。這會改 stage 設定，要 Neal 另外同意。
+- **最後的備援**：平台會把每次覆寫前的內容保留 7 天（soft delete），但取回要先 undelete，沒有演練過。
+
+**驗過什麼**：`save`、`check`、`restore` 在 Azurite 用真的 SDK 跑過，包括工作台還握著 lease 時備份、紀錄檔弄壞後還原、還原後再啟動。貼上執行和 8080 的替代指令在本機的工作台映像試過。**沒驗過**：stage 上的 `az containerapp exec`、容器身分從 exec 登入、真 Azure 的 snapshot。第 1 步放在上版前，就是要先確認這三件事。
+
 ## 遠端模式（ADR-0008 §3，stage 已部署）
 
 依 [ADR-0008](../../../docs/adr/0008-environment-tiers-staging-cicd.md) §3，同一套工作台可以放在 Azure Container Apps，
@@ -2429,7 +2488,10 @@ stage 網址與部署紀錄見 [progress](../../../docs/progress.md#2026-10-02�
   - Entra 登入後，瀏覽器是從 login.microsoftonline.com 轉回首頁，這個請求會帶 `Sec-Fetch-Site: cross-site`。所以遠端只有「載入首頁（GET `/`）」不限制來源；所有 API 仍只接受同源。
   - Container Apps 登入層會把「用 cookie 登入、卻沒有 Origin／Referer 的 POST」當成 CSRF 擋下，並回空內容（[官方說明](https://learn.microsoft.com/azure/app-service/overview-authentication-authorization#mitigation-of-cross-site-request-forgery)）。所以遠端改用 `Referrer-Policy: same-origin`（只有送給自己時才帶 Referer），authConfig 的 `allowedExternalRedirectUrls` 也加入自己的網址。
   - 登入層自己擋下（401／403，且回應不是 JSON）時，頁面顯示「雲端登入層拒絕…」（`PLATFORM_REQUEST_REJECTED`），並出現「重新登入」；這種請求沒有送到工作台。其他非 JSON 的錯誤（例如 ingress 的 5xx）維持原本「是否完成尚未確認」的說法，不重送。
-- **只送一次**：SQLite journal 在容器本機 `/data/state` 執行。每次有寫入的 commit 後、回應之前，把所有 journal 打包上傳到同一個 Blob，上傳時必須持有該 Blob 的 lease。
+- **只送一次**：SQLite journal 在容器本機 `/data/state` 執行。每次有寫入的 commit 後、回應之前，把有變動的部分存進同一個 Blob，上傳時必須持有該 Blob 的 lease。
+  - Blob 的內容仍是一個裝著所有 journal 的 tar，新舊版本都讀得懂。它由 64 KB 的小塊組成，每塊用內容的 hash 命名；每次只上傳雲端還沒有的小塊，再送出整份清單。清單送出前，Blob 維持上一份完整內容。
+  - 用小塊寫入失敗時，同一次寫入會改成整包上傳，直到 replica 重啟，stderr 寫一行 `REMOTE_STATE_WHOLE_UPLOADS`。lease 被接手（412）時不會改用整包，照樣結束。
+  - 舊版寫的 Blob 沒有小塊名字，所以換版後第一次寫入會把全部小塊上傳一次，之後才只傳有變的。
   - 上傳失敗時回 `REMOTE_STATE_UNAVAILABLE`，這次不會送出工作 POST；所以已送出的 POST，它的 intent 一定已存進 Blob。之後只查原回條，不自動重送。
   - 新的 replica 啟動時，如果 Blob 正被舊 replica 鎖住，會先打斷舊 lease 再還原；舊 replica 下一次寫入會失敗，並自行結束讓平台重啟，不會覆蓋新紀錄。`maxReplicas=1`。
   - 換 revision 時新舊兩個 revision 會短暫並存，各自重啟時會互相打斷 lease，交換幾次後只剩新的那個（stage 實測約 1 分鐘）。這段期間寫入仍一律要持有 lease，所以不會覆蓋或重送；只是操作可能暫時看到 `REMOTE_STATE_UNAVAILABLE`。
@@ -2440,6 +2502,7 @@ stage 網址與部署紀錄見 [progress](../../../docs/progress.md#2026-10-02�
     2. 恢復寫入只有兩條路，都需要部署批准：放寬上限（改 `remote.py` 的 `MAX_ARCHIVE_BYTES`，打包與還原共用這個常數，改完重新部署）；或在 replica 停止、Blob lease 已打斷後，離線縮小 Blob 裡的打包檔。這兩種做法都還沒實際演練過（未驗證），目前沒有現成的裁切工具。
     3. 恢復後，遺失的紀錄若屬於已送出的工作，頁面照原 request ID 查原回條，不自動重送；沒送出的那次在回 `REMOTE_STATE_FULL` 時就停在 POST 之前。
     看到 `REMOTE_STATE_NEAR_LIMIT` 時就先規劃第 2 步，不要等到 `REMOTE_STATE_FULL`。
+  - 備份、比對和還原這個 Blob 用 `web_test_console/archive_backup.py`，步驟見[發版檢查](#archive-release-check)。
   - 啟動被拒時，log 會寫出原因的類別與服務代碼，例如 `REMOTE_CONFIGURATION_REJECTED (HttpResponseError 412)`；不寫 URL 或 header。
 - **新增助理（＋）**：和本機相同的流程，不需要重啟或重新部署。細節（Blob 保存、stage 等權限生效）見下方「新增助理」段落。
 - **閒置縮到 0 之後**：重新啟動的 replica 會換新的頁面 cookie。舊分頁的下一次請求會收到 `REMOTE_SESSION_CHANGED`，頁面自動重新整理一次，不會重送任何操作。以下兩種情況不自動重新整理，只顯示訊息：頁面開啟未滿 10 秒（避免無限重整），或頁面上任何文字欄位（輸入框、新增 skill、新增助理、Team MCP 等）還有改過且未送出的內容、任何檔案欄位已選了檔案、任何對話還有未送出的附件（圖片、文字檔或目錄；檔案欄位讀完就清空，附件只留在記憶體），或 HITL 還有草稿（讓使用者先複製）。這是逐一掃描頁面上所有欄位，不是固定清單；搜尋框是篩選條件，不算草稿。

@@ -564,26 +564,29 @@ def test_sources_copy_a_build_version_with_only_the_original_formal_flag(monkeyp
 
 
 def test_sync_declares_the_release_its_image_runs_and_a_copy_keeps_its_sources():
-    """ADR-0009 §3 (c) Guard A/B: the pair is written where the image is, never carried onto another image."""
-    from shared_context.sdk_pin import RUNTIME_VERSION, SDK_VERSION
+    """ADR-0009 §3 (c): what the image runs and reads is written where the image is, never carried onto another."""
+    from shared_context.sdk_pin import KNOWN_RELEASES, RUNTIME_VERSION, SDK_VERSION
+    from shared_context.native_deploy_gate import definition_reads
 
     foundry = Foundry(A, R)
-    older = {**V3_TURNS, "FA_SDK_RELEASE": "1.0.13/1.0.83"}
+    older = {**V3_TURNS, "FA_SDK_RELEASE": "1.0.13/1.0.83", "FA_SDK_READS": "a:old=1.0.13/1.0.83"}
     foundry.add(A.agent_name, 1, "old", definition={
         "kind": "hosted", "container_configuration": {"image": "a:old"}, "environment_variables": older})
     pin = f"{SDK_VERSION}/{RUNTIME_VERSION}"
     definition, _ = versions.image_source(foundry, A, "a:new")()
     assert definition["environment_variables"]["FA_SDK_RELEASE"] == pin
+    assert definition_reads(definition) == set(KNOWN_RELEASES)  # generated: nobody writes the list by hand
     desired, _ = versions.desired_source(versions.image_source(foundry, A, "a:new"), {"TZ": "Asia/Taipei"})()
     assert desired["environment_variables"]["FA_SDK_RELEASE"] == pin
-    with pytest.raises(Problem) as overlay:
-        versions.desired_source(versions.image_source(foundry, A, "a:new"), {"FA_SDK_RELEASE": pin})
-    assert _code(overlay) == (409, "HOSTED_ENVIRONMENT_INVALID")
+    for name in ("FA_SDK_RELEASE", "FA_SDK_READS"):
+        with pytest.raises(Problem) as overlay:
+            versions.desired_source(versions.image_source(foundry, A, "a:new"), {name: pin})
+        assert _code(overlay) == (409, "HOSTED_ENVIRONMENT_INVALID")
     foundry.add(A.agent_name, 2, "new", definition={
         "kind": "hosted", "container_configuration": {"image": "a:src"}, "environment_variables": older})
     copied, _ = versions.copy_source(foundry, A, "new")()
     assert copied["container_configuration"]["image"] == "a:src"
-    assert copied["environment_variables"]["FA_SDK_RELEASE"] == "1.0.13/1.0.83"
+    assert copied["environment_variables"] == older
 
 
 def test_the_resolver_never_follows_or_keeps_a_release_this_api_cannot_read():

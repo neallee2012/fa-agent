@@ -2,7 +2,10 @@
 
 from shared_context.native_routine_wire import NativeReminderQuery, NativeRoutineIssue, NativeWorkReminders, native_routines_enabled
 from .adapter import ConsoleError, PullAdapter, require
-from .native import RECEIVED_PHASE, _decode
+from .native import RECEIVED_PHASE, _decode, _signed_out
+
+# How far back one read of a conversation looks for scheduled runs, so a long absence never makes the page wait.
+EARLIER_TURNS = 20
 
 
 class NativeRoutineControl:
@@ -11,6 +14,8 @@ class NativeRoutineControl:
         self.enabled = native_routines_enabled()
         self.adapter = PullAdapter(self.console.config, self.console.backend)
         self.reminders, self.errors, self.issues, self.elsewhere = {}, {}, {}, {}
+        self.read_through = {}  # thread -> the last turn number whose scheduled run, if it was one, is known
+        self.earlier_unread = set()  # threads whose earlier runs the last read could not find
 
     def refresh(self, thread, token):
         if not self.enabled:
@@ -91,6 +96,7 @@ class NativeRoutineControl:
             self.issues[thread] = issues
             self.elsewhere[thread] = elsewhere
             self.errors.pop(thread, None)
+            self._earlier_runs(thread, cid, token)
         except ConsoleError as error:
             self.reminders.pop(thread, None)
             self.issues.pop(thread, None)
@@ -98,6 +104,35 @@ class NativeRoutineControl:
             self.errors[thread] = error.code
             if error.status in {401, 403} or error.upstream_status in {401, 403}:
                 raise
+
+    def _earlier_runs(self, thread, cid, token):
+        """Scheduled runs that completed while no page read this conversation: ``/reminders`` names only each routine's
+        latest, so the others are found in the conversation's saved turns, read only when a turn number is unknown."""
+        native = self.native
+        conversation = native.conversations.get(thread)
+        if conversation is None:
+            return
+        known = {value.turn_number for rid, value in native.receipts.items() if native.request_threads.get(rid) == thread}
+        known.update(turn.turn_number for turn in native.turns.get(thread, ()))
+        after = max(self.read_through.get(thread, 0), conversation.last_turn - EARLIER_TURNS)
+        while after + 1 in known:
+            after += 1
+        self.earlier_unread.discard(thread)
+        if after < conversation.last_turn:
+            try:
+                _, turns = native.adapter.history(cid, token, after_turn=after)
+                native._current(token)
+                for turn in turns:
+                    if turn.routine is not None and turn.request_id not in native.receipts:
+                        native._remember(thread, native._receipt(turn.request_id, token))
+                        native.earlier_runs.add(turn.request_id)
+            except ConsoleError as error:  # the turns already shown stay; the next read tries again
+                if _signed_out(error):
+                    raise
+                self.earlier_unread.add(thread)
+                return
+            after = conversation.last_turn
+        self.read_through[thread] = after
 
     def view(self, thread, runs):
         """``runs``: the imported routine-run conversations (``NativeInstructionControl.routine_runs``)."""
@@ -110,6 +145,7 @@ class NativeRoutineControl:
             "reminders": [item.model_dump(mode="json") for item in self.reminders.get(thread, ())] if authenticated else [],
             "issues": [item.model_dump(mode="json") for item in self.issues.get(thread, ())] if authenticated else [],
             "error": {"code": self.errors[thread]} if authenticated and thread in self.errors else None,
+            **({"earlier_unread": True} if authenticated and thread in self.earlier_unread else {}),
         }
 
     def attention(self, entries):

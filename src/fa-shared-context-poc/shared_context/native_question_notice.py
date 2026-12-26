@@ -71,7 +71,7 @@ class QuestionNotice(WireModel):
     agent_id: Identifier
     answer_by: datetime
     state: Literal["sending", "sent", "gave_up"]
-    attempts: Annotated[int, Field(ge=0, le=MAX_ATTEMPTS)]
+    attempts: Annotated[int, Field(ge=0)]
     lease_at: datetime | None = None
     relay_oid: Annotated[str, Field(max_length=64)] | None = None
     sent_at: datetime | None = None
@@ -107,7 +107,8 @@ class RelayQuestion(WireModel):
     question: QuestionText
     choices: tuple[ChoiceText, ...]
     allow_freeform: bool
-    minutes_left: Annotated[int, Field(ge=1, le=60)]
+    # Absent for ``ask_owner``'s question: no turn waits for its answer.
+    minutes_left: Annotated[int, Field(ge=1, le=60)] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def work_name(turn):
@@ -141,11 +142,11 @@ class QuestionNotices:
         self.hitl, self.records = hitl, records
         self.relays, self.sender, self.turns = relays or {}, sender, turns
 
-    def _waiting(self, principal, qid):
-        """The question's readback while the owner can still answer it; the Agent's own question only."""
+    def _waiting(self, principal, qid, *waits):
+        """The readback of a question of one of ``waits`` while the owner can still answer it."""
         view = self.hitl.read_question(principal, qid)
-        if view.question.command.wait != "background":
-            raise Problem(409, "QUESTION_NOTICE_NOT_BACKGROUND", "only a background question is announced")
+        if view.question.command.wait not in waits:
+            raise Problem(409, "QUESTION_NOTICE_NOT_BACKGROUND", "a question of another kind is not announced here")
         if view.expired:
             raise Problem(410, "NATIVE_HITL_EXPIRED", "the original waiting window has expired")
         if view.attention is None:
@@ -172,7 +173,24 @@ class QuestionNotices:
         self.hitl._authorize(principal, write=True)
         if principal.kind != "agent":
             raise Problem(403, "NATIVE_HITL_AGENT_ONLY", "only the Agent waiting on the question reports it")
-        view = self._waiting(principal, qid)
+        return self._claim(principal, qid, self._waiting(principal, qid, "background"), answer_by)
+
+    def announce(self, owner, qid):
+        """Every tick while an ``ask_owner`` question waits: sends it until the relay took it.
+        True once nothing more is owed (sent, no address, or no longer waiting)."""
+        try:
+            view = self._waiting(owner, qid, "detached")
+        except Problem as error:
+            if error.status not in {409, 410}:
+                raise
+            return True
+        reply, attempt = self._claim(owner, qid, view, view.question.expires_at)
+        if attempt:
+            self.deliver(owner, qid, attempt)
+            reply, _ = read_notice(self.records, self._partition(owner), question_notice_key(qid))
+        return reply.state != "sending"
+
+    def _claim(self, principal, qid, view, answer_by):
         now = view.observed_at
         answer_by = min(answer_by, view.question.expires_at)
         if answer_by <= now:
@@ -181,6 +199,8 @@ class QuestionNotices:
         agent_id = asked.call.agent_id
         # A card with no choice and no box takes no answer: the relay refuses to show one.
         answerable = bool(asked.choices) or asked.allow_freeform
+        # Work that only the owner can move on stops for good when nobody hears of it, so its question is never given up.
+        tries = math.inf if view.question.command.wait == "detached" else MAX_ATTEMPTS
         key = question_notice_key(qid)
         for _ in range(CAS_ATTEMPTS):
             notice, etag = read_notice(self.records, self._partition(principal), key)
@@ -188,7 +208,7 @@ class QuestionNotices:
                 return QuestionNoticeReply(state=notice.state, reason=notice.reason), 0
             attempts = 0 if notice is None else notice.attempts
             answer_by = answer_by if notice is None else notice.answer_by
-            reason = ("expired" if answer_by <= now else "failed" if attempts >= MAX_ATTEMPTS or not answerable
+            reason = ("expired" if answer_by <= now else "failed" if attempts >= tries or not answerable
                       else "no_reference" if self._reference(principal, agent_id)[1] is None else None)
             fields = ({"state": "gave_up", "attempts": attempts, "reason": reason} if reason else
                       {"state": "sending", "attempts": attempts + 1, "lease_at": now})
@@ -259,7 +279,7 @@ class QuestionNotices:
         lease, so the waiting Hosted's next report claims it again."""
         try:
             try:
-                view = self._waiting(principal, qid)
+                view = self._waiting(principal, qid, "background", "detached")
             except Problem as error:
                 if error.status not in {409, 410}:
                     raise
@@ -279,11 +299,14 @@ class QuestionNotices:
                 self._settle(principal, qid, attempt, state="gave_up", reason="expired")
                 return
             asked = view.question.command.question
-            asking, by = _ASKING.submit(self._asking, asked.call), time.monotonic() + NAME_SECONDS
+            timed = view.question.command.wait != "detached"
+            # ``ask_owner``'s question names its work itself and belongs to no turn.
+            asking = _ASKING.submit(self._asking, asked.call) if timed else None
+            by = time.monotonic() + NAME_SECONDS
             token = self.sender.token(label=LABEL + "_RELAY")
             if token is None:
                 return
-            question = self._worded(asking, by, asked.question)
+            question = self._worded(asking, by, asked.question) if timed else asked.question
             # Both can take seconds. A call started with less than RELAY_BUDGET of lease left could overlap the next
             # claim's, and one at answer_by would show a card no answer can reach.
             now = self.hitl._now()
@@ -291,13 +314,15 @@ class QuestionNotices:
                 return
             body = RelayQuestion(reference=reference, notice=key, question=question, choices=asked.choices,
                                  allow_freeform=asked.allow_freeform,
-                                 minutes_left=min(60, math.ceil((notice.answer_by - now).total_seconds() / 60)))
+                                 minutes_left=min(60, math.ceil((notice.answer_by - now).total_seconds() / 60))
+                                 if timed else None)
             state = self.sender.send(relay.invocations_url, body, token, label=LABEL + "_RELAY")
             log.warning("%s_WOKE agent_id=%s state=%s", LABEL, agent_id, state)
             if state == "sent":
                 # A claim that lost its lease settles nothing and so points nowhere.
+                # Nor does ``ask_owner``'s question: it may stay open for weeks, and what the owner types is not for it.
                 if self._settle(principal, qid, attempt, state="sent", relay_oid=relay.relay_oid,
-                                sent_at=self.hitl._now()):
+                                sent_at=self.hitl._now()) and timed:
                     self._point(asking, Chat.in_partition(
                         self.records, self._partition(principal), agent_id, relay.relay_oid,
                         reference["conversation"]["id"]), key, notice.answer_by)
@@ -327,6 +352,7 @@ def install_question_notice_routes(app, composition, *, environ=None, records=No
             raise ValueError(NOTIFY_RELAYS_ENV + " requires the API managed identity")
         sender = NotifyRelayClient(credential, relay_transport)
     service = QuestionNotices(hitl, records, relays=relays, sender=sender, turns=turns or _turns(composition))
+    app.state.question_notices = service  # the alert clock announces ``ask_owner``'s questions (ADR-0029)
     identity = _principal_dependency(composition.verifier)
 
     @app.post(NATIVE_HITL_PREFIX + QUESTION_NOTICE_PATH)

@@ -365,8 +365,8 @@ ADR-0009 2d-i 一律打開，不是選用設定：`profile.defaults.json` 寫 `F
 **相容閘門一律武裝。** 2d-ii 的 API 只服務 v2，還記著 v1 的綁定列遇到它會換新 SID、丟工作檔，或一直回 503。所以 azd 的
 profile 一律寫 `compatibility_gate_armed: true`（`FA_COMPAT_GATE_ARMED` 不再讀取）。已經有 API 在服務時（之後的 `azd deploy`，
 或 API app 已建好、中途停下的首次安裝續跑），hook 在 `check` 之後、sync 和 API 更新之前跑閘門；只要有 v1 列，部署就停下，
-訊息指向下面的[升級路徑](#upgrade-2dii)。azd 環境沒有 release 檔；手寫 `.azure/<env>/fa/release.json` 可以讓 `gate_settings` 通過，
-但不受支援，要離開閘門請照升級路徑，或退役那位 Agent。第一次安裝還沒有綁定列，不跑閘門
+訊息指向下面的[升級路徑](#upgrade-2dii)。要離開閘門請照升級路徑，或退役那位 Agent。
+第一次安裝還沒有綁定列，不跑閘門
 （[相容閘門](../README.md#compat-gate)）。
 
 <a id="upgrade-2dii"></a>

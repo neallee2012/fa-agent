@@ -33,6 +33,8 @@ CLOSED = {"resolved": "已解決", "escalated": "需要你處理", "reopened": "
 UNCHANGED = frozenset({"expired", "rejected", "not_run"})
 NO_MORE = "我不會再自動改任何東西；要我繼續處理，直接在這裡告訴我，要改東西時會再請你批准"
 OPEN = frozenset({"proposed", "verifying"})
+# Card fates whose call ran or may have: their incident is never replaced and they make its 處置.
+ACTED = frozenset({"executed", "uncertain"})
 
 
 class AlertVerifySettings(WireModel):
@@ -129,6 +131,20 @@ def alert_facts(trigger_data):
     if event is None:
         return trigger_data.get("essentials", {})
     return {"alertRule": event.get("correlation_id") or event["id"], "firedDateTime": event["received_at"]}
+
+
+def busy_with(trigger_data):
+    """The other alerts one turn also looks at: those that came while the assistant was busy (ADR-0029 §2)."""
+    waiting = trigger_data.get("unopened_since_last_turn", {})
+    return [item for item in waiting.get("recent", ()) if item["reason"] == "binding_busy"]
+
+
+def busy_left(trigger_data):
+    """How many more there were than ``busy_with`` names. A summary of anything else (``_unopened_summary``) leaves none:
+    those are records, not alerts to look into."""
+    waiting = trigger_data.get("unopened_since_last_turn", {"count": 0, "recent": ()})
+    busy = busy_with(trigger_data)
+    return waiting["count"] - len(busy) if len(busy) == len(waiting["recent"]) else 0
 
 
 def rule_of(essentials):

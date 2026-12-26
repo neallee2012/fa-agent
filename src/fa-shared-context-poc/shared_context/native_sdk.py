@@ -57,7 +57,7 @@ from .native_capability_tools import approved_skills_provider, mcp_api_provider
 from .native_sdk_profiles import NativeSdkStart, ORIGIN_ADDENDUM, check_start_capture, native_context
 from .native_assembly import NativeAssemblyCollector
 from .native_inference import NativeInferenceCollector
-from .sdk_pin import PINNED_RELEASE_TEXT, RELEASE_ENV, SDK_VERSION, UNDECLARED_RELEASE
+from .sdk_pin import PINNED_RELEASE_TEXT, READS_ENV, READS_TEXT, RELEASE_ENV, SDK_VERSION, UNDECLARED_RELEASE
 
 _PROFILES = frozenset({
     "fa-instruction-v1", "fa-instruction-v2", "fa-instruction-v3", "fa-instruction-v4",
@@ -1424,9 +1424,10 @@ def native_runtime_from_environment(hosted):
     if state_profile not in ACCEPTED_STATE_PROFILES:
         raise Problem(403, "NATIVE_TURNS_DISABLED", "the native state profile must be explicitly enabled")
     native_compaction_threshold()  # a bad value stops startup, not each auto-profile turn
-    # Guard A/B: the API reads this image's pair from the definition's declaration, so it must be this image's;
+    # The API decides from the definition what this image runs and reads, so the declaration must be this image's;
     # undeclared is what the API takes it for (a newer image under a definition that says nothing does not start).
-    if os.environ.get(RELEASE_ENV, "/".join(UNDECLARED_RELEASE)) != PINNED_RELEASE_TEXT:
+    if (os.environ.get(RELEASE_ENV, "/".join(UNDECLARED_RELEASE)) != PINNED_RELEASE_TEXT
+            or os.environ.get(READS_ENV, READS_TEXT).rpartition("=")[2] != READS_TEXT):
         raise Problem(403, "NATIVE_TURNS_DISABLED", "the version declares another SDK/runtime release than this image")
     if (not os.environ.get("FOUNDRY_HOSTING_ENVIRONMENT")
             or os.environ.get("AGENTSERVER_TASKS_BACKEND", "").strip().lower() not in {"", "hosted"}):

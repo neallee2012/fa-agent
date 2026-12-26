@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from shared_context.behavior_native_turn_wire import NativeOutcome
 from shared_context.native_responses_wire import NATIVE_RESPONSES_PROFILE
 from web_test_console.adapter import ConsoleError
 from web_test_console.native import RECEIVED_PHASE
@@ -219,6 +220,21 @@ def test_receipt_optional_fields(sent):
     assert n.task_view(s.rid, s.thread)["admission"]["turn_number"] == 3
     receipt(s, assembly=SimpleNamespace(unavailable_sources=[]))
     assert "unavailable_sources" not in n.task_view(s.rid, s.thread)["native_receipt"]
+
+
+def test_only_a_scheduled_turn_that_is_done_with_nothing_new_says_so(sent):
+    s, n = sent, sent.n
+    quiet = NativeOutcome(status="done", nothing_new=True)
+    schedule = Dump("schedule", alert=None, executes=None)
+
+    def shown(**update):
+        receipt(s, **{"status": "completed", "routine": schedule, "outcome": quiet, **update})
+        return n.task_view(s.rid, s.thread)["native_receipt"].get("nothing_new")
+
+    assert shown() is True
+    for other in ({"outcome": None}, {"outcome": NativeOutcome(status="done")}, {"status": "unknown"},
+                  {"routine": Dump("alert", alert="a", executes=None)}):
+        assert shown(**other) is None
 
 
 def test_grants_files_and_requested_model(sent, monkeypatch):

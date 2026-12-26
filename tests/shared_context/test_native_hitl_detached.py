@@ -331,8 +331,9 @@ def test_only_an_approval_card_can_be_detached(hitl):
     asked = NativeHitlQuestion(call=proposal(c).action.call, question="Which option?", choices=("yes", "no"))
     command = NativeHitlQuestionCreate(request_id="question-one", question=asked, question_digest=asked.sha256)
     body = {**command.model_dump(mode="json"), "wait": "detached"}
+    # Known since ADR-0029 for the platform's own question; no assistant may raise one.
     response = c.client.post("/native-hitl/v1/questions", json=body, headers=c.headers(c.agent))
-    assert response.status_code == 422, response.text
+    error(response, 403, "NATIVE_HITL_SCOPE_DENIED")
 
     routine = detached(c)
     action = routine.action.model_copy(update={

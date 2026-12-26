@@ -38,7 +38,7 @@ from .errors import Problem
 from .native_hitl import OPEN_CARD_PREFIX
 from .native_hitl_attention import _open_card, approval_code
 from .native_hitl_wire import (
-    CARD_NOTICE_ENV, CARD_NOTICE_PATH, NATIVE_HITL_ERRORS, NATIVE_HITL_PREFIX, card_notice_enabled,
+    CARD_NOTICE_ENV, CARD_NOTICE_PATH, NATIVE_HITL_ERRORS, NATIVE_HITL_PREFIX, PURPOSE_CHARS, card_notice_enabled,
 )
 from .native_teams_reach import NOTIFY_RELAYS_ENV, TeamsReach, notify_relays, reach_key
 from .native_teams_relay import (
@@ -276,6 +276,21 @@ class CardNotices:
         self.hitl, self.records = hitl, records
         self.relays, self.sender, self.workbench = relays or {}, sender, workbench
 
+    def step(self, pending, shape, fits=lambda step: True, **fields):
+        """``relay_step``; a detached card's purpose starts with the alert it is for, since cards of several can wait at
+        once. Without it when that is unknown or not ``fits``: the card matters more than its name."""
+        command = pending.command
+        step = relay_step(command, shape, **fields)
+        if command.wait != "detached" or command.explanation is None or self.hitl.detached_executor is None:
+            return step
+        try:
+            purpose = self.hitl.detached_executor.named(pending.pending_id) + command.explanation.purpose
+        except Exception as error:
+            log.warning("FA_CARD_NOTICE_UNNAMED code=%s", type(error).__name__)
+            return step
+        named = step.model_copy(update={"explanation": command.explanation.model_copy(update={"purpose": purpose})})
+        return named if len(purpose) <= PURPOSE_CHARS and fits(named) else step
+
     def _waiting(self, principal, pid):
         """The card's readback while it still waits for the owner; the Agent's own card only (``read`` checks it)."""
         view = self.hitl.read(principal, pid)
@@ -449,8 +464,9 @@ class CardNotices:
             # The merge scan is bounded by the background wait; a detached card is announced on its own, at once.
             views = [view, *(self._merge(principal, view, now) if view.pending.command.wait == "background" else ())]
             claims = {item.pending.pending_id: attempt if item is view else 1 for item in views}
-            cards = {item.pending.pending_id: relay_step(
-                item.pending.command, NoticeCard, code=approval_code(item.pending.pending_id),
+            cards = {item.pending.pending_id: self.step(
+                item.pending, NoticeCard, lambda card: fit({"card": card}, self.workbench),
+                code=approval_code(item.pending.pending_id),
                 minutes_left=int((item.pending.expires_at - now).total_seconds() // 60)) for item in views}
             shown = fit(cards, self.workbench)
             notice = RelayCardNotice(reference=reference, cards=tuple(shown.values()), more=len(cards) - len(shown),

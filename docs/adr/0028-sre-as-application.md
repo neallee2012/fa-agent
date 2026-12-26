@@ -377,7 +377,7 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
 - 入口順序改成 token、綁定、寄件者、body。綁定 ID 格式不對、不存在、停用、Agent 退役、身分或角色不符，全部回同一個 `403 ALERT_SOURCE_DENIED`（status、body、header 都相同），log 的 `reason=` 才分得出來。寄件者也要有 `ActionGroupsSecureWebhook` 角色、不帶 `scp`。
 - 新事件的 RID 沿用 `native_alert_request_id`，`alertId` 換成 `id`、`monitorCondition` 是 `Fired`，所以 Hosted 的 `/routine/check` 與 RID 核對不用改，舊 image 也收得到。
 - `resolved` 用 `correlation_id` 找 `in_flight` 或觀察中、待批准的事件，記成那筆事件的 Resolved，觀察照 Azure Resolved 走；同一事件之後的 `resolved` 一律讀回第一筆（不回 409）。找不到回 202 `ignored`，不寫。比對在寫入前讀；剛好在中間結束的事件，Resolved 會晚記，和 Azure 晚到的 Resolved 相同。
-- 忙碌時在 `_reserve` 的交易裡、重送判斷之後、寫入之前回 `503 ALERT_BINDING_BUSY`＋`Retry-After: 60`。綁定可能忙到回合結束、結果送出為止（重試退避上限 900～3600 秒），而 503 的事件 FA 不留紀錄，所以轉接方的重試要涵蓋這段時間（Logic App 預設只重試 4 次，要調大）。
+- （2026-12-26 起由 [ADR-0029](0029-work-until-done.md) §2 取代：忙碌時照樣存下、回 202，之後一起查。）忙碌時在 `_reserve` 的交易裡、重送判斷之後、寫入之前回 `503 ALERT_BINDING_BUSY`＋`Retry-After: 60`。綁定可能忙到回合結束、結果送出為止（重試退避上限 900～3600 秒），而 503 的事件 FA 不留紀錄，所以轉接方的重試要涵蓋這段時間（Logic App 預設只重試 4 次，要調大）。
 - `senders` 綁定一律不收 AZNS 的固定 appId（`461e8683-…`）或 `FA_ALERT_AZNS_OID`，即使主人把它填進 `senders`、或入口沒設 `FA_ALERT_AZNS_OID`；有設時 `publish` 也直接拒絕。
 - 三種 403 的回應完全相同，但讀取次數不同（不存在只讀 head），時間上分得出來；綁定 ID 是 128 位元隨機值，接受這個差異。
 - 已知缺口：結果通知與告警事實訊息沿用 Azure 版面（規則名稱原本顯示「未命名規則」，12-24 改成事件的 `correlation_id`，沒有就用 `id`），Hosted 的固定說明仍稱「Azure Monitor alert event」（12-12：批准卡開著時已改成「Alert event」，見第 4 步實作紀錄；旗標關時不變）；第 3、4 步改通知與固定說明時一起處理。

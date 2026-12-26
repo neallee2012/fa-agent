@@ -26,6 +26,9 @@
   - 目前沒有比 stage 更上層的環境，這裡的「prod」就是指 stage release。
   - 10-04「每次部署都要 Neal 事先核准」照舊；從這則起，固定照下方「2. 部署規則」的發布順序，由 Neal 決定是否合併當次的 release PR。
   - **08:16 Neal 澄清**，原文：「我剛剛說的pr是staging的上線審核的pr，其他的pr按照原來的流程」。**只有 stage release PR（改 `release.json`）**要附 dev 測試報告、由 Neal 決定是否合併；開發、修正和文件 PR 照 [ADR-0006](0006-team-trust-boundary-grokbot-mode.md) 的原本流程：兩軸 review 清零且 GitHub 顯示 CLEAN 後，由該工作階段自己合併，不需要 Neal 逐一核准，也不用附 dev 報告。
+- **2026-12-26 15:27：stage 發布改成有條件自動。** Neal 原文：「stage 發版改成有條件自動：dev 測過、審查清零、能退版，而且不動權限和資料，就由我直接上，事後通知你；其他照舊先問。」
+  - 「我」是總協調。四個條件都符合時，不用先問 Neal；取代上面 10-04 的「每次部署都要 Neal 事先核准」和 10-05 的「由 Neal 決定」。其他仍先問 Neal。做法見「2. 部署規則」。
+  - 同一天 Neal 決定 dev 維持一套（原文：「dev維持一套」）。
 
 決策日期：2026-10-02。
 
@@ -83,21 +86,29 @@ Neal 原話（2026-10-02 16:57）：
     2. 在 dev 完整測試：包含這次要發布的所有變更。dev 部署照上面 dev 的規則逐次批准。~~以及退回上一個 stage 版本的演練~~（2026-10-06 起不做，見下方「失敗就停」那一條）。
        - 2026-10-30 起，dev 測試報告要有 [`verify-workbench`](../../.claude/skills/verify-workbench/SKILL.md) 的 dev 層結果：每位助理各跑一輪真回合，逐位列出（Neal 2026-10-30 同意）。
     3. 總協調開 release PR（改 `deploy/stage/release.json`），PR 內附變更清單和 dev 測試報告。~~和退版方式~~（2026-10-06 起不附）。
-    4. 由 Neal 決定是否合併；合併才部署 stage。
-    - **只有這種 stage release PR** 要附 dev 測試報告、由 Neal 決定是否合併（Neal 08:16 澄清）。開發、修正和文件 PR 照原本流程（兩軸 review 清零且 GitHub 顯示 CLEAN 後，由該工作階段自己合併），不需要 Neal 逐一核准，也不用附 dev 報告；這些 PR 合併不會部署 stage。
+    4. ~~由 Neal 決定是否合併~~（2026-12-26 起改成下面的四個條件）；合併才部署 stage。
+       - **四個條件都符合，就由總協調直接合併，事後通知 Neal**：dev 測過、審查清零、能退版、不動權限和資料。這是 Neal 的決定；下面幾條是總協調補充的判斷方式。
+       - 總協調可以指派發版工作階段代為合併（總協調補充，非 Neal 原話）。
+       - dev 測過：包含這次要發布的所有變更。審查清零：包含的 PR 都沒有 P1、P2。
+       - 能退版：舊版讀得懂新版寫的資料，也沒有其他會擋住退回上一版的事；寫明依據，不用演練。
+       - 不動權限和資料：任何權限或既有資料的改動都不符合，不論自動或手動、在雲端或在程式裡。例如 IAM／Entra、批准規則、Team 隔離、connector 的範圍，或刪除、改寫、搬移既有資料和改它的存法。
+       - release PR 逐項寫明依據。任一項不符合或不確定，就當作不符合，先由 Neal 決定。
+       - 上完後在討論串寫改了什麼、讀回如何、怎麼退版。
+       - stage relay 更新、改監看或權限、刪除、手動觸發 deploy-staging，不算在內，照舊每次先問。
+    - **只有這種 stage release PR** 要附 dev 測試報告和四個條件的依據（Neal 08:16 澄清；12-26 改條件）。開發、修正和文件 PR 照原本流程（兩軸 review 清零且 GitHub 顯示 CLEAN 後，由該工作階段自己合併），不需要 Neal 逐一核准，也不用附 dev 報告；這些 PR 合併不會部署 stage。
     - 注意：CI 部署的是合併當下 main 的完整內容。dev 測試之後 main 若又合併了其他程式變更，那些變更不在這次的 dev 測試報告裡。
-  - **2026-10-04 晚間起，每一次部署都要 Neal 事先核准**（Neal 原文：「後續如果要上staging，需要我的核准」）：改 `deploy/stage/release.json` 或手動觸發 deploy-staging 之前，先取得 Neal 對該次部署的核准。CI 的觸發條件不變。2026-10-05 起，改 `release.json` 一律走上面的發布順序：Neal 決定合併 release PR，就是對該次部署的核准。
+  - ~~2026-10-04 晚間起，每一次部署都要 Neal 事先核准~~（Neal 原文：「後續如果要上staging，需要我的核准」；2026-12-26 起由上面的四個條件取代）。不符合四個條件的 release 和手動觸發 deploy-staging，仍要先取得 Neal 對該次部署的核准。CI 的觸發條件不變；改 `release.json` 一律走上面的發布順序。
   - ~~merge 到 main 就部署~~（2026-10-02 起，到 2026-10-03 為止）。
   - **2026-10-03 起改為「發布版本才部署」**。Neal 23:12 原文：「可否改成不要每一次merge to main都佈署stage，而是每一個milestone or version佈署一次」。
     - 發布方式：開一個小 PR，只改 `deploy/stage/release.json` 的 `version` 和 `milestone`。合併後，CI 部署當下 main 的完整內容。（2026-10-05 起由總協調在 dev 完整測試後開，PR 內附的內容見上面的發布順序。）
     - 其他 merge 都不會觸發部署。另外保留 `workflow_dispatch`，只能在 main 上手動觸發，同樣部署 main HEAD。
     - 2026-10-16 起 deploy-staging 在 Azure 登入前核對：部署的 commit 必須是 release PR（改了 `deploy/stage/release.json`、帶第一道指紋）的合併 commit（手動觸發要填那個 PR）；main 在 release PR 之後又前進，就要開新的 release PR。見 [stage 部署說明](../../src/fa-shared-context-poc/README.md)「release 門檻」。
-    - 2026-10-16 記錄：「誰合併 release PR」目前沒有、也無法由系統強制。repo 是免費方案的 private repo，branch protection 與 rulesets 的 API 都回 403；repo 沒有 CODEOWNERS；agent 工作階段也用 `neallee2012` 合併，所以檢查 `mergedBy` 永遠會通過，門檻因此不加這項檢查。合併 release PR 由 Neal 決定，目前靠流程遵守。真正強制需要兩件事：agent 改用獨立的 GitHub App 身分合併，以及升級 Pro／Team 方案，在 `staging` environment 設必要審核人。
+    - 2026-10-16 記錄：「誰合併 release PR」目前沒有、也無法由系統強制。repo 是免費方案的 private repo，branch protection 與 rulesets 的 API 都回 403；repo 沒有 CODEOWNERS；agent 工作階段也用 `neallee2012` 合併，所以檢查 `mergedBy` 永遠會通過，門檻因此不加這項檢查。四個條件（2026-12-26 前是由 Neal 決定）目前靠流程遵守。真正強制需要兩件事：agent 改用獨立的 GitHub App 身分合併，以及升級 Pro／Team 方案，在 `staging` environment 設必要審核人。
     - 不用 tag 觸發：federated credential 只信任 main 上的 `staging` environment，改用 tag 就得改雲端 IAM。
   - 範圍只限 stage 資源，包括每次部署的最小 smoke 模型費用。
   - ~~這項長期批准在 stage 資源與 CI 身分依上方「狀態」另外批准、建立之後才生效；建立前不自動部署。~~（2026-10-04 晚間起不再有長期批准，見上面 stage 的「2026-10-04 晚間起」那一條。）
 - 同 build 規則照舊：API 與 Hosted image 由同一個 commit 建置（SdkStartGate 比對 `code_sha256`）。
-- 失敗就停、往前修，不自動回退。~~2026-10-05 起，dev 測試要演練退回上一個 stage 版本，release PR 寫明退版方式~~；**2026-10-06 起不再做退版演練，release PR 也不附退版方式**（Neal 10:12 原文：「後續不需要再做回滾的部分了」）。CI 本身仍不自動回退。
+- 失敗就停、往前修，不自動回退。~~2026-10-05 起，dev 測試要演練退回上一個 stage 版本，release PR 寫明退版方式~~；**2026-10-06 起不再做退版演練，release PR 也不附退版方式**（Neal 10:12 原文：「後續不需要再做回滾的部分了」）；2026-12-26 起 release PR 要寫能退版的依據，仍不演練。例外：SDK 1.0.34 升到 2.0 是跨大版本，Neal 2026-12-26 14:21 同意只在 dev 做一次「升級再退回」的演練，不恢復成常規。CI 本身仍不自動回退。
 - CI 用 OIDC 加 federated credential，綁 GitHub Environment `staging`，不存長期密鑰；RBAC 只給到 stage 資源（[GitHub Actions 以 OIDC 登入 Azure](https://learn.microsoft.com/azure/developer/github/connect-from-azure-openid-connect)）。
 
 ### 3. 遠端工作台
@@ -146,7 +157,7 @@ Neal 原話（2026-10-02 16:57）：
 ## 取代與影響
 
 **AGENTS.md**
-- 「批准、費用與 Git」段補一句：~~staging 的自動部署依本 ADR 已長期批准~~；2026-10-04 晚間起改為「staging 部署每次都需 Neal 核准」；2026-10-05 起再補上發布順序（dev 完整測試→release PR 附變更清單和 dev 測試報告→Neal 決定是否合併；2026-10-06 起不做退版演練、不附退版方式），並寫明只限 stage release PR，其他 PR 兩軸 review 清零後由該工作階段自己合併；同節的「不直接推 `main` 或自行 merge」相應改成「PR 只依本節第一段的規則合併」；dev 與其他環境照舊。
+- 「批准、費用與 Git」段補一句：~~staging 的自動部署依本 ADR 已長期批准~~；2026-10-04 晚間起改為「staging 部署每次都需 Neal 核准」；2026-10-05 起再補上發布順序（dev 完整測試→release PR 附變更清單和 dev 測試報告→Neal 決定是否合併；2026-10-06 起不做退版演練、不附退版方式），並寫明只限 stage release PR，其他 PR 兩軸 review 清零後由該工作階段自己合併；同節的「不直接推 `main` 或自行 merge」相應改成「PR 只依本節第一段的規則合併」；dev 與其他環境照舊。2026-12-26 起，該段的 stage 部分改成四個條件都符合就直接合併、事後通知。
 - 架構界線第 9 條補：遠端工作台依本 ADR 必須用 Entra 登入。
 
 **不變的部分**

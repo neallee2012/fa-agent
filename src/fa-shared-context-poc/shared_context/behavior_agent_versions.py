@@ -27,7 +27,7 @@ from .errors import Problem
 from .native_responses_wire import (
     ACCEPTED_STATE_PROFILES, NATIVE_V2_PROFILE, NATIVE_V3_PROFILE, UNLABELED_STATE_PROFILE,
 )
-from .sdk_pin import PINNED_RELEASE_TEXT, RELEASE_ENV
+from .sdk_pin import declared_releases
 
 log = logging.getLogger(__name__)
 
@@ -166,9 +166,9 @@ def _declared_release(item):
 
 
 def _release_unknown(item):
-    """Guard B: this build cannot decode what the version's image writes until its ``KNOWN_RELEASES`` has the pair."""
-    from .native_deploy_gate import release_known
-    return not release_known(_declared_release(item))
+    """This build cannot decode what the version's image writes until its ``KNOWN_RELEASES`` has the pair."""
+    from .native_deploy_gate import reads_all
+    return not reads_all([_declared_release(item)])
 
 
 def _build(item):
@@ -199,6 +199,7 @@ class HostedVersions:
         self._profiles = {}
         self._builds = {}
         self._releases = {}
+        self._reads = {}
         # (endpoint, agent, version) -> the snapshot of a selected version's definition that passed every check in
         # ``current``. FA assumes a published version's definition does not change (not verified against official
         # docs), so each selection reads only the selector and checks the snapshot again; a version not yet active
@@ -212,8 +213,10 @@ class HostedVersions:
         return self._observed.get((target.project_endpoint, target.agent_name))
 
     def _keep(self, key, observed):
+        from .native_deploy_gate import definition_reads
         self._profiles[key], self._builds[key] = _declared_profile(observed), _build(observed)
         self._releases[key] = _declared_release(observed)
+        self._reads[key] = definition_reads(observed.get("definition"))
 
     def profile(self, target, version):
         """The native state profile ``version``'s definition declares (None: none), for the binding row (ADR-0009
@@ -237,6 +240,11 @@ class HostedVersions:
         """The (sdk, runtime) pair ``version``'s image runs, read and kept with ``profile`` (whose 503s it raises)."""
         self.profile(target, version)
         return self._releases[(target.project_endpoint, target.agent_name, version)]
+
+    def reads(self, target, version):
+        """Every pair whose saved state ``version``'s image reads, read and kept as ``release``; None: it says none."""
+        self.profile(target, version)
+        return self._reads[(target.project_endpoint, target.agent_name, version)]
 
     def build_of(self, target, version):
         """``version``'s ``fa_build``: the ``code_sha256()`` of the image it runs (sync publishes it from that build).
@@ -462,11 +470,11 @@ def image_source(foundry, target, image):
         else:
             raise Problem(409, "SOURCE_IMAGE_FIELD_MISSING", "the source definition has no image field")
         _declare_host_protocols(definition)
-        # ADR-0009 §3 (c): the pair this build's image runs, written with the image (a copy keeps its source's).
+        # ADR-0009 §3 (c): what this build's image runs and reads, written with the image (a copy keeps its source's).
         environment = definition.get("environment_variables")
         if environment is not None and not isinstance(environment, dict):
             raise Problem(409, "HOSTED_DEFINITION_INVALID", "the original Hosted environment is invalid")
-        definition["environment_variables"] = {**(environment or {}), RELEASE_ENV: PINNED_RELEASE_TEXT}
+        definition["environment_variables"] = {**(environment or {}), **declared_releases(image)}
         return definition, f"{target.agent_name}:{version}"
     return source
 

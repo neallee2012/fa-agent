@@ -22,7 +22,8 @@ from typing import Literal
 from pydantic import Field, ValidationError
 
 from .behavior_native_turn_wire import (
-    NATIVE_MODEL_OUTPUT_LIMIT, FailureCode, NativeAgentCommand, NativeConversationRead, NativeRead, NativeRoutineSubmit,
+    NATIVE_MODEL_OUTPUT_LIMIT, FailureCode, NativeAgentCommand, NativeConversationRead, NativeOutcome, NativeRead,
+    NativeRoutineSubmit,
     continuation_request_id,
 )
 from .behavior_operations import control_key
@@ -82,6 +83,10 @@ class ExecutorDone(WireModel):
     kind: Literal["native_detached_executor_done"] = "native_detached_executor_done"
     status: Literal["completed", "unknown", "busy_refused", "refused"]
     reason: FailureCode | None = Field(default=None, exclude_if=lambda value: value is None)
+    # ADR-0029, kept only from a turn that has an ``outcome``: how it says it left its work (without the summary), and
+    # whether the owner cancelled it. Its ``status`` is then the last continuation's.
+    outcome: NativeOutcome | None = Field(default=None, exclude_if=lambda value: value is None)
+    cancelled: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 def _read(record, model):
@@ -104,6 +109,8 @@ class DetachedExecutor:
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fa-detached-exec")
         # ``ended(pid)``: the card's alert incident has ended (``NativeAlertService.card_ended``), so no turn opens.
         self.ended = lambda pid: False
+        # ``named(pid)``: the alert the card is for, in front of its purpose (``NativeAlertService.card_named``), or "".
+        self.named = lambda pid: ""
         # ``followed(pid, call)``: FA itself tells the owner how the card's alert ends (``card_followed``).
         self.followed = lambda pid, call: False
         # ``results()``: the alert result notice's sender (``ResultEvents``), or None while Teams gets no result.
@@ -128,6 +135,19 @@ class DetachedExecutor:
             _LOG.warning("FA_DETACHED_EXECUTOR_SENT card=%s status=%s", pid[:8], status)
         return status
 
+    def rid(self, pid):
+        call = self.hitl.card_command(pid).action.call
+        return native_executor_request_id(self.tenant_id, self.team_id, call.agent_id, pid)
+
+    def done(self, pid):
+        """How card ``pid``'s executor turn ended; None before that."""
+        return _read(self.store.read_record(self.key("done", self.rid(pid))), ExecutorDone)
+
+    def allowed_at(self, pid):
+        """When the owner allowed card ``pid``: its allow lasts one detached window from the click."""
+        grant = _read(self.store.read_record(hitl_key("grant", self.tenant_id, self.team_id, pid)), NativeHitlOnceGrant)
+        return grant.expires_at - timedelta(seconds=self.hitl.wait_seconds["detached"])
+
     def fate(self, pid):
         """What the card's records say happened (``native_alert_watch.card_fate``), read on its own rows only."""
         from .native_alert_watch import card_fate
@@ -142,6 +162,15 @@ class DetachedExecutor:
         ended = (None if done is None else "completed" if done.reason == NATIVE_MODEL_OUTPUT_LIMIT else done.status)
         return card_fate(state.status, self.hitl._now(), pending.expires_at, None if grant is None else grant.expires_at,
                          used, ended, followed)
+
+    def origin(self, pid):
+        """The RID of the alert or scheduled turn card ``pid`` goes back to, through the executor turns between."""
+        while True:
+            rid = self.hitl.card_command(pid).action.call.request_id
+            saved = _read(self.store.read_record(self.key("send", rid)), ExecutorSend)
+            if saved is None:
+                return rid
+            pid = saved.submission.routine.executes.pending_id
 
     def raised(self, pid):
         """ADR-0028 step 2b: the detached cards card ``pid``'s executor turn and its continuations raised, in order;
@@ -172,9 +201,14 @@ class DetachedExecutor:
             return None
         saved = _read(self.store.read_record(self.key("send", rid)), ExecutorSend)
         if saved is None:
-            # Undecided, denied, expired or closed, with nothing sent: skipped on one read, not the card's full view.
+            # Denied, expired or closed, with nothing sent: skipped on one read, not the card's full view.
             state = _read(self.store.read_record(hitl_key("state", self.tenant_id, self.team_id, pid)), _State)
-            if state is None or state.status != "allow":
+            if state is None or state.status not in {"pending", "allow"}:
+                return None
+            if self.hitl._now() < pending.expires_at and self.ended(pid):
+                self.hitl.end_detached(pid)  # the owner is not asked for what can no longer run
+                return None
+            if state.status == "pending":
                 return None
         _, owner = self.turns(call.agent_id)
         view = self.hitl.read(owner, pid)
@@ -230,11 +264,19 @@ class DetachedExecutor:
                 raise
         NativeTurnGateway._accounted(control, (original, None), composition)
         if original.status in FINAL:
+            work = {}
+            if original.outcome is not None and (results := self.results()) is not None:
+                last = results.last(original)
+                if last is None:  # a continuation still owns it
+                    return original.status
+                original, work = last, {
+                    "outcome": (last.outcome or original.outcome).model_copy(update={"summary": ""}),
+                    "cancelled": last.cancel_requested or last.failure_code == "NATIVE_TURN_CANCELLED"}
             # busy_refused (Invocations lane, steering queue still full after its retries): the turn never started, so
             # the card stays allowed and unused until its grant lapses (approved, not executed).
             reason = (original.failure_code if original.status == "busy_refused"
                       or original.failure_code == NATIVE_MODEL_OUTPUT_LIMIT else None)
-            self._create("done", rid, ExecutorDone(status=original.status, reason=reason))
+            self._create("done", rid, ExecutorDone(status=original.status, reason=reason, **work))
             if original.status == "busy_refused":
                 _LOG.warning("FA_DETACHED_EXECUTOR_NOT_RUN card=%s rid=%s reason=%s",
                              view.approval.pending_id[:8], rid[:8], reason)

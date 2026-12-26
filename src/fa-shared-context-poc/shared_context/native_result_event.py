@@ -7,7 +7,8 @@ body names the ended turn only. The API reads the turn, its cards and their noti
 card notice uses (``kind: result``) through the same ``NotifyRelayClient``.
 
 With the API's routine clock on, every ended scheduled turn also sends its result through here, card or not
-(``routine_ended``, at the end of a tick); the row they share keeps it to one message.
+(``routine_ended``, at the end of a tick), unless it raised no card and says it has nothing new
+(``NativeReceipt.nothing_new``); the row they share keeps it to one message.
 
 The result text never goes into a log line or into a row.
 """
@@ -31,7 +32,7 @@ from .behavior_native_turn_wire import NATIVE_MODEL_OUTPUT_LIMIT, NativeRead, co
 from .behavior_team_registry import resolve_agent_scope
 from .behavior_wire import WireModel
 from .errors import Problem
-from .native_alert_watch import alert_facts, alert_verify_settings
+from .native_alert_watch import LINES, alert_facts, alert_verify_settings
 from .native_card_notice import RELAY_BUDGET, CardNotices, NotifyRelayClient, owner_reference, workbench_url
 from .native_continuation_wire import MAX_AUTOMATIC_CONTINUATIONS
 from .native_hitl_wire import (
@@ -40,8 +41,8 @@ from .native_hitl_wire import (
 )
 from .native_hitl_attention import turn_ahead
 from .native_result_notice import (
-    ALERT_RESULT_NOTICE_ENV, EXECUTOR_HEADING, ResultNotices, alert_text, close_out_message, facts_text,
-    refused_message, result_root, result_text, routine_text,
+    ALERT_RESULT_NOTICE_ENV, ALERT_WORKBENCH, EXECUTOR_HEADING, ResultNotices, alert_text, close_out_message,
+    facts_text, refused_message, result_root, result_text, routine_text, work_heading,
 )
 from .native_teams_reach import NOTIFY_RELAYS_ENV, TeamsReach, notify_relays, reach_key
 from .native_responses_wire import NATIVE_RESPONSES_PROFILE
@@ -333,21 +334,22 @@ class ResultEvents:
         """ADR-0023 「告警事實訊息」: what fired, sent once per alert before its turn's result; True once settled.
         ``original``: the alert turn's receipt as sent."""
         return self._send_text(message_id("facts", intent.request_id), agent_id, lambda gateway, owner: [{
-            "text": self._facts(gateway, owner, alert_facts(intent.trigger_data), original)}], "FA_ALERT_FACTS")
+            "text": self._facts(gateway, owner, alert_facts(intent.trigger_data), original,
+                                intent.trigger_data.get("unopened_since_last_turn"))}], "FA_ALERT_FACTS")
 
-    def _facts(self, gateway, owner, essentials, original):
+    def _facts(self, gateway, owner, essentials, original, waiting):
         """The facts text, naming the open card (question, approval or Connect) of another live turn in the same Hosted
         session that the still ``accepted`` alert turn ``original`` waits behind: a VM runs one turn at a time. With
         none, or any failure to read or word it, the facts say 「正在查原因」 as before."""
         hitl = self.hitl if self.hitl is not None else self.hitl_of()
         if hitl is None:
-            return facts_text(essentials)
+            return facts_text(essentials, waiting=waiting)
         try:
-            return facts_text(essentials, turn_ahead(hitl, gateway, owner, original)[0])
+            return facts_text(essentials, turn_ahead(hitl, gateway, owner, original)[0], waiting)
         except Exception as error:  # the old line beats losing the facts message to one unreadable card
             code = error.body["error"]["code"] if isinstance(error, Problem) else type(error).__name__
             log.warning("FA_ALERT_FACTS_AHEAD_UNREAD code=%s", code)
-        return facts_text(essentials)
+        return facts_text(essentials, waiting=waiting)
 
     def refused(self, intent, agent_id):
         """ADR-0028: an alert refused before its first send, in a way every resend would meet, ends and says so once;
@@ -419,30 +421,71 @@ class ResultEvents:
         if notices.settle(root, attempt, self.clock(), reason=reason):
             log.warning("%s_GAVE_UP attempt=%d reason=%s", label, attempt, reason)
 
+    def last(self, receipt):
+        """The ended turn ``receipt``'s last receipt, its own or a continuation's; None while a continuation owns it."""
+        last = _outcome(*self.turns(receipt.agent_id), receipt)
+        return last if last is not None and last.status in TERMINAL else None
+
+    def summary(self, agent_id, rid):
+        """What turn ``rid`` said of its work as it ended (ADR-0029); "" when it did not."""
+        gateway, owner = self.turns(agent_id)
+        try:
+            last = self.last(gateway.read(owner, NativeRead(request_id=rid))[0])
+        except Problem as error:
+            if error.body["error"]["code"] != "NATIVE_RID_MISSING":
+                raise
+            return ""
+        return "" if last is None or last.outcome is None else last.outcome.summary
+
+    def work_heading(self, essentials):
+        return work_heading(essentials)
+
+    def work_message(self, work, name, text, about=None):
+        """A message of the alert work ``work`` once under its ``name``; True once nothing more is owed. ``about``: the
+        turn whose conversation the chat then follows."""
+        said = LINES.join(filter(None, (work_heading(work.essentials), text,
+                                        ALERT_WORKBENCH + self.workbench if self.workbench else "")))
+        return self._send_text(message_id("work", work.work_id, name), work.agent_id, lambda *_: [{"text": said}],
+                               "FA_ALERT_WORK", about)
+
     def cards(self, receipt):
-        """ADR-0028 step 2: the detached approval cards the ended alert turn ``receipt`` and its continuations raised;
+        """ADR-0028 step 2: the detached approval cards the ended turn ``receipt`` and its continuations raised;
         None while a continuation still owns the turn, () when HITL is off. A read that fails raises."""
         hitl = self.hitl if self.hitl is not None else self.hitl_of()
         if hitl is None:
             return ()
-        gateway, owner = self.turns(receipt.agent_id)
-        last = _outcome(gateway, owner, receipt)
-        if last is None or last.status not in TERMINAL:
+        last = self.last(receipt)
+        if last is None:
             return None
+        _, owner = self.turns(receipt.agent_id)
         return tuple(pid for rid in _chain(last)[1] for pid in hitl.detached_cards(
             owner.tenant_id, owner.team, NativeHitlTurn(agent_id=last.agent_id, conversation_id=last.conversation_id,
                                                         request_id=rid)))
 
-    def alert_ended(self, intent, receipt):
-        """An ADR-0018 alert turn has a final receipt: ``_root_ended``; False keeps the binding in flight."""
+    def alert_ended(self, intent, receipt, after=""):
+        """An ADR-0018 alert turn has a final receipt: ``_root_ended``; False keeps the binding in flight. ``after``:
+        when FA looks at it again by itself."""
         return self._root_ended(intent.request_id, receipt, lambda ended, reply: alert_text(
             alert_facts(intent.trigger_data), intent.monitor_condition, reply, self.workbench,
-            ended.failure_code),
+            ended.failure_code, after),
             "FA_ALERT_RESULT_NOTICE")
+
+    def _quiet(self, ended):
+        """The assistant says a scheduled run has nothing new, and it raised no card: a card's own notice is tried once,
+        so when that failed the run's message is how the owner hears of it. Cards that cannot be read count as raised."""
+        if not ended.nothing_new:
+            return False
+        try:
+            return not self.cards(ended)
+        except Exception as error:
+            code = error.body["error"]["code"] if isinstance(error, Problem) else type(error).__name__
+            log.warning("FA_ROUTINE_RESULT_NOTICE_CARDS_UNREAD code=%s", code)
+            return False
 
     def routine_ended(self, receipt, *, send=True):
         """A scheduled turn has a final receipt: ``_root_ended``. Its wait ends: after ``HANDOFF_LIMIT`` with nothing
-        running the root's own ``unknown`` is the result, and a run whose row still cannot be read is done unsent."""
+        running the root's own ``unknown`` is the result, and a run whose row still cannot be read is done unsent.
+        A run with nothing new and no approval card sends nothing: its reply stays in its conversation."""
         rid, label, now = receipt.request_id, "FA_ROUTINE_RESULT_NOTICE", self.clock()
         since, checked = self._stuck.get(rid, (now, now))
         if now - checked > CHECK_GAP:
@@ -468,7 +511,7 @@ class ResultEvents:
             done = self._root_ended(rid, receipt, lambda ended, reply: routine_text(
                 receipt.routine.occurrence, receipt.command.content, reply, self.workbench,
                 ended.failure_code), label, send=send,
-                outcome=outcome)
+                outcome=outcome, unsent=self._quiet)
         except Exception as error:
             if not overdue:
                 raise
@@ -478,11 +521,12 @@ class ResultEvents:
             self._stuck.pop(rid, None)
         return done
 
-    def _root_ended(self, rid, receipt, compose, label, *, send=True, outcome=_outcome):
+    def _root_ended(self, rid, receipt, compose, label, *, send=True, outcome=_outcome, unsent=lambda ended: False):
         """The root turn ``rid`` of a clock-driven event has a final receipt: True once nothing more is owed to Teams
         (no notify relay, or the turn's row is ``sent`` or ``gave_up``); False asks for the clock's next tick.
         ``send=False`` only reads the row. A card of the same turn shares it. A root Hosted handed to a continuation is
-        not final yet: the last continuation's result is sent once it ends."""
+        not final yet: the last continuation's result is sent once it ends. ``unsent(ended)``: that result is not worth
+        a message; a row that exists already is a card's, whose owner waits for the result, so it is sent all the same."""
         agent_id = receipt.agent_id
         relay = self.relays.get(agent_id)
         if relay is None:
@@ -499,6 +543,9 @@ class ResultEvents:
         last = outcome(gateway, owner, receipt)
         if last is None or last.status not in TERMINAL:
             return False
+        if existing is None and unsent(last):
+            log.warning("%s_UNSENT rid=%s reason=nothing_new", label, rid[:8])
+            return True
         notice, attempt = notices.claim(rid, self.clock(), (agent_id, relay.relay_oid))
         if notice.state == "gave_up" and existing is not None and existing.state == "sending":
             log.warning("%s_GAVE_UP attempt=%d reason=%s", label, notice.attempts, notice.reason)

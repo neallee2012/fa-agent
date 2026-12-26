@@ -142,7 +142,7 @@ def test_a_1_0_112_manual_checkpoint_without_that_evidence_is_unverified(change)
     assert refused(lambda: diag_state("1.0.112", manual_files(complete_data=change))) == "SDK_STATE_SOURCE_UNVERIFIED"
 
 
-@pytest.mark.parametrize("runtime", [runtime for _, runtime in sdk_pin.OLDER_RELEASES])
+@pytest.mark.parametrize("runtime", ["1.0.83", "1.0.103"])
 def test_a_state_saved_before_1_0_112_still_needs_its_diagnostics(runtime):
     assert refused(lambda: diag_state(runtime, manual_files(created=runtime))) == "SDK_STATE_SOURCE_UNVERIFIED"
 

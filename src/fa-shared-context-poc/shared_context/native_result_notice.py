@@ -21,7 +21,7 @@ from .behavior_native_turn_wire import NATIVE_STATE_FULL
 from .behavior_operations import _parse
 from .behavior_wire import Identifier, WireModel
 from .errors import Problem
-from .native_alert_watch import LINES, TAIPEI, close_out_text, visible
+from .native_alert_watch import LINES, TAIPEI, busy_left, busy_with, close_out_text, visible
 
 # The Activity relay polls one Teams message for at most 280 s from when it received it (src/fa-teams-relay WAIT_SECONDS),
 # which is before the API first sees it, so past ``until`` that message no longer polls.
@@ -175,13 +175,16 @@ def teams_lines(text):
     return "\n".join(out)
 
 
-def alert_text(essentials, monitor_condition, reply, workbench_url, failure_code=None):
+def alert_text(essentials, monitor_condition, reply, workbench_url, failure_code=None, after=""):
     """``(text, shape)``: an alert turn's result as its own Teams message. ``essentials``: ``alert_facts``;
-    ``reply`` is the ended turn as Teams shows it (``ended_reply``), sent as it is."""
+    ``reply`` is the ended turn as Teams shows it (``ended_reply``), sent as it is. ``after``: when FA looks again by
+    itself, the last line; it is all there is to say of a turn that did not finish."""
     rule, details = _named(essentials, monitor_condition)
     heading = ALERT_HEADING.format(rule=rule, details=details)
     if failure_code == NATIVE_STATE_FULL:  # "write here" would go to that same full conversation
         body, shape = reply.text, "full"
+    elif reply.state != "done" and after:
+        body, shape, after = "助理這一輪沒查完。" + after, "full", ""
     elif reply.state != "done":
         body, shape = {"failed": ALERT_FAILED, "busy": ALERT_BUSY}[reply.state], "full"
     elif _size(reply.text) <= OPENING_BYTES:
@@ -189,7 +192,7 @@ def alert_text(essentials, monitor_condition, reply, workbench_url, failure_code
     else:
         head = _cut(reply.text)
         body, shape = head + "\n\n" + ALERT_OPENING if head else ALERT_TOO_LONG, "summary"
-    text = heading + LINES + teams_lines(body)
+    text = heading + LINES + teams_lines(body) + (LINES + after if after else "")
     return (text + "\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else text), shape
 
 
@@ -238,11 +241,10 @@ def _named(essentials, condition=None):
     return rule, "，".join(filter(None, (severity, ALERT_CONDITION.get(condition, ""))))
 
 
-def facts_text(essentials, ahead=None):
+def facts_text(essentials, ahead=None, waiting=None):
     """ADR-0023 「告警事實訊息」: what fired, the rule's own description of it, on which resources and when
-    (Asia/Taipei), before the turn's result.
-    ``ahead``: the open attention item the alert turn waits behind; named, with how to clear it, instead of
-    「正在查原因」."""
+    (Asia/Taipei), before the turn's result. ``waiting``: the turn's ``unopened_since_last_turn``. ``ahead``: the open
+    attention item the alert turn waits behind; named, with how to clear it, instead of 「正在查原因」."""
     rule, details = _named(essentials, "Fired")
     lines = [FACTS_HEADING.format(rule=rule, details=details)]
     described = visible(" ".join(str(essentials.get("description", "")).split()))
@@ -261,6 +263,11 @@ def facts_text(essentials, ahead=None):
                      + "（台北時間）")
     except (TypeError, ValueError):
         pass
+    data = {} if waiting is None else {"unopened_since_last_turn": waiting}
+    others = busy_with(data)
+    if total := len(others) + busy_left(data):
+        lines.append(f"一起查的還有 {total} 則" + ("：" if others else "")
+                     + "、".join(dict.fromkeys(_named(item)[0] for item in others)))
     return LINES.join([*lines, *(_queued(ahead) if ahead is not None else (FACTS_WORKING,))])
 
 
@@ -304,12 +311,15 @@ def refused_message(essentials, workbench_url):
     return text + "\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else text
 
 
+def work_heading(essentials):
+    rule, details = _named(essentials)
+    return CLOSE_OUT_HEADING.format(rule=rule, details=f"（{details}）" if details else "")
+
+
 def close_out_message(watch, workbench_url, stepped=False):
     """A close-out nothing else carries (``AlertWatch.standalone``), as its own Teams message. ``stepped``: the relay
     adds the steps and the workbench below it."""
-    rule, details = _named(watch.essentials)
-    heading = CLOSE_OUT_HEADING.format(rule=rule, details=f"（{details}）" if details else "")
-    text = heading + LINES + close_out_text(watch, stepped)
+    text = work_heading(watch.essentials) + LINES + close_out_text(watch, stepped)
     return text + "\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url and not stepped else text
 
 

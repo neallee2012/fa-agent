@@ -78,7 +78,8 @@ WIRE_MODULES = ("behavior_wire", "behavior_native_turn_wire", "behavior_native_a
 # fastapi, which requirements-hosted.txt does not install; native_cut is the API's turn-end trigger.
 API_ONLY_MODULES = frozenset({"native_binding", "native_cut", "native_deploy_gate", "native_session_patrol", "native_teams_reach",
                               "native_relay_quota", "native_groups", "native_hitl", "native_hitl_allowed", "native_hitl_audit_wire",
-                              "native_hitl_material", "native_alerts", "native_alert_event", "native_alert_watch", "native_card_notice", "native_result_notice",
+                              "native_hitl_material", "native_alerts", "native_alert_event", "native_alert_watch", "native_alert_work",
+                              "native_card_notice", "native_result_notice",
                               "native_result_event", "native_question_notice", "native_card_update", "native_detached_executor",
                               "native_routines", "native_teams_relay", "native_version_veto"})
 PINNED_PACKAGES = re.compile(r"^(github-copilot-sdk|azure-ai-agentserver-[a-z]+)==\S+$")
@@ -325,6 +326,20 @@ V2_ADDED_VALUES_OLD_IMAGES_NEVER_RECEIVE = frozenset({
     # that remembers the section is told the context could not be read; nothing is written.
     "native_work_context.NativeWorkContextQuery.section: enum value 'routines' added",
     "native_work_context.NativeWorkContext.section: enum value 'routines' added",
+    # ADR-0029's conclusion card, a question the API asks and closes itself. Hosted parses a question only by the id its
+    # own ``ask_user`` got back (``NativeHitlClient.read_question``), and the API refuses a ``detached`` one from an
+    # assistant and never indexes it under a turn, so a turn's page (``questions``) does not list it either. The Team's
+    # attention items are read by the API, the relay and the workbench only.
+    *(f"native_hitl_wire.{where}: enum value 'detached' added" for where in (
+        "NativeHitlQuestionCreate.wait", "NativeHitlQuestionPage.attention.items<NativeQuestionRequiredItem>.wait",
+        "NativeHitlQuestionPending.command<NativeHitlQuestionCreate>.wait",
+        "NativeHitlQuestionReadback.attention<NativeQuestionRequiredItem>.wait",
+        "NativeHitlQuestionReadback.question<NativeHitlQuestionPending>.command<NativeHitlQuestionCreate>.wait",
+        "NativeHitlTeamAttentionEntry.item[question_required]<NativeQuestionRequiredItem>.wait",
+        "NativeHitlTeamAttentionPage.items.items<NativeHitlTeamAttentionEntry>.item[question_required]"
+        "<NativeQuestionRequiredItem>.wait", "NativeQuestionRequiredItem.wait")),
+    "native_hitl_wire.NativeHitlQuestionReadback.attention: new union variant "
+    '{"$ref": "#/$defs/NativeQuestionRequiredItem"} H0 cannot read',
 })
 V1_ITEMS = {  # how a stored v1 item is decoded again; its canonical bytes must not move
     "submit": lambda text: NATIVE_REQUEST.validate_json(text),
@@ -515,7 +530,7 @@ def wire_drift(h0, schema, classes, root_fields, root, prefix=""):
 # while this stays what v3 added over the v2 baseline (M11 C4).
 V3_ADDED = frozenset(f"enum value {value!r} added" for value in (NATIVE_V3_PROFILE, "1.0.26", "1.0.103"))
 # ADR-0009 M11 C4: a pin newer than WIRE_RELEASE widens KnownSdkVersion/KnownRuntimeVersion. Its values reach the API
-# only in Hosted's own receipts (Guard B) and the Agent's state store (per-record 409 plus Guard A); API-sent template
+# only in Hosted's own receipts (Guard B) and the Agent's state store (per-record 409 plus ``_reads_saved``); API-sent template
 # settings name WIRE_RELEASE only (``behavior_profile_selection``), so they pass where v3's release values pass.
 M11_RELEASES_ADDED = frozenset(f"enum value {value!r} added" for pair in KNOWN_RELEASES for value in pair) - V3_ADDED
 SENT_TEMPLATE_SETTINGS = re.compile(r"\.settings<TemplateSettings>\.(sdk_version|runtime_version|state_profile)$")
@@ -636,6 +651,10 @@ V2_MODELS_ONLY_IN_NEW_OMITTED_FIELDS = {
     # relay and the workbench show it. An older image reads such a card only after an ADR-0009 rollback; it refuses the
     # whole readback (NATIVE_HITL_AUTHORITY_UNAVAILABLE), so the card's action does not run there.
     "native_hitl_wire.NativeHitlExplanation": ("native_hitl_wire.NativeHitlPendingCreate", "explanation"),
+    # ADR-0029: how an unattended turn left its work. No image writes it before the Hosted release after the one that
+    # reads it; an older image than that meets it only after a rollback past the reading release, which is not allowed,
+    # and then fails to parse that receipt, as for ``alert`` above.
+    "behavior_native_turn_wire.NativeOutcome": ("behavior_native_turn_wire.NativeReceipt", "outcome"),
 }
 MODELS_ONLY_IN_NEW_OMITTED_FIELDS = frozenset(f"{name}: model not in the baseline"
                                               for name in V2_MODELS_ONLY_IN_NEW_OMITTED_FIELDS)

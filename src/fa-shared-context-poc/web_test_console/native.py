@@ -340,6 +340,9 @@ def _receipt_view(value):
         # Tool sources this turn ran without (their tool list could not be read); shown on the reply.
         **({"unavailable_sources": [item.model_dump(mode="json") for item in value.assembly.unavailable_sources]}
            if value.assembly is not None and value.assembly.unavailable_sources else {}),
+        # A scheduled turn's own word that it has nothing new, shown under its reply (ADR-0020).
+        **({"nothing_new": True} if value.nothing_new and value.routine is not None and value.routine.alert is None
+           and value.routine.executes is None else {}),
         "dispatch": None if value.dispatch is None else value.dispatch.model_dump(mode="json"),
         # ADR-0009 §8: the API's notice on this answer (a submit's per-Agent slot notice, or a read's
         # earlier-version view); the page shows it as a status line, never as an error.
@@ -523,6 +526,7 @@ class NativeInstructionControl:
         self.platform_observed = {}
         self.receipts, self.request_threads, self.conversations, self.turns = {}, {}, {}, {}
         self.answers, self.observed, self.errors = {}, {}, {}
+        self.earlier_runs = set()  # scheduled runs read back only to be shown: nothing is awaited for them
         self.progress_snapshots, self.progress_errors, self.status_seq = {}, {}, {}
         self.continuations, self.continuation_errors = {}, {}
         self.received_checked, self.received_error = None, None
@@ -1378,7 +1382,7 @@ class NativeInstructionControl:
     def _peer_requests(self, thread):
         return tuple(value for rid, value in self.receipts.items()
                      if self.request_threads.get(rid) == thread and value.status == "completed"
-                     and value.delegation is not None)
+                     and value.delegation is not None and rid not in self.earlier_runs)
 
     @staticmethod
     def _peer_return_matches(original, returned):
@@ -1907,7 +1911,8 @@ class NativeInstructionControl:
         return {
             "awaiting_agent_reply": any(self._peer_waiting(original) for original in self._peer_requests(thread)) or any(
                     value.queued_relay is not None and value.queued_relay.status == "queued"
-                    for rid, value in self.receipts.items() if self.request_threads.get(rid) == thread),
+                    for rid, value in self.receipts.items() if self.request_threads.get(rid) == thread
+                    and rid not in self.earlier_runs),
             "peer_reply_overdue": any(self._peer_waiting(original) and self._peer_overdue(original)
                                       for original in self._peer_requests(thread)),
         }

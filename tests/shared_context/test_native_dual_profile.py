@@ -282,10 +282,10 @@ def test_the_runtime_declares_the_environment_profile_and_refuses_any_other(loca
     assert "must be explicitly enabled" in refused.value.body["error"]["message"]
 
 
-@pytest.mark.parametrize("declared", [None, "pin", "1.0.13/1.0.83", "1.0.26", "undeclared-newer", "newer-pin"])
+@pytest.mark.parametrize("declared", [None, "pin", "1.0.13/1.0.83", "1.0.26", "undeclared-newer", "newer-pin", "reads-more"])
 def test_the_runtime_refuses_a_version_that_declares_another_sdk_release(local_env, monkeypatch, tmp_path, declared):
-    """ADR-0009 §3 (c): the API trusts the pair a version's definition declares (FA_SDK_RELEASE) for Guard A/B, so an
-    image under a definition naming another pair never starts; an undeclared one (published before it) still does."""
+    """ADR-0009 §3 (c): the API trusts what a version's definition declares (FA_SDK_RELEASE, FA_SDK_READS), so an
+    image under a definition naming another pair, or pairs it cannot read, never starts; an undeclared one (published before it) still does."""
     from shared_context.sdk_pin import RUNTIME_VERSION, SDK_VERSION
 
     runtime_path = tmp_path / "OFFLINE-not-executed"
@@ -307,7 +307,9 @@ def test_the_runtime_refuses_a_version_that_declares_another_sdk_release(local_e
         monkeypatch.setattr(native_sdk, "PINNED_RELEASE_TEXT", "1.0.34/1.0.112")
         monkeypatch.setenv("FA_SDK_RELEASE", "1.0.34/1.0.112")
     else:
-        monkeypatch.setenv("FA_SDK_RELEASE", f"{SDK_VERSION}/{RUNTIME_VERSION}" if declared == "pin" else declared)
+        pin = f"{SDK_VERSION}/{RUNTIME_VERSION}"
+        monkeypatch.setenv("FA_SDK_RELEASE", pin if declared in {"pin", "reads-more"} else declared)
+        monkeypatch.setenv("FA_SDK_READS", "a:image=" + native_sdk.READS_TEXT + ("" if declared != "reads-more" else ",9.9.9/9.9.9"))
     if declared in {None, "pin", "newer-pin"}:
         assert native_sdk.native_runtime_from_environment(hosted).state_profile == NATIVE_V3_PROFILE
         return

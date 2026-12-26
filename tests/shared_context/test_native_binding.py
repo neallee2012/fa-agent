@@ -354,17 +354,20 @@ class DeclaredProfiles:
     """The ``HostedVersions.profile`` part of the version resolver: what each version's definition declares."""
 
     def __init__(self, **declared):
-        self.declared, self.reads = declared, []
+        self.declared, self.asked = declared, []
 
     def profile(self, target, version):
-        self.reads.append(version)
+        self.asked.append(version)
         value = self.declared[version]
         if isinstance(value, Exception):
             raise value
         return value
 
     def release(self, target, version):
-        return None  # undeclared: Guard A decides nothing (``releases`` sets pairs)
+        return None  # undeclared: decides nothing (``releases`` sets pairs)
+
+    def reads(self, target, version):
+        return None
 
 
 def declared(case, monkeypatch, **profiles):
@@ -427,7 +430,7 @@ def test_an_existing_row_records_a_drift_even_when_no_definition_is_readable(bou
     assert recorded is not None and recorded == row(case)
     assert (recorded.observed.agent_version, recorded.drift, recorded.notice_pending) == ("40", True, True)
     assert recorded.state_profile == claimed.state_profile
-    assert resolver.reads == []
+    assert resolver.asked == []
 
 
 V1, V3 = "foundry-native-v1", "foundry-native-v3"  # ADR-0009 3d-ii: v3 is the one supported profile
@@ -508,23 +511,29 @@ def test_a_drift_onto_an_unsupported_profile_leaves_the_row_saying_so(bound, mon
 NEWER, OLDER = ("1.0.28", "1.0.105"), ("1.0.26", "1.0.103")
 
 
-def releases(monkeypatch, pairs):
-    """The SDK/runtime pair each version's definition declares (``HostedVersions.release``); an Exception: unreadable."""
+def releases(monkeypatch, pairs, reads=None):
+    """The SDK/runtime pair each version's image runs; it reads that pair only (none declares ``FA_SDK_READS``). An
+    Exception: unreadable. ``reads`` adds what one declares."""
     def release_of(runtime, target, version):
         value = pairs.get(version)
         if isinstance(value, Exception):
             raise value
         return value
 
+    def reads_of(runtime, target, version):
+        release = release_of(runtime, target, version)
+        return None if release is None else {release, *(reads or {}).get(version, ())}
+
     monkeypatch.setattr(behavior_native_sessions, "_release_of", release_of)
+    monkeypatch.setattr(behavior_native_sessions, "_reads_of", reads_of)
 
 
 @pytest.mark.parametrize("to,recorded", [(OLDER, native_binding.INCOMPATIBLE_STATE_PROFILE), (NEWER, V3),
                                          (Problem(503, "AGENT_VERSION_FOLLOWING", "unreadable"), V3)])
-def test_a_drift_onto_an_older_sdk_release_leaves_the_row_incompatible(bound, monkeypatch, to, recorded):
-    """ADR-0009 §3 (c) Guard A: the SID's checkpoints were written by the newer runtime; an older image refuses them
-    one conversation at a time, so the drift takes the incompatible path a v2 drift took. Newer, or unreadable
-    (which decides nothing), stays supported."""
+def test_a_drift_onto_an_image_that_cannot_read_the_saved_state_leaves_the_row_incompatible(bound, monkeypatch, to, recorded):
+    """ADR-0009 §3 (c): an image that does not read the pair that wrote the SID's checkpoints refuses them one
+    conversation at a time, so the drift takes the incompatible path a v2 drift took. One that reads it, or an
+    unreadable definition (which decides nothing), stays supported."""
     case = bound
     claimed = claim(case)
     declares(monkeypatch, {"42": V3})
@@ -536,8 +545,20 @@ def test_a_drift_onto_an_older_sdk_release_leaves_the_row_incompatible(bound, mo
     assert (row(case).observed.agent_version, row(case).state_profile) == ("42", recorded)
 
 
-def test_a_heal_never_turns_a_drift_onto_an_older_release_supported_again(bound, monkeypatch):
-    """The send's heal (``_correct_profile``) reads V_rec's profile again; v3 alone would undo Guard A."""
+def test_a_drift_back_onto_an_older_sdk_image_that_reads_the_saved_state_stays_supported(bound, monkeypatch):
+    """The platform resumes the same SID on the older image after a release is taken back: no 409, no new SID."""
+    case = bound
+    claimed = claim(case)
+    declares(monkeypatch, {"42": V3})
+    releases(monkeypatch, {"41": NEWER, "42": OLDER}, reads={"42": [NEWER]})
+    refusal = before_dispatch(Problem(409, "NATIVE_SESSION_CHANGED", "private"), "version", "42")
+    assert native_sessions(case.composition)._drifted(
+        case.foundry.for_target(case.remote.target), refusal, claimed) is not None
+    assert (row(case).observed.agent_version, row(case).state_profile) == ("42", V3)
+
+
+def test_a_heal_never_turns_a_drift_onto_an_unreadable_release_supported_again(bound, monkeypatch):
+    """The send's heal (``_correct_profile``) reads V_rec's profile again; v3 alone would undo it."""
     case = bound
     drifted_before_the_fix(case)
     declared(case, monkeypatch, **{"42": V3})
@@ -547,7 +568,7 @@ def test_a_heal_never_turns_a_drift_onto_an_older_release_supported_again(bound,
     assert healed.state_profile == native_binding.INCOMPATIBLE_STATE_PROFILE and not row(case).supported()
 
 
-def test_a_heal_keeps_guard_a_after_the_sid_drifted_newer_then_back(bound, monkeypatch):
+def test_a_heal_keeps_the_verdict_after_the_sid_drifted_newer_then_back(bound, monkeypatch):
     """41 (older) -> 42 (newer, its runtime writes checkpoints) -> 43 (older): the drift CAS saw 42 and wrote
     incompatible; the row then names only 41 and 43, so a heal that read the releases again would call 43 fine."""
     case = bound
@@ -562,9 +583,9 @@ def test_a_heal_keeps_guard_a_after_the_sid_drifted_newer_then_back(bound, monke
     assert not row(case).supported()
 
 
-def test_guard_a_remembers_the_first_drift_when_the_drift_back_was_not_read(bound, monkeypatch):
+def test_the_first_drift_still_counts_when_the_drift_back_was_not_read(bound, monkeypatch):
     """41 (older) -> 42 (newer) -> 43 (older, its definition unreadable at that drift, so the row kept v3): the first
-    drift's version stays on the row (``notice_to_version``), so the next heal still finds 43 older."""
+    drift's version stays on the row (``notice_to_version``), so the next heal still finds that 43 cannot read it."""
     case = bound
     case.store.claim(case.agent_id, hosted_session_id=case.sid, created_agent_version="41", state_profile=V3)
     case.store.record_observed(case.agent_id, hosted_session_id=case.sid, agent_version="42", source="vm",
@@ -619,7 +640,7 @@ def test_locate_never_sends_to_a_sid_on_a_release_this_api_does_not_know(bound, 
     monkeypatch.setattr(sessions, "_checked_version", checked)
     if sid_known or selector == "41":
         assert sessions._located(client, claimed, None)[0] == (selector if selector in {"41", "43"} else None)
-        assert resolver.reads == ([] if selector == "41" else ["41"])
+        assert resolver.asked == ([] if selector == "41" else ["41"])
     else:
         with pytest.raises(Problem) as error:
             sessions._located(client, claimed, None)
@@ -734,7 +755,7 @@ def test_a_row_that_drifted_before_the_fix_is_corrected_at_its_next_turn_end_onc
     assert turn_end(case, monkeypatch) == ("current", None, None)
     assert len(case.repository.writes) == writes and row(case) == healed
     assert caplog.text.count("NATIVE_BINDING_PROFILE_CORRECTED") == 1
-    assert set(resolver.reads) == {"42"}  # only V_rec's definition (``HostedVersions`` keeps it per process)
+    assert set(resolver.asked) == {"42"}  # only V_rec's definition (``HostedVersions`` keeps it per process)
 
 
 @pytest.mark.parametrize("enforce", ["0", "1"])
@@ -784,7 +805,7 @@ def test_a_supported_row_costs_the_send_only_guard_b_on_the_version_its_sid_runs
     case.remote.vm_version = "42"
     resolver = declared(case, monkeypatch, **{"42": V3})
     assert submit(case).status_code == 202
-    assert resolver.reads == ["42"]
+    assert resolver.asked == ["42"]
 
 
 def test_a_drifted_row_no_send_reached_is_corrected_at_its_turn_end_once(bound, monkeypatch, caplog):
@@ -802,7 +823,7 @@ def test_a_drifted_row_no_send_reached_is_corrected_at_its_turn_end_once(bound, 
     assert turn_end(case, monkeypatch) == ("current", None, None)
     assert len(case.repository.writes) == writes + 1 and row(case) == healed
     assert caplog.text.count("NATIVE_BINDING_PROFILE_CORRECTED") == 1
-    assert set(resolver.reads) == {"42"}  # only V_rec's definition (``HostedVersions`` keeps it per process)
+    assert set(resolver.asked) == {"42"}  # only V_rec's definition (``HostedVersions`` keeps it per process)
 
 
 @pytest.mark.parametrize("declared_profile,code", [
@@ -917,7 +938,7 @@ def test_a_row_that_never_drifted_costs_the_turn_end_no_definition_read(bound, m
     claim(case)
     resolver = declared(case, monkeypatch)
     assert turn_end(case, monkeypatch, selected="41") == ("current", None, None)
-    assert resolver.reads == []
+    assert resolver.asked == []
 
 
 def test_a_drift_recorded_outside_the_bound_path_records_the_profile_too(bound, monkeypatch):
@@ -941,7 +962,7 @@ def test_a_claim_records_a_vm_reported_drifts_profile_and_never_unconfirmed_meta
     claimed = native_sessions(case.composition).observed_binding(client, **{seen: "42"})
     assert (claimed.created_agent_version, claimed.observed.agent_version, claimed.drift, claimed.state_profile) == (
         "41", "42", True, profile)
-    assert resolver.reads == reads
+    assert resolver.asked == reads
 
 
 @pytest.mark.parametrize("seen", ["version", "claimed_version"])

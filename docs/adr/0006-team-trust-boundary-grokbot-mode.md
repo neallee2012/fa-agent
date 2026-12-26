@@ -322,7 +322,7 @@ CAP-06 PR1～PR5 仍由 1b60 負責，依本 ADR 調整（「團隊管理員」�
 - **理由**：Neal 10-07 16:41 問「為什麼需要新的雲端資源呢?」。Hosted Agent 只在有請求時讓 session 的 VM 醒著，閒置逾時後收回運算（[Hosted agents](https://learn.microsoft.com/azure/foundry/agents/concepts/hosted-agents)，10-07 查閱）；固定版 `github-copilot-sdk==1.0.13` 也沒有排程或定時喚醒 API（[PyPI 1.0.13 說明](https://pypi.org/project/github-copilot-sdk/1.0.13/)，10-07 查閱）。所以一定要有外部時鐘；而 API 本來就常駐，是不用新資源的最小選擇。
 - **Foundry Routines 的反例（dev 探針 P1，10-07 17:18）**：用 API 的 app token 建立 `authorization.identity="creator"` 的 routine，服務回 `creator' requires a human user principal … authenticated with a service principal (app) token`。官方文件寫 creator 可以是「人或服務主體」，實際只收真人委派 token。改用 agent 身分時，Entra 隔離讓它叫不到 API 建立的那台 VM；不帶 session 又會每次開新 VM，違反第 2 節。證據與連結見 [Shared Context README](../../src/fa-shared-context-poc/README.md#native-routine-api-clock)。
 - **信任邊界不變**：時鐘只能送 owner 已批准、目前仍啟用的定義的到期 occurrence；不能自填內容、RID 或授權，也沒有 HTTP 入口。去重沿用固定 RID＋CAS 意圖＋Hosted `rid:<RID>`，重啟或新舊 revision 重疊都不會重送。
-- **結束後送結果到 Teams（Neal 2026-12-22 同意做）**：時鐘讀到一輪的最終回條後，先把結果送到主人的個人聊天，才算這一輪結束。條件、去重與代價見 [ADR-0020](0020-pending-card-notify.md#routine-result-notice)。
+- **結束後送結果到 Teams（Neal 2026-12-22 同意做）**：時鐘讀到一輪的最終回條後，先把結果送到主人的個人聊天，才算這一輪結束；助理回報沒有新消息的那一輪不送（Neal 2026-12-26 同意做）。條件、去重與代價見 [ADR-0020](0020-pending-card-notify.md#routine-result-notice)。
 - **主人可以在 Teams 停用排程（Neal 2026-12-22 同意做）**：在個人聊天打「停用排程」或「停用所有排程」，在卡片上勾選後送出（Neal 2026-12-24，不用輸入代碼），API 核對主人後直接寫停用的新版本，和工作台停用是同一個版本，不經模型。已在跑的那一輪會跑完。Teams 這條邊因此多了什麼，見 [Teams 聊天設計](../teams-chat-design.md)「信任：多出來的一條邊」。
 - **主人可以刪除排程（Neal 2026-11-22 要求）**：刪除只由 Team 主人從工作台（Entra 入口）發起，VM 薄轉送仍不提供刪除（第 3 節不變）。
   生效中的排程先寫一個停用的新版本，再在同一次確認裡刪除。刪除是在 routine head 記 `deleted_at`，並在同一筆 CAS 把它從 definitions

@@ -96,19 +96,23 @@ class NativeRoutineClock(BackgroundLoop):
             else:
                 if self._notes.get(("agent", agent_id)) is not None:
                     self._note(("agent", agent_id), None, "FA_NATIVE_ROUTINE_CLOCK_AGENT agent=%s code=ok", agent_id[:8])
-        if self.alerts is not None and not self._stopping:
-            try:
-                self.alerts.tick(self._note, deadline, self.monotonic)
-            except Exception as error:
-                self._note(("alerts",), _code(error), "FA_ALERT_CLOCK_INDEX code=%s", _code(error))
+        # Before the alerts, whose messages to Teams can use up the time: what the owner allowed never waits for those.
+        # The alerts then get a budget of their own: a computer that does not answer an allowed action never stops them.
         if self.executor is not None and not self._stopping:
             try:
                 self.executor.tick(self._note, deadline, self.monotonic)
             except Exception as error:
                 self._note(("detached",), _code(error), "FA_DETACHED_EXECUTOR_CLOCK_INDEX code=%s", _code(error))
+        if self.alerts is not None and not self._stopping:
+            try:
+                self.alerts.tick(self._note, self.monotonic() + self.budget, self.monotonic)
+            except Exception as error:
+                self._note(("alerts",), _code(error), "FA_ALERT_CLOCK_INDEX code=%s", _code(error))
         if not self._stopping:
             # Last and outside the budget: a slow relay delays the next tick, never what this one still had to do.
             self.service.send_owed(self._note, self.monotonic)
+            if self.alerts is not None:
+                self.alerts.work.send_owed(self._note, self.monotonic)
         return counts
 
     def _visit(self, agent_id, deadline, counts):

@@ -1,0 +1,2437 @@
+{
+  "items": {
+    "agent": {
+      "created_at": 1798263859,
+      "etag": "\"local-99a94348929243d3a391f06bb56ae0ca\"",
+      "expires_at": null,
+      "id": "it_46284f478ccb848d3f18a931",
+      "key": "agent",
+      "object": "state_store.item",
+      "tags": null,
+      "updated_at": 1798263868,
+      "value": {
+        "admission_started": true,
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "agent_name": "OFFLINE-agent",
+        "following_supported": true,
+        "hosted_session_id": "OFFLINE-host-session"
+      }
+    },
+    "open-rids": {
+      "created_at": 1798263859,
+      "etag": "\"local-41d2619e64294906a541c68b5ffe7af4\"",
+      "expires_at": null,
+      "id": "it_27daec7689bac1ac25a998ca",
+      "key": "open-rids",
+      "object": "state_store.item",
+      "tags": null,
+      "updated_at": 1798263868,
+      "value": {
+        "rids": [
+          "open"
+        ]
+      }
+    },
+    "preview:7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed": {
+      "created_at": 1798263863,
+      "etag": "\"local-4a0215f1cd73482084b4c271f26e66c7\"",
+      "expires_at": null,
+      "id": "it_4c6f42295e003b3608106e48",
+      "key": "preview:7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+      "object": "state_store.item",
+      "tags": null,
+      "updated_at": 1798263863,
+      "value": {
+        "kind": "fa-native-reply-preview-v1",
+        "request_id": "one",
+        "submit_digest": "8bcbd2915a112510eb2714ac19c038129ecc4b5dc5d5d6fc8e6dfa1cea8f2d45",
+        "text": "REPLY-save-1",
+        "text_sha256": "ce5332d79c8827a37b62026980c3911cb07838f2f28dc6a1134a8c5db93fbcce"
+      }
+    },
+    "preview:8dccea5217902053b636f0e105c590eb30db4280b8a7a51806110f7ff7b5177e": {
+      "created_at": 1798263867,
+      "etag": "\"local-e28276d1f4e9484eb062ad8b748f1981\"",
+      "expires_at": null,
+      "id": "it_30394629432f3af66d9adf83",
+      "key": "preview:8dccea5217902053b636f0e105c590eb30db4280b8a7a51806110f7ff7b5177e",
+      "object": "state_store.item",
+      "tags": null,
+      "updated_at": 1798263867,
+      "value": {
+        "kind": "fa-native-reply-preview-v1",
+        "request_id": "shot",
+        "submit_digest": "106a71e887e03753f6f2d1de00fd7a2576261f970c792fb2d53e2c91cf9ecdbd",
+        "text": "REPLY-save-6",
+        "text_sha256": "c815af5192f2a26f68afa2fc680e41fbe2b83149695077ef758cc1d88d484a80"
+      }
+    },
+    "preview:9bde51288a55c755c7cac7e5079fd873130b1858be6f2f05c0afe61daa6068b1": {
+      "created_at": 1798263863,
+      "etag": "\"local-8a5df2b57f6249ca84f3151e05a3f41e\"",
+      "expires_at": null,
+      "id": "it_78b080d4a04da5aca5a58140",
+      "key": "preview:9bde51288a55c755c7cac7e5079fd873130b1858be6f2f05c0afe61daa6068b1",
+      "object": "state_store.item",
+      "tags": null,
+      "updated_at": 1798263863,
+      "value": {
+        "kind": "fa-native-reply-preview-v1",
+        "request_id": "more-2",
+        "submit_digest": "34de0164f4c326f9d0ad8f0e3428d8dd2929a0b48d3264a0981aafe95a36a409",
+        "text": "REPLY-save-2",
+        "text_sha256": "286ec2668d507f4dabe04d01ccedcb9d389dbf2f2aa07812f8f35d2e4155cfca"
+      }
+    },
+    "progress:2348f998744212575d85959674f9607ab26f67708a917157472832386337c904": {
+      "created_at": 1798263868,
+      "etag": "\"local-70b144f6a444419bb4e867de21fb05b8\"",
+      "expires_at": null,
+      "id": "it_16266d46cc248b5764644ff0",
+      "key": "progress:2348f998744212575d85959674f9607ab26f67708a917157472832386337c904",
+      "object": "state_store.item",
+      "tags": null,
+      "updated_at": 1798263868,
+      "value": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "byte_length": 695,
+        "conversation_id": "native-3e8c5f6b82c5495c9b887405e457707b",
+        "finished": false,
+        "hosted_session_id": "OFFLINE-host-session",
+        "progress": {
+          "events": [
+            {
+              "at": "2026-12-26T05:44:28.351000Z",
+              "kind": "stage",
+              "seq": 1,
+              "source": null,
+              "status": "started",
+              "summary": "SDK turn started",
+              "tool_name": null
+            }
+          ],
+          "reasoning_summary": {
+            "availability": "not_provided",
+            "source": "copilot-sdk-1.0.13",
+            "text": null
+          }
+        },
+        "recorded": true,
+        "request_id": "open",
+        "schema_version": "fa-native-public-progress-v1",
+        "submit_digest": "e1640fbb802d7a41e6540f0b86abadfecba224e90b4697121aed5468b0ec46fb",
+        "truncated": false,
+        "unconfirmed": false
+      }
+    },
+    "progress:7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed": {
+      "created_at": 1798263860,
+      "etag": "\"local-260bb47956fd40e6b75857a6841820f0\"",
+      "expires_at": null,
+      "id": "it_8764136f030ae3f1354b6a84",
+      "key": "progress:7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed",
+      "object": "state_store.item",
+      "tags": null,
+      "updated_at": 1798263863,
+      "value": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "byte_length": 1003,
+        "conversation_id": "native-3e8c5f6b82c5495c9b887405e457707b",
+        "finished": true,
+        "hosted_session_id": "OFFLINE-host-session",
+        "progress": {
+          "events": [
+            {
+              "at": "2026-12-26T05:44:20.589000Z",
+              "kind": "stage",
+              "seq": 1,
+              "source": null,
+              "status": "started",
+              "summary": "SDK session started",
+              "tool_name": null
+            },
+            {
+              "at": "2026-12-26T05:44:23.233000Z",
+              "kind": "stage",
+              "seq": 2,
+              "source": null,
+              "status": "started",
+              "summary": "SDK turn started",
+              "tool_name": null
+            },
+            {
+              "at": "2026-12-26T05:44:23.293000Z",
+              "kind": "stage",
+              "seq": 3,
+              "source": null,
+              "status": "succeeded",
+              "summary": "SDK turn ended",
+              "tool_name": null
+            }
+          ],
+          "reasoning_summary": {
+            "availability": "not_provided",
+            "source": "copilot-sdk-1.0.13",
+            "text": null
+          }
+        },
+        "recorded": true,
+        "request_id": "one",
+        "schema_version": "fa-native-public-progress-v1",
+        "submit_digest": "8bcbd2915a112510eb2714ac19c038129ecc4b5dc5d5d6fc8e6dfa1cea8f2d45",
+        "truncated": false,
+        "unconfirmed": false
+      }
+    },
+    "progress:8dccea5217902053b636f0e105c590eb30db4280b8a7a51806110f7ff7b5177e": {
+      "created_at": 1798263867,
+      "etag": "\"local-dc48934e1a6b41199574a07a40f06406\"",
+      "expires_at": null,
+      "id": "it_33bcc5ba49899c6c396138ac",
+      "key": "progress:8dccea5217902053b636f0e105c590eb30db4280b8a7a51806110f7ff7b5177e",
+      "object": "state_store.item",
+      "tags": null,
+      "updated_at": 1798263867,
+      "value": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "byte_length": 1449,
+        "conversation_id": "native-3e8c5f6b82c5495c9b887405e457707b",
+        "finished": true,
+        "hosted_session_id": "OFFLINE-host-session",
+        "progress": {
+          "events": [
+            {
+              "at": "2026-12-26T05:44:27.670000Z",
+              "kind": "stage",
+              "seq": 1,
+              "source": null,
+              "status": "started",
+              "summary": "SDK turn started",
+              "tool_name": null
+            },
+            {
+              "at": "2026-12-26T05:44:27.698000Z",
+              "kind": "tool_started",
+              "seq": 2,
+              "source": null,
+              "status": "started",
+              "summary": "Configured tool call started",
+              "tool_name": "playwright_browser_take_screenshot",
+              "tool_start_seq": 2
+            },
+            {
+              "at": "2026-12-26T05:44:27.743000Z",
+              "kind": "tool_completed",
+              "seq": 3,
+              "source": null,
+              "status": "succeeded",
+              "summary": "Tool returned a result",
+              "tool_name": "playwright_browser_take_screenshot",
+              "tool_start_seq": 2
+            },
+            {
+              "at": "2026-12-26T05:44:27.745000Z",
+              "kind": "stage",
+              "seq": 4,
+              "source": null,
+              "status": "started",
+              "summary": "SDK turn started",
+              "tool_name": null
+            },
+            {
+              "at": "2026-12-26T05:44:27.811000Z",
+              "kind": "stage",
+              "seq": 5,
+              "source": null,
+              "status": "succeeded",
+              "summary": "SDK turn ended",
+              "tool_name": null
+            }
+          ],
+          "reasoning_summary": {
+            "availability": "not_provided",
+            "source": "copilot-sdk-1.0.13",
+            "text": null
+          }
+        },
+        "recorded": true,
+        "request_id": "shot",
+        "schema_version": "fa-native-public-progress-v1",
+        "submit_digest": "106a71e887e03753f6f2d1de00fd7a2576261f970c792fb2d53e2c91cf9ecdbd",
+        "truncated": false,
+        "unconfirmed": false
+      }
+    },
+    "progress:9bde51288a55c755c7cac7e5079fd873130b1858be6f2f05c0afe61daa6068b1": {
+      "created_at": 1798263863,
+      "etag": "\"local-92f39ee9ef1c4bc6a4ad678aa83301f3\"",
+      "expires_at": null,
+      "id": "it_1ea019c5e1c95ce857e2a9a2",
+      "key": "progress:9bde51288a55c755c7cac7e5079fd873130b1858be6f2f05c0afe61daa6068b1",
+      "object": "state_store.item",
+      "tags": null,
+      "updated_at": 1798263864,
+      "value": {
+        "agent_id": "11111111-1111-1111-1111-111111111111",
+        "byte_length": 849,
+        "conversation_id": "native-3e8c5f6b82c5495c9b887405e457707b",
+        "finished": true,
+        "hosted_session_id": "OFFLINE-host-session",
+        "progress": {
+          "events": [
+            {
+              "at": "2026-12-26T05:44:23.769000Z",
+              "kind": "stage",
+              "seq": 1,
+              "source": null,
+              "status": "started",
+              "summary": "SDK turn started",
+              "tool_name": null
+            },
+            {
+              "at": "2026-12-26T05:44:23.829000Z",
+              "kind": "stage",
+              "seq": 2,
+              "source": null,
+              "status": "succeeded",
+              "summary": "SDK turn ended",
+              "tool_name": null
+            }
+          ],
+          "reasoning_summary": {
+            "availability": "not_provided",
+            "source": "copilot-sdk-1.0.13",
+            "text": null
+          }
+        },
+        "recorded": true,
+        "request_id": "more-2",
+        "schema_version": "fa-native-public-progress-v1",
+        "submit_digest": "34de0164f4c326f9d0ad8f0e3428d8dd2929a0b48d3264a0981aafe95a36a409",
+        "truncated": false,
+        "unconfirmed": false
+      }
+    },
+    "rid:more-2": {
+      "created_at": 1798263863,
+      "etag": "\"local-9dd4129178bc4395b96f9c69f65ad66e\"",
+      "expires_at": null,
+      "id": "it_81ff78f2a932f95f51c0aaf2",
+      "key": "rid:more-2",
+      "object": "state_store.item",
+      "tags": null,
+      "updated_at": 1798263864,
+      "value": {
+        "call_id": "OFFLINE-original-call",
+        "receipt": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "assembly": {
+            "capture_digest": "61b98b9f79eb05c86f6297566b6b15ffbe10827f1125a63bff4b3657c7674050",
+            "checkpoint": {
+              "agent_id": "11111111-1111-1111-1111-111111111111",
+              "byte_length": 38698,
+              "codec": "native-session-fs-responses-v1",
+              "conversation_id": "native-3e8c5f6b82c5495c9b887405e457707b",
+              "kind": "fa-native-checkpoint-v1",
+              "lineage": {
+                "capture_digest": "61b98b9f79eb05c86f6297566b6b15ffbe10827f1125a63bff4b3657c7674050",
+                "previous_request_id": null,
+                "previous_sha256": null,
+                "previous_turn_number": null,
+                "request_id": "one",
+                "turn_number": 1
+              },
+              "model_provider": "openai-responses",
+              "runtime_version": "1.0.129",
+              "sdk_session_id": "sdk-509c14604f88bb35149ad23637a27ebd4260982391b454d0",
+              "sdk_version": "2.0.16",
+              "segments": 1,
+              "sha256": "1de300401cbcc446c977320d63c031e750d4576d4fa704137f030d070d474401"
+            },
+            "event_scope": "observed-metadata-not-exhaustive-history",
+            "events": [
+              {
+                "checkpoint_number": null,
+                "event_id": "532148c5-b375-40e3-ae51-fece55e18d8e",
+                "messages_removed": null,
+                "missing_reason": "source_not_reported",
+                "older_inline_pngs": null,
+                "omitted_inline_pngs": null,
+                "source": "sdk-public-event",
+                "success": null,
+                "trigger": "threshold",
+                "type": "session.compaction_start",
+                "unsendable_inline_pngs": null
+              },
+              {
+                "checkpoint_number": 1,
+                "event_id": "12534846-8671-4e33-96b5-cc9a7baa7191",
+                "messages_removed": null,
+                "missing_reason": "source_not_reported",
+                "older_inline_pngs": null,
+                "omitted_inline_pngs": null,
+                "source": "sdk-public-event",
+                "success": true,
+                "trigger": "threshold",
+                "type": "session.compaction_complete",
+                "unsendable_inline_pngs": null
+              }
+            ],
+            "inference": {
+              "attempts": [
+                {
+                  "attempt_id": 1,
+                  "body_bytes": 26651,
+                  "body_sha256": "c23b503254040e73697e2123b1fdfe14a6570ab47fc04c5c0f4a46128dc099b1",
+                  "http_status": 200,
+                  "ledger_measured": true,
+                  "logical_id": 1,
+                  "model": "gpt-5.4-mini",
+                  "provider_id_reason": "not_reported",
+                  "provider_request_id": null,
+                  "provider_usage": {
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": null,
+                    "input_tokens": 2355,
+                    "output_tokens": 13,
+                    "reasoning_tokens": 8,
+                    "total_tokens": 2368,
+                    "unknown_reason": "not_reported_or_invalid"
+                  },
+                  "state": "complete",
+                  "stream_complete": true,
+                  "unknown_reason": "not_observed_or_unverified",
+                  "usage_reason": null,
+                  "wire_api": "responses"
+                },
+                {
+                  "attempt_id": 2,
+                  "body_bytes": 32002,
+                  "body_sha256": "272719c131733d1b38ed0fff1f5a46bc22f49c36cd2f157d718d6d843d35e954",
+                  "http_status": 200,
+                  "ledger_measured": true,
+                  "logical_id": 2,
+                  "model": "gpt-5.4-mini",
+                  "provider_id_reason": "not_reported",
+                  "provider_request_id": null,
+                  "provider_usage": {
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": null,
+                    "input_tokens": 3687,
+                    "output_tokens": 13,
+                    "reasoning_tokens": 8,
+                    "total_tokens": 3700,
+                    "unknown_reason": "not_reported_or_invalid"
+                  },
+                  "state": "complete",
+                  "stream_complete": true,
+                  "unknown_reason": "not_observed_or_unverified",
+                  "usage_reason": null,
+                  "wire_api": "responses"
+                }
+              ],
+              "billing_effect": "none-observation-only",
+              "counter_reason": null,
+              "full_request_tokens": null,
+              "full_request_tokens_reason": "counter_unavailable",
+              "logical_prepared": 2,
+              "omitted_observations": 0,
+              "provider_usage_ref": "receipt.usage",
+              "reason": null,
+              "requests": [
+                {
+                  "body_bytes": 26651,
+                  "body_sha256": "c23b503254040e73697e2123b1fdfe14a6570ab47fc04c5c0f4a46128dc099b1",
+                  "gateway_fingerprint": "03af7025df8e94f24799ef6d88dbbcb5ed9aa10f8715c7ff635d78a39c00c688",
+                  "identity_reason": null,
+                  "logical_id": 1,
+                  "model": "gpt-5.4-mini",
+                  "purpose": "unknown",
+                  "purpose_reason": "not_reported",
+                  "sdk_interaction_type": "conversation-agent",
+                  "sdk_request_id": "4c4ee435-1f13-4659-85ca-87497297da9b",
+                  "sdk_session_id": "sdk-509c14604f88bb35149ad23637a27ebd4260982391b454d0",
+                  "source": "gateway",
+                  "unknown_reason": "not_reported_or_invalid",
+                  "wire_api": "responses"
+                },
+                {
+                  "body_bytes": 32002,
+                  "body_sha256": "272719c131733d1b38ed0fff1f5a46bc22f49c36cd2f157d718d6d843d35e954",
+                  "gateway_fingerprint": "f3b0ef17ffd190abf83d29efdb211ae96c1755caff8db2d24d6fed137213b040",
+                  "identity_reason": null,
+                  "logical_id": 2,
+                  "model": "gpt-5.4-mini",
+                  "purpose": "unknown",
+                  "purpose_reason": "not_reported",
+                  "sdk_interaction_type": "conversation-compaction",
+                  "sdk_request_id": "b0c22f62-dedc-4add-b653-97462e7fe399",
+                  "sdk_session_id": "sdk-509c14604f88bb35149ad23637a27ebd4260982391b454d0",
+                  "source": "gateway",
+                  "unknown_reason": "not_reported_or_invalid",
+                  "wire_api": "responses"
+                }
+              ],
+              "schema_version": "fa-native-inference-observation-v1",
+              "sdk_context": [
+                {
+                  "conversation_tokens": 2118,
+                  "current_tokens": 5652,
+                  "event_id": "11e91d42-0561-4f8d-af54-ffe0255c52b7",
+                  "messages_length": 4,
+                  "scope": "context-window-snapshot-not-turn-usage",
+                  "system_tokens": 1476,
+                  "token_limit": 8000,
+                  "tool_definitions_tokens": 2058,
+                  "unknown_reason": "not_reported_or_invalid"
+                }
+              ],
+              "sdk_context_reason": null,
+              "sdk_usage": [
+                {
+                  "api_call_id": "resp_offline_2",
+                  "dedup_reason": null,
+                  "event_id": "b1faa7c2-ad6b-4e6c-bdd1-f6f3a33f907a",
+                  "identity_reason": "not_reported_or_invalid",
+                  "match_reason": "no_verified_cross_source_id",
+                  "model": "gpt-5.4-mini",
+                  "provider_call_id": null,
+                  "request_match": null,
+                  "sdk_agent_id": null,
+                  "sdk_session_id": "sdk-509c14604f88bb35149ad23637a27ebd4260982391b454d0",
+                  "service_request_id": null,
+                  "tokens": {
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "input_tokens": 2355,
+                    "output_tokens": 13,
+                    "reasoning_tokens": 8,
+                    "total_tokens": null,
+                    "unknown_reason": "not_reported_or_invalid"
+                  }
+                }
+              ],
+              "sdk_usage_reason": null,
+              "state": "observed",
+              "transport_started": 2
+            },
+            "parts": [
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "base",
+                "reason": null,
+                "sha256": "eac73c98235499a0caa2784f7e038468a02176aa3312849552e634616c8950a0",
+                "source_ref": "capture.template.role",
+                "source_sha256": null,
+                "state": "configured",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": 7149
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "capabilities",
+                "reason": null,
+                "sha256": "40bd80fb3c8caf354946ece1790ff4a1435398dc2bb5a924cf432a6eaa42885b",
+                "source_ref": "capture.capabilities",
+                "source_sha256": "7cfa161124a5e06090367e5591c0ce4559cb058fe320bf2fd2c349ad39906592",
+                "state": "configured",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": 8020
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "role",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "capture.role_prompt",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "origin",
+                "reason": "not_selected",
+                "sha256": null,
+                "source_ref": "capture.template.settings",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "teammates",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.peer_directory",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "groups",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.group_context",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "providers",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.providers",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "system_message",
+                "reason": null,
+                "sha256": "40bd80fb3c8caf354946ece1790ff4a1435398dc2bb5a924cf432a6eaa42885b",
+                "source_ref": "sdk.arguments",
+                "source_sha256": null,
+                "state": "included",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": 8020
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "user_prompt",
+                "reason": null,
+                "sha256": "06382843fb808c8d8287e316ac193c7aaa1166f89e68c7f78d3d94496c379be4",
+                "source_ref": "sdk.arguments",
+                "source_sha256": null,
+                "state": "included",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": 4380
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "private_memory",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.memory_search",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "team_memory",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.memory_search",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "attachments",
+                "reason": "not_selected",
+                "sha256": null,
+                "source_ref": "capture.attached_text",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "user_files",
+                "reason": "not_selected",
+                "sha256": null,
+                "source_ref": "command.files",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "user_images",
+                "reason": "not_selected",
+                "sha256": null,
+                "source_ref": "command.images",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": 38698,
+                "hash_scope": "checkpoint-state",
+                "name": "checkpoint",
+                "reason": null,
+                "sha256": "1de300401cbcc446c977320d63c031e750d4576d4fa704137f030d070d474401",
+                "source_ref": "previous_checkpoint",
+                "source_sha256": null,
+                "state": "included",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "routines",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "receipt.routine",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "reminders",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.work_reminders",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "writing_style",
+                "reason": "no_read_observed",
+                "sha256": null,
+                "source_ref": "native.writing_style",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              }
+            ],
+            "reason": null,
+            "schema_version": "fa-native-assembly-v1",
+            "sdk_binding_observed": true,
+            "sdk_binding_reason": null,
+            "selection": {
+              "base": {
+                "capability_catalog_version": "fa-instruction-tools-v1",
+                "prefix_sha256": "eac73c98235499a0caa2784f7e038468a02176aa3312849552e634616c8950a0",
+                "profile": "fa-instruction-v3"
+              },
+              "capability_head_selection_id": "OFFLINE-selection",
+              "capability_reason": null,
+              "checkpoint_profile": {
+                "name": "auto-no-custom-v1",
+                "platform": "win32-x64",
+                "provider": "openai-responses"
+              },
+              "model": "gpt-5.4-mini",
+              "profile_selection_id": null,
+              "profile_selection_reason": "not_selected",
+              "role_reason": "not_configured",
+              "role_sha256": null,
+              "role_version": null,
+              "runtime_version": "1.0.129",
+              "sdk_version": "2.0.16"
+            },
+            "state": "recorded",
+            "tools": [
+              {
+                "grants": [],
+                "name": "read_context",
+                "schema_sha256": "9d75707c168746ad69e19fccbde7cd64d340b6cbf72692f03d2afd7770227304",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "execute_operation",
+                "schema_sha256": "9d75707c168746ad69e19fccbde7cd64d340b6cbf72692f03d2afd7770227304",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "read_user_file",
+                "schema_sha256": "4b3466004fbe2a940745a174ea1a8a286fc2e0b0825f81ec2e31db98d65fd575",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "read_tool_output",
+                "schema_sha256": "dabe0f1700af4895b3290795c05813803e5ba1951555bd4f293fc3c40c4db8cf",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "read_work_context",
+                "schema_sha256": "1f9602b3e214cb65e22b45719b7cef98f7180a392fb4088002645d5929a2bdbb",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "read_writing_style",
+                "schema_sha256": "6f323065e9727797a6d9625de877404a2b9088e02e5901d2dd7d4d0a77c5eecc",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "propose_routine",
+                "schema_sha256": "d032c7c319c9803be41bb321a032952255a825f608dcad9bfab0dc59fc9f3a9d",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              }
+            ],
+            "tools_count": 7,
+            "tools_reason": null,
+            "tools_scope": "fa-bound-tool-specs"
+          },
+          "cancel_requested": false,
+          "capture": {
+            "attached_text": null,
+            "capabilities": {
+              "grants": [
+                {
+                  "entry_id": "playwright",
+                  "entry_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+                  "kind": "mcp-hosted",
+                  "launch": {
+                    "args": [
+                      "C:\\t\\sdk20\\tests\\shared_context\\fake_playwright_stdio_server.py"
+                    ],
+                    "command": "C:\\t\\sdk2\\fv\\Scripts\\python.exe",
+                    "env": [
+                      [
+                        "PYTHONPATH",
+                        "FIXED"
+                      ]
+                    ],
+                    "timeout_ms": null,
+                    "type": "stdio"
+                  },
+                  "tools": [
+                    "playwright-browser_navigate",
+                    "playwright-browser_take_screenshot"
+                  ],
+                  "vision": true
+                }
+              ],
+              "head_selection_id": "OFFLINE-selection",
+              "schema_version": "fa-capability-capture-v1"
+            },
+            "model": {
+              "context_window_tokens": 9000,
+              "display_name": "Offline",
+              "id": "gpt-5.4-mini",
+              "input_microusd_per_million": null,
+              "max_output_tokens": 512,
+              "max_prompt_tokens": 8000,
+              "output_microusd_per_million": null,
+              "supports_image_input": true,
+              "supports_reasoning_effort": null
+            },
+            "model_capacity": {
+              "limits": {
+                "context_window_tokens": 9000,
+                "max_output_tokens": 512,
+                "max_prompt_tokens": 8000
+              },
+              "model": "gpt-5.4-mini",
+              "profile": "fa-model-capacity-v1",
+              "schema_version": "fa-model-capacity-snapshot-v1",
+              "source": "server-curated-model-facts",
+              "source_sha256": "0ccfef7619a98307393ed6a844d3b43942a279e4cc232ec69947a15ce22094d4"
+            },
+            "profile_selection_id": null,
+            "reasoning_summary": null,
+            "role_prompt": null,
+            "schema_version": "fa-native-turn-capture-v1",
+            "template": {
+              "authorization": false,
+              "required_at_destination": [
+                "current-human-agent-team-binding",
+                "current-standing-read-and-work-policy",
+                "reviewed-work-sources-and-private-memory",
+                "model-deployment-and-provider-connection",
+                "connector-accounts-and-tool-grants",
+                "compatible-sdk-runtime-and-checkpoint"
+              ],
+              "role": {
+                "capability_catalog_version": "fa-instruction-tools-v1",
+                "prefix_sha256": "eac73c98235499a0caa2784f7e038468a02176aa3312849552e634616c8950a0",
+                "profile": "fa-instruction-v3"
+              },
+              "schema_version": "fa-agent-template-v1",
+              "settings": {
+                "capabilities": [
+                  {
+                    "entry_id": "playwright",
+                    "entry_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  }
+                ],
+                "checkpoint_profile": {
+                  "name": "auto-no-custom-v1",
+                  "platform": "win32-x64",
+                  "provider": "openai-responses"
+                },
+                "mode": "empty",
+                "model_capacity_profile": "fa-model-capacity-v1",
+                "model_provider": "openai-responses",
+                "runtime_version": "1.0.103",
+                "sdk_start_profile": null,
+                "sdk_version": "1.0.26",
+                "user_text_file_profile": "fa-user-text-files-v1"
+              },
+              "skills": [],
+              "unavailable_skills": []
+            }
+          },
+          "capture_digest": "61b98b9f79eb05c86f6297566b6b15ffbe10827f1125a63bff4b3657c7674050",
+          "command": {
+            "authorize_own_result": true,
+            "content": "The quick brown fox jumps over the lazy dog near river bank number 2000. The quick brown fox jumps over the lazy dog near river bank number 2001. The quick brown fox jumps over the lazy dog near river bank number 2002. The quick brown fox jumps over the lazy dog near river bank number 2003. The quick brown fox jumps over the lazy dog near river bank number 2004. The quick brown fox jumps over the lazy dog near river bank number 2005. The quick brown fox jumps over the lazy dog near river bank number 2006. The quick brown fox jumps over the lazy dog near river bank number 2007. The quick brown fox jumps over the lazy dog near river bank number 2008. The quick brown fox jumps over the lazy dog near river bank number 2009. The quick brown fox jumps over the lazy dog near river bank number 2010. The quick brown fox jumps over the lazy dog near river bank number 2011. The quick brown fox jumps over the lazy dog near river bank number 2012. The quick brown fox jumps over the lazy dog near river bank number 2013. The quick brown fox jumps over the lazy dog near river bank number 2014. The quick brown fox jumps over the lazy dog near river bank number 2015. The quick brown fox jumps over the lazy dog near river bank number 2016. The quick brown fox jumps over the lazy dog near river bank number 2017. The quick brown fox jumps over the lazy dog near river bank number 2018. The quick brown fox jumps over the lazy dog near river bank number 2019. The quick brown fox jumps over the lazy dog near river bank number 2020. The quick brown fox jumps over the lazy dog near river bank number 2021. The quick brown fox jumps over the lazy dog near river bank number 2022. The quick brown fox jumps over the lazy dog near river bank number 2023. The quick brown fox jumps over the lazy dog near river bank number 2024. The quick brown fox jumps over the lazy dog near river bank number 2025. The quick brown fox jumps over the lazy dog near river bank number 2026. The quick brown fox jumps over the lazy dog near river bank number 2027. The quick brown fox jumps over the lazy dog near river bank number 2028. The quick brown fox jumps over the lazy dog near river bank number 2029. The quick brown fox jumps over the lazy dog near river bank number 2030. The quick brown fox jumps over the lazy dog near river bank number 2031. The quick brown fox jumps over the lazy dog near river bank number 2032. The quick brown fox jumps over the lazy dog near river bank number 2033. The quick brown fox jumps over the lazy dog near river bank number 2034. The quick brown fox jumps over the lazy dog near river bank number 2035. The quick brown fox jumps over the lazy dog near river bank number 2036. The quick brown fox jumps over the lazy dog near river bank number 2037. The quick brown fox jumps over the lazy dog near river bank number 2038. The quick brown fox jumps over the lazy dog near river bank number 2039. The quick brown fox jumps over the lazy dog near river bank number 2040. The quick brown fox jumps over the lazy dog near river bank number 2041. The quick brown fox jumps over the lazy dog near river bank number 2042. The quick brown fox jumps over the lazy dog near river bank number 2043. The quick brown fox jumps over the lazy dog near river bank number 2044. The quick brown fox jumps over the lazy dog near river bank number 2045. The quick brown fox jumps over the lazy dog near river bank number 2046. The quick brown fox jumps over the lazy dog near river bank number 2047. The quick brown fox jumps over the lazy dog near river bank number 2048. The quick brown fox jumps over the lazy dog near river bank number 2049. The quick brown fox jumps over the lazy dog near river bank number 2050. The quick brown fox jumps over the lazy dog near river bank number 2051. The quick brown fox jumps over the lazy dog near river bank number 2052. The quick brown fox jumps over the lazy dog near river bank number 2053. The quick brown fox jumps over the lazy dog near river bank number 2054. The quick brown fox jumps over the lazy dog near river bank number 2055. The quick brown fox jumps over the lazy dog near river bank number 2056. The quick brown fox jumps over the lazy dog near river bank number 2057. The quick brown fox jumps over the lazy dog near river bank number 2058. The quick brown fox jumps over the lazy dog near river bank number 2059. ",
+            "conversation_id": "native-3e8c5f6b82c5495c9b887405e457707b",
+            "request_id": "more-2"
+          },
+          "conversation_id": "native-3e8c5f6b82c5495c9b887405e457707b",
+          "delivered": false,
+          "failure_code": null,
+          "hosted_session_id": "OFFLINE-host-session",
+          "request_id": "more-2",
+          "result": {
+            "checkpoint_sha256": "41ede9335c230f0d2cdad79ec65836c3f08ec8ae24b332a4ee68279c98856e02",
+            "result_digest": "1d28f5d36c7af08ff41c2d868eff1e24210776907e44e6afed9250ab9bf99140",
+            "text_bytes": 12,
+            "text_parts": 1,
+            "text_sha256": "286ec2668d507f4dabe04d01ccedcb9d389dbf2f2aa07812f8f35d2e4155cfca",
+            "turn_key": "turn:2",
+            "turn_number": 2
+          },
+          "state_profile": "foundry-native-v1",
+          "status": "completed",
+          "submit_digest": "34de0164f4c326f9d0ad8f0e3428d8dd2929a0b48d3264a0981aafe95a36a409",
+          "turn_number": 2,
+          "usage": {
+            "schema_version": "fa-turn-model-usage-v1",
+            "usage": [
+              {
+                "input_tokens": 6042,
+                "measured_requests": 2,
+                "model": "gpt-5.4-mini",
+                "output_tokens": 26,
+                "reasoning_tokens": 16,
+                "requests": 2,
+                "wire_api": "responses"
+              }
+            ]
+          }
+        },
+        "run_token": "4ec31bdcf35f49ed997964dce2e0679c"
+      }
+    },
+    "rid:one": {
+      "created_at": 1798263859,
+      "etag": "\"local-d282368ae14e4ed293931194469026f0\"",
+      "expires_at": null,
+      "id": "it_4d57abeb25e7e72b281a4538",
+      "key": "rid:one",
+      "object": "state_store.item",
+      "tags": null,
+      "updated_at": 1798263863,
+      "value": {
+        "call_id": "OFFLINE-original-call",
+        "receipt": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "assembly": {
+            "capture_digest": "61b98b9f79eb05c86f6297566b6b15ffbe10827f1125a63bff4b3657c7674050",
+            "event_scope": "observed-metadata-not-exhaustive-history",
+            "inference": {
+              "attempts": [
+                {
+                  "attempt_id": 1,
+                  "body_bytes": 21812,
+                  "body_sha256": "2e3669a28f8dc7237c4ab2587925806ca295d2a34059b44add3bffd740ea8a4a",
+                  "http_status": 200,
+                  "ledger_measured": true,
+                  "logical_id": 1,
+                  "model": "gpt-5.4-mini",
+                  "provider_id_reason": "not_reported",
+                  "provider_request_id": null,
+                  "provider_usage": {
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": null,
+                    "input_tokens": 1136,
+                    "output_tokens": 13,
+                    "reasoning_tokens": 8,
+                    "total_tokens": 1149,
+                    "unknown_reason": "not_reported_or_invalid"
+                  },
+                  "state": "complete",
+                  "stream_complete": true,
+                  "unknown_reason": "not_observed_or_unverified",
+                  "usage_reason": null,
+                  "wire_api": "responses"
+                }
+              ],
+              "billing_effect": "none-observation-only",
+              "counter_reason": null,
+              "full_request_tokens": null,
+              "full_request_tokens_reason": "counter_unavailable",
+              "logical_prepared": 1,
+              "omitted_observations": 0,
+              "provider_usage_ref": "receipt.usage",
+              "reason": null,
+              "requests": [
+                {
+                  "body_bytes": 21812,
+                  "body_sha256": "2e3669a28f8dc7237c4ab2587925806ca295d2a34059b44add3bffd740ea8a4a",
+                  "gateway_fingerprint": "bd18daf2cf889cc8b19b2adde4462bbd403ad3abb2b3a7e0908cc26721d793e0",
+                  "identity_reason": null,
+                  "logical_id": 1,
+                  "model": "gpt-5.4-mini",
+                  "purpose": "unknown",
+                  "purpose_reason": "not_reported",
+                  "sdk_interaction_type": "conversation-agent",
+                  "sdk_request_id": "eef10f7c-4818-4899-af28-c3a17d48c0ff",
+                  "sdk_session_id": "sdk-509c14604f88bb35149ad23637a27ebd4260982391b454d0",
+                  "source": "gateway",
+                  "unknown_reason": "not_reported_or_invalid",
+                  "wire_api": "responses"
+                }
+              ],
+              "schema_version": "fa-native-inference-observation-v1",
+              "sdk_context": [
+                {
+                  "conversation_tokens": 1055,
+                  "current_tokens": 4589,
+                  "event_id": "470a8a67-f635-406e-b0a0-ce5bc98c8afa",
+                  "messages_length": 2,
+                  "scope": "context-window-snapshot-not-turn-usage",
+                  "system_tokens": 1476,
+                  "token_limit": 8000,
+                  "tool_definitions_tokens": 2058,
+                  "unknown_reason": "not_reported_or_invalid"
+                }
+              ],
+              "sdk_context_reason": null,
+              "sdk_usage": [
+                {
+                  "api_call_id": "resp_offline_1",
+                  "dedup_reason": null,
+                  "event_id": "4ed963f0-18a6-441d-9208-78a4004a5c03",
+                  "identity_reason": "not_reported_or_invalid",
+                  "match_reason": "no_verified_cross_source_id",
+                  "model": "gpt-5.4-mini",
+                  "provider_call_id": null,
+                  "request_match": null,
+                  "sdk_agent_id": null,
+                  "sdk_session_id": "sdk-509c14604f88bb35149ad23637a27ebd4260982391b454d0",
+                  "service_request_id": null,
+                  "tokens": {
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "input_tokens": 1136,
+                    "output_tokens": 13,
+                    "reasoning_tokens": 8,
+                    "total_tokens": null,
+                    "unknown_reason": "not_reported_or_invalid"
+                  }
+                }
+              ],
+              "sdk_usage_reason": null,
+              "state": "observed",
+              "transport_started": 1
+            },
+            "parts": [
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "base",
+                "reason": null,
+                "sha256": "eac73c98235499a0caa2784f7e038468a02176aa3312849552e634616c8950a0",
+                "source_ref": "capture.template.role",
+                "source_sha256": null,
+                "state": "configured",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": 7149
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "capabilities",
+                "reason": null,
+                "sha256": "40bd80fb3c8caf354946ece1790ff4a1435398dc2bb5a924cf432a6eaa42885b",
+                "source_ref": "capture.capabilities",
+                "source_sha256": "7cfa161124a5e06090367e5591c0ce4559cb058fe320bf2fd2c349ad39906592",
+                "state": "configured",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": 8020
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "role",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "capture.role_prompt",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "origin",
+                "reason": "not_selected",
+                "sha256": null,
+                "source_ref": "capture.template.settings",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "teammates",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.peer_directory",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "groups",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.group_context",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "providers",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.providers",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "system_message",
+                "reason": null,
+                "sha256": "40bd80fb3c8caf354946ece1790ff4a1435398dc2bb5a924cf432a6eaa42885b",
+                "source_ref": "sdk.arguments",
+                "source_sha256": null,
+                "state": "included",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": 8020
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "user_prompt",
+                "reason": null,
+                "sha256": "381b2bba0761dfc9c03c9e2e3e739314e49decae13f2a7ae0e2d70d9aa206e28",
+                "source_ref": "sdk.arguments",
+                "source_sha256": null,
+                "state": "included",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": 4392
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "private_memory",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.memory_search",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "team_memory",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.memory_search",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "attachments",
+                "reason": "not_selected",
+                "sha256": null,
+                "source_ref": "capture.attached_text",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "user_files",
+                "reason": "not_selected",
+                "sha256": null,
+                "source_ref": "command.files",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "user_images",
+                "reason": "not_selected",
+                "sha256": null,
+                "source_ref": "command.images",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "checkpoint",
+                "reason": "no_previous_checkpoint",
+                "sha256": null,
+                "source_ref": "previous_checkpoint",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "routines",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "receipt.routine",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "reminders",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.work_reminders",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "writing_style",
+                "reason": "no_read_observed",
+                "sha256": null,
+                "source_ref": "native.writing_style",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              }
+            ],
+            "reason": null,
+            "schema_version": "fa-native-assembly-v1",
+            "sdk_binding_observed": true,
+            "sdk_binding_reason": null,
+            "selection": {
+              "base": {
+                "capability_catalog_version": "fa-instruction-tools-v1",
+                "prefix_sha256": "eac73c98235499a0caa2784f7e038468a02176aa3312849552e634616c8950a0",
+                "profile": "fa-instruction-v3"
+              },
+              "capability_head_selection_id": "OFFLINE-selection",
+              "capability_reason": null,
+              "checkpoint_profile": {
+                "name": "auto-no-custom-v1",
+                "platform": "win32-x64",
+                "provider": "openai-responses"
+              },
+              "model": "gpt-5.4-mini",
+              "profile_selection_id": null,
+              "profile_selection_reason": "not_selected",
+              "role_reason": "not_configured",
+              "role_sha256": null,
+              "role_version": null,
+              "runtime_version": "1.0.129",
+              "sdk_version": "2.0.16"
+            },
+            "state": "recorded",
+            "tools": [
+              {
+                "grants": [],
+                "name": "read_context",
+                "schema_sha256": "9d75707c168746ad69e19fccbde7cd64d340b6cbf72692f03d2afd7770227304",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "execute_operation",
+                "schema_sha256": "9d75707c168746ad69e19fccbde7cd64d340b6cbf72692f03d2afd7770227304",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "read_user_file",
+                "schema_sha256": "4b3466004fbe2a940745a174ea1a8a286fc2e0b0825f81ec2e31db98d65fd575",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "read_tool_output",
+                "schema_sha256": "dabe0f1700af4895b3290795c05813803e5ba1951555bd4f293fc3c40c4db8cf",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "read_work_context",
+                "schema_sha256": "1f9602b3e214cb65e22b45719b7cef98f7180a392fb4088002645d5929a2bdbb",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "read_writing_style",
+                "schema_sha256": "6f323065e9727797a6d9625de877404a2b9088e02e5901d2dd7d4d0a77c5eecc",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "propose_routine",
+                "schema_sha256": "d032c7c319c9803be41bb321a032952255a825f608dcad9bfab0dc59fc9f3a9d",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              }
+            ],
+            "tools_count": 7,
+            "tools_reason": null,
+            "tools_scope": "fa-bound-tool-specs"
+          },
+          "cancel_requested": false,
+          "capture": {
+            "attached_text": null,
+            "capabilities": {
+              "grants": [
+                {
+                  "entry_id": "playwright",
+                  "entry_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+                  "kind": "mcp-hosted",
+                  "launch": {
+                    "args": [
+                      "C:\\t\\sdk20\\tests\\shared_context\\fake_playwright_stdio_server.py"
+                    ],
+                    "command": "C:\\t\\sdk2\\fv\\Scripts\\python.exe",
+                    "env": [
+                      [
+                        "PYTHONPATH",
+                        "FIXED"
+                      ]
+                    ],
+                    "timeout_ms": null,
+                    "type": "stdio"
+                  },
+                  "tools": [
+                    "playwright-browser_navigate",
+                    "playwright-browser_take_screenshot"
+                  ],
+                  "vision": true
+                }
+              ],
+              "head_selection_id": "OFFLINE-selection",
+              "schema_version": "fa-capability-capture-v1"
+            },
+            "model": {
+              "context_window_tokens": 9000,
+              "display_name": "Offline",
+              "id": "gpt-5.4-mini",
+              "input_microusd_per_million": null,
+              "max_output_tokens": 512,
+              "max_prompt_tokens": 8000,
+              "output_microusd_per_million": null,
+              "supports_image_input": true,
+              "supports_reasoning_effort": null
+            },
+            "model_capacity": {
+              "limits": {
+                "context_window_tokens": 9000,
+                "max_output_tokens": 512,
+                "max_prompt_tokens": 8000
+              },
+              "model": "gpt-5.4-mini",
+              "profile": "fa-model-capacity-v1",
+              "schema_version": "fa-model-capacity-snapshot-v1",
+              "source": "server-curated-model-facts",
+              "source_sha256": "0ccfef7619a98307393ed6a844d3b43942a279e4cc232ec69947a15ce22094d4"
+            },
+            "profile_selection_id": null,
+            "reasoning_summary": null,
+            "role_prompt": null,
+            "schema_version": "fa-native-turn-capture-v1",
+            "template": {
+              "authorization": false,
+              "required_at_destination": [
+                "current-human-agent-team-binding",
+                "current-standing-read-and-work-policy",
+                "reviewed-work-sources-and-private-memory",
+                "model-deployment-and-provider-connection",
+                "connector-accounts-and-tool-grants",
+                "compatible-sdk-runtime-and-checkpoint"
+              ],
+              "role": {
+                "capability_catalog_version": "fa-instruction-tools-v1",
+                "prefix_sha256": "eac73c98235499a0caa2784f7e038468a02176aa3312849552e634616c8950a0",
+                "profile": "fa-instruction-v3"
+              },
+              "schema_version": "fa-agent-template-v1",
+              "settings": {
+                "capabilities": [
+                  {
+                    "entry_id": "playwright",
+                    "entry_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  }
+                ],
+                "checkpoint_profile": {
+                  "name": "auto-no-custom-v1",
+                  "platform": "win32-x64",
+                  "provider": "openai-responses"
+                },
+                "mode": "empty",
+                "model_capacity_profile": "fa-model-capacity-v1",
+                "model_provider": "openai-responses",
+                "runtime_version": "1.0.103",
+                "sdk_start_profile": null,
+                "sdk_version": "1.0.26",
+                "user_text_file_profile": "fa-user-text-files-v1"
+              },
+              "skills": [],
+              "unavailable_skills": []
+            }
+          },
+          "capture_digest": "61b98b9f79eb05c86f6297566b6b15ffbe10827f1125a63bff4b3657c7674050",
+          "command": {
+            "authorize_own_result": true,
+            "content": "MARK-TURN-1 The quick brown fox jumps over the lazy dog near river bank number 1000. The quick brown fox jumps over the lazy dog near river bank number 1001. The quick brown fox jumps over the lazy dog near river bank number 1002. The quick brown fox jumps over the lazy dog near river bank number 1003. The quick brown fox jumps over the lazy dog near river bank number 1004. The quick brown fox jumps over the lazy dog near river bank number 1005. The quick brown fox jumps over the lazy dog near river bank number 1006. The quick brown fox jumps over the lazy dog near river bank number 1007. The quick brown fox jumps over the lazy dog near river bank number 1008. The quick brown fox jumps over the lazy dog near river bank number 1009. The quick brown fox jumps over the lazy dog near river bank number 1010. The quick brown fox jumps over the lazy dog near river bank number 1011. The quick brown fox jumps over the lazy dog near river bank number 1012. The quick brown fox jumps over the lazy dog near river bank number 1013. The quick brown fox jumps over the lazy dog near river bank number 1014. The quick brown fox jumps over the lazy dog near river bank number 1015. The quick brown fox jumps over the lazy dog near river bank number 1016. The quick brown fox jumps over the lazy dog near river bank number 1017. The quick brown fox jumps over the lazy dog near river bank number 1018. The quick brown fox jumps over the lazy dog near river bank number 1019. The quick brown fox jumps over the lazy dog near river bank number 1020. The quick brown fox jumps over the lazy dog near river bank number 1021. The quick brown fox jumps over the lazy dog near river bank number 1022. The quick brown fox jumps over the lazy dog near river bank number 1023. The quick brown fox jumps over the lazy dog near river bank number 1024. The quick brown fox jumps over the lazy dog near river bank number 1025. The quick brown fox jumps over the lazy dog near river bank number 1026. The quick brown fox jumps over the lazy dog near river bank number 1027. The quick brown fox jumps over the lazy dog near river bank number 1028. The quick brown fox jumps over the lazy dog near river bank number 1029. The quick brown fox jumps over the lazy dog near river bank number 1030. The quick brown fox jumps over the lazy dog near river bank number 1031. The quick brown fox jumps over the lazy dog near river bank number 1032. The quick brown fox jumps over the lazy dog near river bank number 1033. The quick brown fox jumps over the lazy dog near river bank number 1034. The quick brown fox jumps over the lazy dog near river bank number 1035. The quick brown fox jumps over the lazy dog near river bank number 1036. The quick brown fox jumps over the lazy dog near river bank number 1037. The quick brown fox jumps over the lazy dog near river bank number 1038. The quick brown fox jumps over the lazy dog near river bank number 1039. The quick brown fox jumps over the lazy dog near river bank number 1040. The quick brown fox jumps over the lazy dog near river bank number 1041. The quick brown fox jumps over the lazy dog near river bank number 1042. The quick brown fox jumps over the lazy dog near river bank number 1043. The quick brown fox jumps over the lazy dog near river bank number 1044. The quick brown fox jumps over the lazy dog near river bank number 1045. The quick brown fox jumps over the lazy dog near river bank number 1046. The quick brown fox jumps over the lazy dog near river bank number 1047. The quick brown fox jumps over the lazy dog near river bank number 1048. The quick brown fox jumps over the lazy dog near river bank number 1049. The quick brown fox jumps over the lazy dog near river bank number 1050. The quick brown fox jumps over the lazy dog near river bank number 1051. The quick brown fox jumps over the lazy dog near river bank number 1052. The quick brown fox jumps over the lazy dog near river bank number 1053. The quick brown fox jumps over the lazy dog near river bank number 1054. The quick brown fox jumps over the lazy dog near river bank number 1055. The quick brown fox jumps over the lazy dog near river bank number 1056. The quick brown fox jumps over the lazy dog near river bank number 1057. The quick brown fox jumps over the lazy dog near river bank number 1058. The quick brown fox jumps over the lazy dog near river bank number 1059. ",
+            "request_id": "one"
+          },
+          "conversation_id": "native-3e8c5f6b82c5495c9b887405e457707b",
+          "delivered": false,
+          "failure_code": null,
+          "hosted_session_id": "OFFLINE-host-session",
+          "request_id": "one",
+          "result": {
+            "checkpoint_sha256": "1de300401cbcc446c977320d63c031e750d4576d4fa704137f030d070d474401",
+            "result_digest": "c0aca9edf13c9ed23cd01c009c52b06576d963d0fca9ea829a6897f54cf452e3",
+            "text_bytes": 12,
+            "text_parts": 1,
+            "text_sha256": "ce5332d79c8827a37b62026980c3911cb07838f2f28dc6a1134a8c5db93fbcce",
+            "turn_key": "turn:1",
+            "turn_number": 1
+          },
+          "state_profile": "foundry-native-v1",
+          "status": "completed",
+          "submit_digest": "8bcbd2915a112510eb2714ac19c038129ecc4b5dc5d5d6fc8e6dfa1cea8f2d45",
+          "turn_number": 1,
+          "usage": {
+            "schema_version": "fa-turn-model-usage-v1",
+            "usage": [
+              {
+                "input_tokens": 1136,
+                "measured_requests": 1,
+                "model": "gpt-5.4-mini",
+                "output_tokens": 13,
+                "reasoning_tokens": 8,
+                "requests": 1,
+                "wire_api": "responses"
+              }
+            ]
+          }
+        },
+        "run_token": "df94bf9a785a4571b64e1df0134debc0"
+      }
+    },
+    "rid:open": {
+      "created_at": 1798263868,
+      "etag": "\"local-701e14a2ffdb44fb8b6882869566ba1c\"",
+      "expires_at": null,
+      "id": "it_ab48e5fd4f9ddf37718be0f2",
+      "key": "rid:open",
+      "object": "state_store.item",
+      "tags": null,
+      "updated_at": 1798263868,
+      "value": {
+        "call_id": "OFFLINE-original-call",
+        "receipt": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "cancel_requested": false,
+          "capture": {
+            "attached_text": null,
+            "capabilities": {
+              "grants": [
+                {
+                  "entry_id": "playwright",
+                  "entry_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+                  "kind": "mcp-hosted",
+                  "launch": {
+                    "args": [
+                      "C:\\t\\sdk20\\tests\\shared_context\\fake_playwright_stdio_server.py"
+                    ],
+                    "command": "C:\\t\\sdk2\\fv\\Scripts\\python.exe",
+                    "env": [
+                      [
+                        "PYTHONPATH",
+                        "FIXED"
+                      ]
+                    ],
+                    "timeout_ms": null,
+                    "type": "stdio"
+                  },
+                  "tools": [
+                    "playwright-browser_navigate",
+                    "playwright-browser_take_screenshot"
+                  ],
+                  "vision": true
+                }
+              ],
+              "head_selection_id": "OFFLINE-selection",
+              "schema_version": "fa-capability-capture-v1"
+            },
+            "model": {
+              "context_window_tokens": 9000,
+              "display_name": "Offline",
+              "id": "gpt-5.4-mini",
+              "input_microusd_per_million": null,
+              "max_output_tokens": 512,
+              "max_prompt_tokens": 8000,
+              "output_microusd_per_million": null,
+              "supports_image_input": true,
+              "supports_reasoning_effort": null
+            },
+            "model_capacity": {
+              "limits": {
+                "context_window_tokens": 9000,
+                "max_output_tokens": 512,
+                "max_prompt_tokens": 8000
+              },
+              "model": "gpt-5.4-mini",
+              "profile": "fa-model-capacity-v1",
+              "schema_version": "fa-model-capacity-snapshot-v1",
+              "source": "server-curated-model-facts",
+              "source_sha256": "0ccfef7619a98307393ed6a844d3b43942a279e4cc232ec69947a15ce22094d4"
+            },
+            "profile_selection_id": null,
+            "reasoning_summary": null,
+            "role_prompt": null,
+            "schema_version": "fa-native-turn-capture-v1",
+            "template": {
+              "authorization": false,
+              "required_at_destination": [
+                "current-human-agent-team-binding",
+                "current-standing-read-and-work-policy",
+                "reviewed-work-sources-and-private-memory",
+                "model-deployment-and-provider-connection",
+                "connector-accounts-and-tool-grants",
+                "compatible-sdk-runtime-and-checkpoint"
+              ],
+              "role": {
+                "capability_catalog_version": "fa-instruction-tools-v1",
+                "prefix_sha256": "eac73c98235499a0caa2784f7e038468a02176aa3312849552e634616c8950a0",
+                "profile": "fa-instruction-v3"
+              },
+              "schema_version": "fa-agent-template-v1",
+              "settings": {
+                "capabilities": [
+                  {
+                    "entry_id": "playwright",
+                    "entry_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  }
+                ],
+                "checkpoint_profile": {
+                  "name": "auto-no-custom-v1",
+                  "platform": "win32-x64",
+                  "provider": "openai-responses"
+                },
+                "mode": "empty",
+                "model_capacity_profile": "fa-model-capacity-v1",
+                "model_provider": "openai-responses",
+                "runtime_version": "1.0.103",
+                "sdk_start_profile": null,
+                "sdk_version": "1.0.26",
+                "user_text_file_profile": "fa-user-text-files-v1"
+              },
+              "skills": [],
+              "unavailable_skills": []
+            }
+          },
+          "capture_digest": "61b98b9f79eb05c86f6297566b6b15ffbe10827f1125a63bff4b3657c7674050",
+          "command": {
+            "authorize_own_result": true,
+            "content": "MARK-OPEN",
+            "conversation_id": "native-3e8c5f6b82c5495c9b887405e457707b",
+            "request_id": "open"
+          },
+          "conversation_id": "native-3e8c5f6b82c5495c9b887405e457707b",
+          "delivered": false,
+          "failure_code": null,
+          "hosted_session_id": "OFFLINE-host-session",
+          "request_id": "open",
+          "result": null,
+          "state_profile": "foundry-native-v1",
+          "status": "started",
+          "submit_digest": "e1640fbb802d7a41e6540f0b86abadfecba224e90b4697121aed5468b0ec46fb",
+          "turn_number": 4,
+          "usage": null
+        },
+        "run_token": "8a4cf5a5aec64866bfd32fd879d85848"
+      }
+    },
+    "rid:shot": {
+      "created_at": 1798263864,
+      "etag": "\"local-da64d914187c455a96a694950beb0f38\"",
+      "expires_at": null,
+      "id": "it_946c481cb1509b264c18b487",
+      "key": "rid:shot",
+      "object": "state_store.item",
+      "tags": null,
+      "updated_at": 1798263867,
+      "value": {
+        "call_id": "OFFLINE-original-call",
+        "receipt": {
+          "agent_id": "11111111-1111-1111-1111-111111111111",
+          "assembly": {
+            "capture_digest": "61b98b9f79eb05c86f6297566b6b15ffbe10827f1125a63bff4b3657c7674050",
+            "checkpoint": {
+              "agent_id": "11111111-1111-1111-1111-111111111111",
+              "byte_length": 74659,
+              "codec": "native-session-fs-responses-v1",
+              "conversation_id": "native-3e8c5f6b82c5495c9b887405e457707b",
+              "kind": "fa-native-checkpoint-v1",
+              "lineage": {
+                "capture_digest": "61b98b9f79eb05c86f6297566b6b15ffbe10827f1125a63bff4b3657c7674050",
+                "previous_request_id": "one",
+                "previous_sha256": "1de300401cbcc446c977320d63c031e750d4576d4fa704137f030d070d474401",
+                "previous_turn_number": 1,
+                "request_id": "more-2",
+                "turn_number": 2
+              },
+              "model_provider": "openai-responses",
+              "runtime_version": "1.0.129",
+              "sdk_session_id": "sdk-509c14604f88bb35149ad23637a27ebd4260982391b454d0",
+              "sdk_version": "2.0.16",
+              "segments": 1,
+              "sha256": "41ede9335c230f0d2cdad79ec65836c3f08ec8ae24b332a4ee68279c98856e02"
+            },
+            "event_scope": "observed-metadata-not-exhaustive-history",
+            "events": [
+              {
+                "checkpoint_number": null,
+                "event_id": "fed48604-603d-45c8-824f-c5539eebf62a",
+                "messages_removed": null,
+                "missing_reason": "source_not_reported",
+                "older_inline_pngs": null,
+                "omitted_inline_pngs": null,
+                "source": "sdk-public-event",
+                "success": null,
+                "trigger": "threshold",
+                "type": "session.compaction_start",
+                "unsendable_inline_pngs": null
+              },
+              {
+                "checkpoint_number": 2,
+                "event_id": "0914bb4b-7125-475e-bca2-0a80048f6522",
+                "messages_removed": null,
+                "missing_reason": "source_not_reported",
+                "older_inline_pngs": null,
+                "omitted_inline_pngs": null,
+                "source": "sdk-public-event",
+                "success": true,
+                "trigger": "threshold",
+                "type": "session.compaction_complete",
+                "unsendable_inline_pngs": null
+              }
+            ],
+            "inference": {
+              "attempts": [
+                {
+                  "attempt_id": 1,
+                  "body_bytes": 27287,
+                  "body_sha256": "07d59c5c5c9840d4587b2c62d738b22a02ba5d34e7c6b914f7417df4d8b6db47",
+                  "http_status": 200,
+                  "ledger_measured": true,
+                  "logical_id": 1,
+                  "model": "gpt-5.4-mini",
+                  "provider_id_reason": "not_reported",
+                  "provider_request_id": null,
+                  "provider_usage": {
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": null,
+                    "input_tokens": 2511,
+                    "output_tokens": 13,
+                    "reasoning_tokens": 8,
+                    "total_tokens": 2524,
+                    "unknown_reason": "not_reported_or_invalid"
+                  },
+                  "state": "complete",
+                  "stream_complete": true,
+                  "unknown_reason": "not_observed_or_unverified",
+                  "usage_reason": null,
+                  "wire_api": "responses"
+                },
+                {
+                  "attempt_id": 2,
+                  "body_bytes": 32638,
+                  "body_sha256": "161953197c791cd36f90dfe6a9b4144f75abe2d2e60398a294a02142ebc35247",
+                  "http_status": 200,
+                  "ledger_measured": true,
+                  "logical_id": 2,
+                  "model": "gpt-5.4-mini",
+                  "provider_id_reason": "not_reported",
+                  "provider_request_id": null,
+                  "provider_usage": {
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": null,
+                    "input_tokens": 3844,
+                    "output_tokens": 13,
+                    "reasoning_tokens": 8,
+                    "total_tokens": 3857,
+                    "unknown_reason": "not_reported_or_invalid"
+                  },
+                  "state": "complete",
+                  "stream_complete": true,
+                  "unknown_reason": "not_observed_or_unverified",
+                  "usage_reason": null,
+                  "wire_api": "responses"
+                },
+                {
+                  "attempt_id": 3,
+                  "body_bytes": 27531,
+                  "body_sha256": "bd61c7ff34b556315f0a9650fc2cd6f8c21b67eed5e3080993ac468a8c79dd22",
+                  "http_status": 200,
+                  "ledger_measured": true,
+                  "logical_id": 3,
+                  "model": "gpt-5.4-mini",
+                  "provider_id_reason": "not_reported",
+                  "provider_request_id": null,
+                  "provider_usage": {
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": null,
+                    "input_tokens": 2575,
+                    "output_tokens": 13,
+                    "reasoning_tokens": 8,
+                    "total_tokens": 2588,
+                    "unknown_reason": "not_reported_or_invalid"
+                  },
+                  "state": "complete",
+                  "stream_complete": true,
+                  "unknown_reason": "not_observed_or_unverified",
+                  "usage_reason": null,
+                  "wire_api": "responses"
+                }
+              ],
+              "billing_effect": "none-observation-only",
+              "counter_reason": null,
+              "full_request_tokens": null,
+              "full_request_tokens_reason": "counter_unavailable",
+              "logical_prepared": 3,
+              "omitted_observations": 0,
+              "provider_usage_ref": "receipt.usage",
+              "reason": null,
+              "requests": [
+                {
+                  "body_bytes": 27287,
+                  "body_sha256": "07d59c5c5c9840d4587b2c62d738b22a02ba5d34e7c6b914f7417df4d8b6db47",
+                  "gateway_fingerprint": "bc82f20267b3fc12800c7966b9916457e37a11cbf27eda11fe913ac634826f5d",
+                  "identity_reason": null,
+                  "logical_id": 1,
+                  "model": "gpt-5.4-mini",
+                  "purpose": "unknown",
+                  "purpose_reason": "not_reported",
+                  "sdk_interaction_type": "conversation-agent",
+                  "sdk_request_id": "900cdb49-d1ba-45b4-9eef-707714ea058c",
+                  "sdk_session_id": "sdk-509c14604f88bb35149ad23637a27ebd4260982391b454d0",
+                  "source": "gateway",
+                  "unknown_reason": "not_reported_or_invalid",
+                  "wire_api": "responses"
+                },
+                {
+                  "body_bytes": 32638,
+                  "body_sha256": "161953197c791cd36f90dfe6a9b4144f75abe2d2e60398a294a02142ebc35247",
+                  "gateway_fingerprint": "9bd40a89b46b7e35e49de0ac18fb782fae8c19a5846e4ce08c552803b1376e71",
+                  "identity_reason": null,
+                  "logical_id": 2,
+                  "model": "gpt-5.4-mini",
+                  "purpose": "unknown",
+                  "purpose_reason": "not_reported",
+                  "sdk_interaction_type": "conversation-compaction",
+                  "sdk_request_id": "db7a7cc0-5bd5-4095-8ddd-ccba0ef2324a",
+                  "sdk_session_id": "sdk-509c14604f88bb35149ad23637a27ebd4260982391b454d0",
+                  "source": "gateway",
+                  "unknown_reason": "not_reported_or_invalid",
+                  "wire_api": "responses"
+                },
+                {
+                  "body_bytes": 27531,
+                  "body_sha256": "bd61c7ff34b556315f0a9650fc2cd6f8c21b67eed5e3080993ac468a8c79dd22",
+                  "gateway_fingerprint": "9181128bd88e849e1fd6c4b71ac220473c64fc839e3e4546f223c7ec48b77436",
+                  "identity_reason": null,
+                  "logical_id": 3,
+                  "model": "gpt-5.4-mini",
+                  "purpose": "unknown",
+                  "purpose_reason": "not_reported",
+                  "sdk_interaction_type": "conversation-agent",
+                  "sdk_request_id": "11d430cc-5746-4eb1-a1a4-46c64149069f",
+                  "sdk_session_id": "sdk-509c14604f88bb35149ad23637a27ebd4260982391b454d0",
+                  "source": "gateway",
+                  "unknown_reason": "not_reported_or_invalid",
+                  "wire_api": "responses"
+                }
+              ],
+              "schema_version": "fa-native-inference-observation-v1",
+              "sdk_context": [
+                {
+                  "conversation_tokens": 2262,
+                  "current_tokens": 5796,
+                  "event_id": "cd163253-a483-4aba-9049-f745e82170c3",
+                  "messages_length": 4,
+                  "scope": "context-window-snapshot-not-turn-usage",
+                  "system_tokens": 1476,
+                  "token_limit": 8000,
+                  "tool_definitions_tokens": 2058,
+                  "unknown_reason": "not_reported_or_invalid"
+                },
+                {
+                  "conversation_tokens": 2251,
+                  "current_tokens": 5785,
+                  "event_id": "fbd46c76-b345-4666-a6b9-a73b97d9dc5e",
+                  "messages_length": 4,
+                  "scope": "context-window-snapshot-not-turn-usage",
+                  "system_tokens": 1476,
+                  "token_limit": 8000,
+                  "tool_definitions_tokens": 2058,
+                  "unknown_reason": "not_reported_or_invalid"
+                }
+              ],
+              "sdk_context_reason": null,
+              "sdk_usage": [
+                {
+                  "api_call_id": "resp_offline_4",
+                  "dedup_reason": null,
+                  "event_id": "da9bd73d-25b0-4e99-ac4c-5b3ac536ebcd",
+                  "identity_reason": "not_reported_or_invalid",
+                  "match_reason": "no_verified_cross_source_id",
+                  "model": "gpt-5.4-mini",
+                  "provider_call_id": null,
+                  "request_match": null,
+                  "sdk_agent_id": null,
+                  "sdk_session_id": "sdk-509c14604f88bb35149ad23637a27ebd4260982391b454d0",
+                  "service_request_id": null,
+                  "tokens": {
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "input_tokens": 2511,
+                    "output_tokens": 13,
+                    "reasoning_tokens": 8,
+                    "total_tokens": null,
+                    "unknown_reason": "not_reported_or_invalid"
+                  }
+                },
+                {
+                  "api_call_id": "resp_offline_6",
+                  "dedup_reason": null,
+                  "event_id": "304915a7-1109-4f85-9c87-1ec3d7bd6dc6",
+                  "identity_reason": "not_reported_or_invalid",
+                  "match_reason": "no_verified_cross_source_id",
+                  "model": "gpt-5.4-mini",
+                  "provider_call_id": null,
+                  "request_match": null,
+                  "sdk_agent_id": null,
+                  "sdk_session_id": "sdk-509c14604f88bb35149ad23637a27ebd4260982391b454d0",
+                  "service_request_id": null,
+                  "tokens": {
+                    "cache_read_tokens": 0,
+                    "cache_write_tokens": 0,
+                    "input_tokens": 2575,
+                    "output_tokens": 13,
+                    "reasoning_tokens": 8,
+                    "total_tokens": null,
+                    "unknown_reason": "not_reported_or_invalid"
+                  }
+                }
+              ],
+              "sdk_usage_reason": null,
+              "state": "observed",
+              "transport_started": 3
+            },
+            "parts": [
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "base",
+                "reason": null,
+                "sha256": "eac73c98235499a0caa2784f7e038468a02176aa3312849552e634616c8950a0",
+                "source_ref": "capture.template.role",
+                "source_sha256": null,
+                "state": "configured",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": 7149
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "capabilities",
+                "reason": null,
+                "sha256": "40bd80fb3c8caf354946ece1790ff4a1435398dc2bb5a924cf432a6eaa42885b",
+                "source_ref": "capture.capabilities",
+                "source_sha256": "7cfa161124a5e06090367e5591c0ce4559cb058fe320bf2fd2c349ad39906592",
+                "state": "configured",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": 8020
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "role",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "capture.role_prompt",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "origin",
+                "reason": "not_selected",
+                "sha256": null,
+                "source_ref": "capture.template.settings",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "teammates",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.peer_directory",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "groups",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.group_context",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "providers",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.providers",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "system_message",
+                "reason": null,
+                "sha256": "40bd80fb3c8caf354946ece1790ff4a1435398dc2bb5a924cf432a6eaa42885b",
+                "source_ref": "sdk.arguments",
+                "source_sha256": null,
+                "state": "included",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": 8020
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "user_prompt",
+                "reason": null,
+                "sha256": "6fa43de3e127c43e98b630220abe3f5090d22c1a1395af81daabe1d88748e4f7",
+                "source_ref": "sdk.arguments",
+                "source_sha256": null,
+                "state": "included",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": 356
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "private_memory",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.memory_search",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "team_memory",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.memory_search",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "attachments",
+                "reason": "not_selected",
+                "sha256": null,
+                "source_ref": "capture.attached_text",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "user_files",
+                "reason": "not_selected",
+                "sha256": null,
+                "source_ref": "command.files",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "user_images",
+                "reason": "not_selected",
+                "sha256": null,
+                "source_ref": "command.images",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": 74659,
+                "hash_scope": "checkpoint-state",
+                "name": "checkpoint",
+                "reason": null,
+                "sha256": "41ede9335c230f0d2cdad79ec65836c3f08ec8ae24b332a4ee68279c98856e02",
+                "source_ref": "previous_checkpoint",
+                "source_sha256": null,
+                "state": "included",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "routines",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "receipt.routine",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "reminders",
+                "reason": "not_configured",
+                "sha256": null,
+                "source_ref": "native.work_reminders",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              },
+              {
+                "data_bytes": null,
+                "hash_scope": "utf8-text",
+                "name": "writing_style",
+                "reason": "no_read_observed",
+                "sha256": null,
+                "source_ref": "native.writing_style",
+                "source_sha256": null,
+                "state": "omitted",
+                "token_reason": "counter_unavailable",
+                "tokens": null,
+                "utf8_bytes": null
+              }
+            ],
+            "reason": null,
+            "schema_version": "fa-native-assembly-v1",
+            "sdk_binding_observed": true,
+            "sdk_binding_reason": null,
+            "selection": {
+              "base": {
+                "capability_catalog_version": "fa-instruction-tools-v1",
+                "prefix_sha256": "eac73c98235499a0caa2784f7e038468a02176aa3312849552e634616c8950a0",
+                "profile": "fa-instruction-v3"
+              },
+              "capability_head_selection_id": "OFFLINE-selection",
+              "capability_reason": null,
+              "checkpoint_profile": {
+                "name": "auto-no-custom-v1",
+                "platform": "win32-x64",
+                "provider": "openai-responses"
+              },
+              "model": "gpt-5.4-mini",
+              "profile_selection_id": null,
+              "profile_selection_reason": "not_selected",
+              "role_reason": "not_configured",
+              "role_sha256": null,
+              "role_version": null,
+              "runtime_version": "1.0.129",
+              "sdk_version": "2.0.16"
+            },
+            "state": "recorded",
+            "tools": [
+              {
+                "grants": [],
+                "name": "read_context",
+                "schema_sha256": "9d75707c168746ad69e19fccbde7cd64d340b6cbf72692f03d2afd7770227304",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "execute_operation",
+                "schema_sha256": "9d75707c168746ad69e19fccbde7cd64d340b6cbf72692f03d2afd7770227304",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "read_user_file",
+                "schema_sha256": "4b3466004fbe2a940745a174ea1a8a286fc2e0b0825f81ec2e31db98d65fd575",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "read_tool_output",
+                "schema_sha256": "dabe0f1700af4895b3290795c05813803e5ba1951555bd4f293fc3c40c4db8cf",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "read_work_context",
+                "schema_sha256": "1f9602b3e214cb65e22b45719b7cef98f7180a392fb4088002645d5929a2bdbb",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "read_writing_style",
+                "schema_sha256": "6f323065e9727797a6d9625de877404a2b9088e02e5901d2dd7d4d0a77c5eecc",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              },
+              {
+                "grants": [],
+                "name": "propose_routine",
+                "schema_sha256": "d032c7c319c9803be41bb321a032952255a825f608dcad9bfab0dc59fc9f3a9d",
+                "toolbox_version": null,
+                "toolbox_version_reason": "not_applicable"
+              }
+            ],
+            "tools_count": 7,
+            "tools_reason": null,
+            "tools_scope": "fa-bound-tool-specs"
+          },
+          "cancel_requested": false,
+          "capture": {
+            "attached_text": null,
+            "capabilities": {
+              "grants": [
+                {
+                  "entry_id": "playwright",
+                  "entry_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+                  "kind": "mcp-hosted",
+                  "launch": {
+                    "args": [
+                      "C:\\t\\sdk20\\tests\\shared_context\\fake_playwright_stdio_server.py"
+                    ],
+                    "command": "C:\\t\\sdk2\\fv\\Scripts\\python.exe",
+                    "env": [
+                      [
+                        "PYTHONPATH",
+                        "FIXED"
+                      ]
+                    ],
+                    "timeout_ms": null,
+                    "type": "stdio"
+                  },
+                  "tools": [
+                    "playwright-browser_navigate",
+                    "playwright-browser_take_screenshot"
+                  ],
+                  "vision": true
+                }
+              ],
+              "head_selection_id": "OFFLINE-selection",
+              "schema_version": "fa-capability-capture-v1"
+            },
+            "model": {
+              "context_window_tokens": 9000,
+              "display_name": "Offline",
+              "id": "gpt-5.4-mini",
+              "input_microusd_per_million": null,
+              "max_output_tokens": 512,
+              "max_prompt_tokens": 8000,
+              "output_microusd_per_million": null,
+              "supports_image_input": true,
+              "supports_reasoning_effort": null
+            },
+            "model_capacity": {
+              "limits": {
+                "context_window_tokens": 9000,
+                "max_output_tokens": 512,
+                "max_prompt_tokens": 8000
+              },
+              "model": "gpt-5.4-mini",
+              "profile": "fa-model-capacity-v1",
+              "schema_version": "fa-model-capacity-snapshot-v1",
+              "source": "server-curated-model-facts",
+              "source_sha256": "0ccfef7619a98307393ed6a844d3b43942a279e4cc232ec69947a15ce22094d4"
+            },
+            "profile_selection_id": null,
+            "reasoning_summary": null,
+            "role_prompt": null,
+            "schema_version": "fa-native-turn-capture-v1",
+            "template": {
+              "authorization": false,
+              "required_at_destination": [
+                "current-human-agent-team-binding",
+                "current-standing-read-and-work-policy",
+                "reviewed-work-sources-and-private-memory",
+                "model-deployment-and-provider-connection",
+                "connector-accounts-and-tool-grants",
+                "compatible-sdk-runtime-and-checkpoint"
+              ],
+              "role": {
+                "capability_catalog_version": "fa-instruction-tools-v1",
+                "prefix_sha256": "eac73c98235499a0caa2784f7e038468a02176aa3312849552e634616c8950a0",
+                "profile": "fa-instruction-v3"
+              },
+              "schema_version": "fa-agent-template-v1",
+              "settings": {
+                "capabilities": [
+                  {
+                    "entry_id": "playwright",
+                    "entry_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+                  }
+                ],
+                "checkpoint_profile": {
+                  "name": "auto-no-custom-v1",
+                  "platform": "win32-x64",
+                  "provider": "openai-responses"
+                },
+                "mode": "empty",
+                "model_capacity_profile": "fa-model-capacity-v1",
+                "model_provider": "openai-responses",
+                "runtime_version": "1.0.103",
+                "sdk_start_profile": null,
+                "sdk_version": "1.0.26",
+                "user_text_file_profile": "fa-user-text-files-v1"
+              },
+              "skills": [],
+              "unavailable_skills": []
+            }
+          },
+          "capture_digest": "61b98b9f79eb05c86f6297566b6b15ffbe10827f1125a63bff4b3657c7674050",
+          "command": {
+            "authorize_own_result": true,
+            "content": "MARK-SHOT",
+            "conversation_id": "native-3e8c5f6b82c5495c9b887405e457707b",
+            "request_id": "shot"
+          },
+          "conversation_id": "native-3e8c5f6b82c5495c9b887405e457707b",
+          "delivered": false,
+          "failure_code": null,
+          "hosted_session_id": "OFFLINE-host-session",
+          "request_id": "shot",
+          "result": {
+            "checkpoint_sha256": "2ccc50a67b35ddfddbdb8af40204a7c2938a32fa3ab7584223574ba8583ca0c7",
+            "result_digest": "4c1dcc55e3df193b7e837c03176bfeabd6c4e44b36a2bd106074bcf8363801cd",
+            "text_bytes": 12,
+            "text_parts": 1,
+            "text_sha256": "c815af5192f2a26f68afa2fc680e41fbe2b83149695077ef758cc1d88d484a80",
+            "turn_key": "turn:3",
+            "turn_number": 3
+          },
+          "state_profile": "foundry-native-v1",
+          "status": "completed",
+          "submit_digest": "106a71e887e03753f6f2d1de00fd7a2576261f970c792fb2d53e2c91cf9ecdbd",
+          "turn_number": 3,
+          "usage": {
+            "schema_version": "fa-turn-model-usage-v1",
+            "usage": [
+              {
+                "input_tokens": 8930,
+                "measured_requests": 3,
+                "model": "gpt-5.4-mini",
+                "output_tokens": 39,
+                "reasoning_tokens": 24,
+                "requests": 3,
+                "wire_api": "responses"
+              }
+            ]
+          }
+        },
+        "run_token": "8a13c597440349168fe095131a51ef93"
+      }
+    }
+  },
+  "store": {
+    "created_at": 1798263859,
+    "description": null,
+    "id": "ss_8504a429a08608ef24b66db2",
+    "item_ttl_seconds": -1,
+    "name": "fa/v1/turns",
+    "object": "state_store",
+    "tags": {},
+    "updated_at": 1798263859,
+    "user_isolation": false
+  }
+}

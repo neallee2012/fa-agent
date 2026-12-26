@@ -166,21 +166,23 @@ def test_details_with_nulls_and_decimals_reach_the_turn_as_the_same_json(generic
     assert '"score":1.0' in data["details"]
 
 
-def test_a_busy_binding_answers_503_saves_nothing_and_the_same_id_opens_once_it_is_free(generic):
+def test_an_event_that_finds_the_binding_busy_is_kept_and_gets_the_next_turn(generic):
     case = generic
     binding_id = bind_senders(case)
     first = send(case, binding_id, event("ticket-1")).json()["request_id"]
-    before = view(case, binding_id)
-    busy = send(case, binding_id, event("ticket-2"))
-    assert busy.status_code == 503 and busy.json()["error"]["code"] == "ALERT_BINDING_BUSY"
-    assert busy.headers["Retry-After"] == "60"
-    assert view(case, binding_id) == before and list(alert_turns(case)) == [first]
+    busy = send(case, binding_id, event("ticket-2", correlation_id="INC-2"))
+    assert busy.status_code == 202 and busy.json()["outcome"] == "binding_busy"
+    send(case, binding_id, event("ticket-3", details={"title": "disk full"}))
+    # Its own resolved finds it while it waits.
+    assert send(case, binding_id, event("close", correlation_id="INC-2", status="resolved")).json()["outcome"] == "resolved"
+    assert list(alert_turns(case)) == [first]
     case.remote.completed(first)
     case.clock.tick()
-    assert view(case, binding_id)["in_flight"] is None
-    retried = send(case, binding_id, event("ticket-2"))
-    assert retried.status_code == 202 and retried.json()["outcome"] == "dispatch"
-    assert set(alert_turns(case)) == {first, retried.json()["request_id"]}
+    case.clock.tick()
+    assert set(alert_turns(case)) == {first, busy.json()["request_id"]}
+    waiting = case.remote.records[busy.json()["request_id"]].routine.trigger_data["unopened_since_last_turn"]
+    [other] = waiting["recent"]
+    assert (waiting["count"], other["alertId"]) == (1, "ticket-3") and "disk full" in other["detailsExcerpt"]
 
 
 def test_resolved_matches_the_open_event_by_correlation_and_otherwise_is_ignored(generic):
@@ -291,3 +293,29 @@ def test_the_same_correlation_opened_resolved_then_reopened_with_a_new_id_is_a_n
     reopened = send(case, binding_id, event("ticket-1-reopen", correlation_id="INC-1"))
     assert reopened.status_code == 202 and reopened.json()["outcome"] == "dispatch"
     assert set(alert_turns(case)) == {first, reopened.json()["request_id"]}
+
+
+def test_an_event_that_waits_is_saved_before_its_202_and_sent_again_is_the_same_one(generic, monkeypatch):
+    """Its sender was told 503 to send it again before ADR-0029; a 202 now ends its duty, so nothing may be lost."""
+    case = generic
+    binding_id = bind_senders(case)
+    first = send(case, binding_id, event("ticket-1")).json()["request_id"]
+    store = case.clock.alerts.store
+    with monkeypatch.context() as down:
+        def refuse(*_, **__):
+            raise OSError("synthetic")
+        down.setattr(type(store), "transact", refuse)
+        lost = send(case, binding_id, event("ticket-2"))
+        assert (lost.status_code, lost.json()["error"]["code"]) == (503, "ALERT_UNCONFIRMED")
+    replies = [send(case, binding_id, event("ticket-2")) for _ in range(3)]
+    assert {(item.status_code, item.json()["outcome"]) for item in replies} == {(202, "binding_busy")}
+    case.remote.completed(first)
+    for _ in range(2):
+        case.clock.tick()
+    waited = replies[0].json()["request_id"]
+    assert list(alert_turns(case)) == [first, waited]
+    case.remote.completed(waited)
+    case.clock.tick()
+    assert send(case, binding_id, event("ticket-2")).json()["request_id"] == waited
+    case.clock.tick()
+    assert list(alert_turns(case)) == [first, waited]

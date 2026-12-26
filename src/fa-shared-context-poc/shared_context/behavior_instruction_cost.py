@@ -252,6 +252,13 @@ def record_agent_turn_usage(control,*,rid,usage,source="model"):
             _ledger_backoff(attempt)
 
 
+def agent_turn_metered(control,rid):
+    """Micro-USD recorded for the turn ``rid`` of ``control``'s Agent; 0 while nothing is recorded."""
+    key=agent_turn_usage_key(control.policy.template.agent_oid,rid)
+    record=control.store.read_record(key)
+    return 0 if record is None else _row({key:record},key,AgentTurnUsageRecord).metered_microusd
+
+
 class ModelCost(_Model):
     kind:Literal["instruction_model_cost"]="instruction_model_cost"
     session_id:Identifier

@@ -19,7 +19,7 @@ from shared_context.native_binding import NativeBindingIdleUpgrade, NativeBindin
 from shared_context.native_version_veto import veto_store
 import test_native_abandon_source as abandon
 from test_native_abandon_source import binding_rows
-from test_native_cut import cut, replace_retried, sessions
+from test_native_cut import NEWER, OLDER, cut, replace_retried, sdk_pairs, sessions
 from test_native_files_api import (
     file_api, file_loops, instruction_models, jwk_client, local_env, native_api, signing_key, synthetic_standing_v1,
 )
@@ -463,17 +463,27 @@ def counted_veto_writes(monkeypatch, fail_first=False):
     return writes
 
 
-def test_a_rollback_onto_an_older_sdk_release_is_blocked_once(file_api, monkeypatch, caplog):
-    """ADR-0009 §3 (c) Guard A: 41 has the same profile but an older runtime, which would refuse every checkpoint 42
-    wrote and be judged a crash loop itself; the Agent keeps serving on 42."""
+def test_a_crash_loop_rolls_back_onto_an_older_sdk_image_that_reads_what_it_saved(file_api, monkeypatch):
+    """The automatic rollback asks the same one question, so it needs no rule of its own for another SDK."""
+    fixture = file_api
+    switched(fixture, monkeypatch)
+    sdk_pairs(monkeypatch, {"41": OLDER, "42": NEWER}, {"41": {OLDER, NEWER}})
+    for n in (1, 2, 3):
+        crash(fixture, f"rid-{n}", f"cid-{n}")
+    row = rolled_back(fixture, cut(fixture))
+    assert row.created_agent_version == "41" and row.idle_upgrade.vetoed_versions == ("42",)
+
+
+def test_a_rollback_onto_an_image_that_cannot_read_the_state_is_blocked_once(file_api, monkeypatch, caplog):
+    """ADR-0009 §3 (c): 41 has the same profile but would refuse every checkpoint 42 wrote and be judged a crash loop
+    itself; the Agent keeps serving on 42."""
     fixture = file_api
     switched(fixture, monkeypatch, vetoed=("42",))
-    pairs = {"41": ("1.0.26", "1.0.103"), "42": ("1.0.28", "1.0.105")}
-    monkeypatch.setattr(behavior_native_sessions, "_release_of", lambda runtime, target, version: pairs.get(version))
+    sdk_pairs(monkeypatch, {"41": OLDER, "42": NEWER})
     writes, stops = counted_veto_writes(monkeypatch), len(fixture.files.calls)
     with caplog.at_level("WARNING"):
         assert cut(fixture) == (
-            "crash_loop", f"target_incompatible:{behavior_native_sessions.OLDER_SDK_RELEASE}", None)
+            "crash_loop", f"target_incompatible:{behavior_native_sessions.UNREADABLE_SDK_RELEASE}", None)
     row = abandon.row(fixture)
     assert row.hosted_session_id == fixture.source.session_id and row.idle_upgrade.rollback_blocked
     assert len(writes) == 1 and cut(fixture) == ("current", None, None)

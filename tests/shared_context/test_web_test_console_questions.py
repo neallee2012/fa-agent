@@ -325,3 +325,18 @@ def test_a_reconcile_receipt_for_another_control_request_is_refused_and_keeps_th
     refused = ui_post(c, route(c, "answer-reconcile"), {"request_id": identifier})
     assert refused.status_code == 502 and refused.json()["error"]["code"] == "NATIVE_HITL_RECORD_INVALID"
     assert c.ui.console.journal.get(identifier, PHASE) == original and original["state"] == "UNKNOWN"
+
+
+def test_the_owner_answers_an_owner_ask_after_its_turn_ended(hitl_console):
+    """ADR-0029: its item comes from the Team list only; no thread's own read has it."""
+    c = hitl_console
+    draft, created = question_call(c)
+    turn = NativeHitlTurn(**{key: attention_of(c, draft)[0]["item"]["question"]["call"][key]
+                             for key in ("agent_id", "conversation_id", "request_id")})
+    c.hitl.service.submit(c.hitl.agent, NativeHitlEnd(request_id="close-original", turn=turn))
+    qid = c.hitl.service.ask_owner(turn, "a" * 64, "查到原因了，可以結案嗎？", ("同意結案", "繼續查"))
+    assert attention_of(c, draft) == []
+    item = c.hitl.service.read_question(c.hitl.owner, qid).attention.model_dump(mode="json")
+    saved = ui_post(c, route(c, "answers"), body(item, "繼續查"))
+    assert saved.status_code == 200, saved.text
+    assert c.hitl.service.read_question(c.hitl.owner, qid).answer.answer == "繼續查"

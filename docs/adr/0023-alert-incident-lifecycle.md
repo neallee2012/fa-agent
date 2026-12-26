@@ -2,6 +2,8 @@
 
 狀態：**已決定，dev 已驗（見[驗證結果](#resolved-only-results)）**；2026-12-09 起觀察只看 Azure Monitor 是否解除，見 [resolved-only](#resolved-only)｜提出日期：2026-12-07 +08｜起因：Neal 2026-12-07 09:43「我希望FA Agent可以自主的end to end resolved incident，問題resolve前，要可以主動的定位根因，主動提出解決方案，取得允許後，執行修復的方案。」與 09:51「執行修復的方案後，需要持續驗證incident是否有真的resolve。」接在 [ADR-0022](0022-sre-poc-lessons.md)（查證合約）之後。
 
+（2026-12-26 起，回條有 `outcome` 的告警回合改由 [ADR-0029](0029-work-until-done.md) 的「工作」接手，不再開本文的觀察；沒有的照本文。）
+
 原則（Neal 2026-11-24）：只做防資料遺失、重複執行、明顯錯誤的最小機制。
 
 標示：[原始碼]＝讀了本 repo 的程式；[dev 實測]＝dev 上跑過；[推論]＝沒有直接證據。

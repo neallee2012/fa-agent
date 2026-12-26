@@ -3,8 +3,8 @@
 # Entra authentication sits in front, so the process only serves signed-in, assigned users.
 FROM python:3.11.14-slim-bookworm
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
-# Every journal write copies the whole archive on some request thread, and glibc keeps freed memory per thread arena;
-# with the default arena count a local replay outgrew 512 MB, with two it did not (docs/progress.md 2026-12-26).
+# Journal writes run on many request threads, and glibc keeps freed memory per thread arena; with the default arena
+# count a local replay of whole-archive writes outgrew 512 MB, with two it did not (docs/progress.md 2026-12-26).
 ENV MALLOC_ARENA_MAX=2
 WORKDIR /app
 COPY requirements.txt requirements-behavior.txt ./

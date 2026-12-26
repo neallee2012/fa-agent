@@ -33,6 +33,7 @@ from .native_binding import (
     INCOMPATIBLE_STATE_PROFILE, SUPPORTED_STATE_PROFILES, NativeBindingUpgrade, SessionGuard, _storable,
     binding_store, idle_upgrade_enabled, session_guard_enforced,
 )
+from .sdk_pin import KNOWN_RELEASES
 
 
 class _RetiredSession(Problem):
@@ -433,8 +434,8 @@ def _native_profile(client, *, floor=False):
                       "the selected Hosted version could not be read") from None
     definition = version.definition
     environment = definition.get("environment_variables") if definition is not None else None
-    from .native_deploy_gate import definition_release, release_known
-    if isinstance(environment, dict) and not release_known(definition_release({"environment_variables": environment})):
+    from .native_deploy_gate import definition_release, reads_all
+    if isinstance(environment, dict) and not reads_all([definition_release({"environment_variables": environment})]):
         # Guard B: not readable yet (decides nothing), never incompatible: a newer API reads it again
         raise Problem(503, "NATIVE_BOOTSTRAP_SOURCE_UNAVAILABLE", "the version runs an SDK release this API does not know",
                       sdk_release_unknown=True)
@@ -453,8 +454,8 @@ def _require_native_version(client):
         raise Problem(409, "NATIVE_TURNS_DISABLED", "the selected build version must explicitly enable native turns")
 
 
-# ADR-0009 §3 (c) Guard A: the reason a cut gives for a target older than the SID (in place of a target's profile).
-OLDER_SDK_RELEASE = "older-sdk-release"
+# The reason a cut gives for a target that cannot read what the Agent saved (in place of a target's profile).
+UNREADABLE_SDK_RELEASE = "unreadable-sdk-release"
 
 
 def _release_of(runtime, target, version):
@@ -470,20 +471,24 @@ def release_unknown(error):
     return isinstance(error, Problem) and error.body["error"].get("sdk_release_unknown") is True
 
 
-def _older_than_sid(runtime, target, version, row):
-    """Guard A: ``version`` runs an older SDK or runtime than a version ``row``'s current SID ran. That SID's
-    checkpoints were written by the newer runtime, which the older one refuses one conversation at a time (409, each
-    counted as a crash), so the profile alone no longer keeps an Agent off it. An unreadable release raises the
-    resolver's ``Problem``: each caller decides what not knowing means where it stands."""
-    from .native_deploy_gate import release_older
-    if row is None:
-        return False
-    release = _release_of(runtime, target, version)
-    # shortcut: the SID's created, first-drift and current versions, not every version it ran; a third in-place
-    # drift can hide a newer one, upgrade to a high-water pair on the row (a new field) if that ever happens.
-    ran = [_release_of(runtime, target, item) for item in
-           {row.created_agent_version, row.notice_to_version or row.created_agent_version, row.observed.agent_version}]
-    return release is not None and any(item is not None and release_older(release, item) for item in ran)
+def _reads_of(runtime, target, version):
+    """Every pair whose saved state ``version``'s image reads (``HostedVersions.reads``); None as ``_release_of``."""
+    from .behavior_agent_versions import _resolver
+    resolver = _resolver(runtime)
+    return None if resolver is None else resolver.reads(target, version)
+
+
+def _reads_saved(runtime, target, version, row):
+    """ADR-0009 §3 (c): ``version``'s image reads the state ``row``'s Agent saved. If not, it would refuse the Agent's
+    conversations one at a time (409, each counted as a crash), so the profile alone does not keep an Agent off it.
+    An unreadable definition raises the resolver's ``Problem``: each caller decides what not knowing means there."""
+    from .native_deploy_gate import reads_all, referenced_versions, saving_versions
+    reads = None if row is None else _reads_of(runtime, target, version)
+    if reads is None:
+        return True
+    # A target that reads all this build reads needs only the versions the row's last two SIDs ran: the deploy gate checked the rest.
+    ran = referenced_versions(row) if reads_all(KNOWN_RELEASES, reads) else saving_versions(row)
+    return reads_all([_release_of(runtime, target, item) for item in ran], reads)
 
 
 def _latest_version_reader(client, client_id, selected):
@@ -1391,12 +1396,12 @@ class NativeSessions:
 
     def _version_profile(self, client, version, row=None):
         """ADR-0009 §3: the profile ``version``'s definition enables (one ``get_version`` read, only on the drift
-        path), ``INCOMPATIBLE_STATE_PROFILE`` when it enables none or (Guard A) runs an older release than ``row``'s
-        SID did. None: unreadable, which decides nothing (counted as supported, and the row keeps its profile). A Guard B
+        path), ``INCOMPATIBLE_STATE_PROFILE`` when it enables none or cannot read what ``row``'s
+        Agent saved. None: unreadable, which decides nothing (counted as supported, and the row keeps its profile). A Guard B
         refusal (``release_unknown``) raises: the caller must neither call nor record that version."""
         try:
             profile = _native_profile(client.for_target(_target(client.target, agent_version=version)))
-            if profile in SUPPORTED_STATE_PROFILES and _older_than_sid(
+            if profile in SUPPORTED_STATE_PROFILES and not _reads_saved(
                     self.composition.runtime, client.target, version, row):
                 profile = INCOMPATIBLE_STATE_PROFILE
         except Exception as error:  # an unreadable definition decides nothing
@@ -1721,14 +1726,13 @@ class NativeSessions:
             history = getattr(destination, "_binding_row", None)
             if history is None:
                 found = self._binding_row(client.target.agent_id)
-                if found is None:  # an unreadable Table is not "no history": Guard A cannot be checked
+                if found is None:  # an unreadable Table is not "no history"
                     raise Problem(503, "NATIVE_ENVIRONMENT_UNAVAILABLE", "the binding row is not readable; nothing "
                                   "was created")
                 history = found[1]
-            if _older_than_sid(self.composition.runtime, client.target, version, history):
-                # Guard A at the one place a SID is created: the new SID would read the Agent's newer checkpoints.
-                raise Problem(409, "NATIVE_TURNS_DISABLED", "the selected version runs an older SDK/runtime release "
-                              "than this Agent's session")
+            if not _reads_saved(self.composition.runtime, client.target, version, history):
+                # The one place a SID is created: the new SID would have to read the Agent's checkpoints.
+                raise Problem(409, "NATIVE_TURNS_DISABLED", "the selected version cannot read what this Agent saved")
             if destination.target.session_id in self.environment_creates:
                 raise Problem(503, "NATIVE_ENVIRONMENT_UNKNOWN", "the original version session create is unconfirmed")
 
@@ -2688,11 +2692,11 @@ class NativeSessions:
         if profile not in SUPPORTED_STATE_PROFILES:
             return "target_incompatible", profile, None
         try:
-            older = _older_than_sid(self.composition.runtime, client.target, selected, row)
+            readable = _reads_saved(self.composition.runtime, client.target, selected, row)
         except Problem as error:
             return "target_unread", error.body["error"]["code"], None
-        if older:
-            return "target_incompatible", OLDER_SDK_RELEASE, None
+        if not readable:
+            return "target_incompatible", UNREADABLE_SDK_RELEASE, None
         if self.idle_upgrade:
             self._record_due(row, selected)  # U0 held: target compatible, compatible source active, not vetoed
             return self._health_wait(row, selected)  # before any destination is created or woken
@@ -3851,15 +3855,15 @@ class NativeSessions:
         if resolver is None:
             return row  # an offline harness: ``_row_profile``'s send-profile stand-in is no definition read
         if row.state_profile == INCOMPATIBLE_STATE_PROFILE and not row.profile_unread:
-            # Written from a definition read of this very version (a definition never changes); Guard A's verdict
+            # Written from a definition read of this very version (a definition never changes); ``_reads_saved``
             # needs the SID's earlier versions, which the row no longer names once it drifted again.
             return row
         version = row.observed.agent_version
         try:
             profile = resolver.profile(client.target, version)
-            if profile in SUPPORTED_STATE_PROFILES and _older_than_sid(
+            if profile in SUPPORTED_STATE_PROFILES and not _reads_saved(
                     self.composition.runtime, client.target, version, row):
-                profile = INCOMPATIBLE_STATE_PROFILE  # Guard A: a drift onto an older release stays off the SID
+                profile = INCOMPATIBLE_STATE_PROFILE  # a drift onto an image that cannot read it stays off the SID
         except Exception as error:  # still unreadable: the next attempt reads again
             code = error.body["error"]["code"] if isinstance(error, Problem) else type(error).__name__
             logging.getLogger(__name__).warning("NATIVE_BINDING_PROFILE_UNREAD code=%s version=%s", code, version)

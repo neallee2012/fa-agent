@@ -2235,7 +2235,8 @@ class Question(Asked):
     question: Annotated[str, Field(min_length=1, max_length=QUESTION_CHARS)]
     choices: Annotated[list[Annotated[str, Field(min_length=1, max_length=CHOICE_CHARS)]],
                        Field(max_length=MAX_CHOICES)]
-    minutes_left: Annotated[int, Field(ge=1, le=60)]
+    # None: a question about unattended work that no turn waits on (ADR-0029), so its card names no deadline.
+    minutes_left: Annotated[int, Field(ge=1, le=60)] | None = None
 
     @model_validator(mode="after")
     def _can_be_answered(self):

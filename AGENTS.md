@@ -25,11 +25,11 @@ FA 是單一組織、多 Team 的代管 AI 助理平台（Foundry Hosted Agents�
 
 ## 批准、費用與 Git
 
-發送訊息、計費執行、部署、建立或更新雲端資源／設定、改雲端權限、刪除資料／資源、改排程、發布 release、commit、push 或對外發布 PR 前，先取得涵蓋目標與後果的明確批准。部署及雲端資源／設定寫入即使不增加費用，也在此範圍內。純本機閱讀或文件修改不自動觸發這些操作；規格確認也不是執行批准。staging 部署每次都需 Neal 核准（2026-10-04 起）；2026-10-05 起，開發 PR 合併後先在 dev 完整測試，再由總協調開 release PR（改 `deploy/stage/release.json`），附變更清單和 dev 測試報告，由 Neal 決定是否合併（2026-10-06 起不做退版演練、不附退版方式），合併才部署 stage；目前「prod」就是指 stage release（見 [ADR-0008](docs/adr/0008-environment-tiers-staging-cicd.md#2-部署規則)）。**只有 stage release PR** 要附 dev 測試報告、由 Neal 決定；開發、修正和文件 PR 照原本流程，兩軸 review 清零且 GitHub 顯示 CLEAN 後由該工作階段自己合併，不需要 Neal 逐一核准，也不用附 dev 報告（Neal 2026-10-05 08:16）。dev（`faexample`）與其他環境照舊。
+發送訊息、計費執行、部署、建立或更新雲端資源／設定、改雲端權限、刪除資料／資源、改排程、發布 release、commit、push 或對外發布 PR 前，先取得涵蓋目標與後果的明確批准。部署及雲端資源／設定寫入即使不增加費用，也在此範圍內。純本機閱讀或文件修改不自動觸發這些操作；規格確認也不是執行批准。staging 部署：開發 PR 合併後先在 dev 完整測試，再開 release PR（改 `deploy/stage/release.json`），附變更清單和 dev 測試報告，合併才部署 stage。**2026-12-26 起，四個條件都符合就由總協調直接合併，事後通知 Neal：dev 測過、審查清零、能退版、不動權限和資料；** PR 逐項寫依據，任一項不符合或不確定，就先由 Neal 決定。手動觸發部署、stage relay 更新、改監看或權限、刪除，照舊每次先問；目前「prod」就是指 stage release（見 [ADR-0008](docs/adr/0008-environment-tiers-staging-cicd.md#2-部署規則)）。**只有 stage release PR** 要附 dev 測試報告和這四個條件；開發、修正和文件 PR 照原本流程，兩軸 review 清零且 GitHub 顯示 CLEAN 後由該工作階段自己合併，不需要 Neal 逐一核准，也不用附 dev 報告（Neal 2026-10-05 08:16）。dev（`faexample`）與其他環境照舊。
 
 依當前有效政策處理費用與執行範圍，不把歷史 POC 的金額、短窗口或次數上限套成永久產品限制。`budget_enforced=false` 仍須保存用量與未決請求，不代表免費、不受供應商限制或允許清零帳本。
 
-使用目前的 feature branch／worktree，保留他人的修改。取得提交與推送批准後以 feature branch＋PR 交付；不直接推 `main`；PR 只依本節第一段的規則合併（stage release PR 由 Neal 決定，其他 PR 兩軸 review 清零後由該工作階段合併）。CI、hooks、required checks 以實際配置為準，尚未接線的檢查不能寫成已強制執行。
+使用目前的 feature branch／worktree，保留他人的修改。取得提交與推送批准後以 feature branch＋PR 交付；不直接推 `main`；PR 只依本節第一段的規則合併（stage release PR 依四個條件，其他 PR 兩軸 review 清零後由該工作階段合併）。CI、hooks、required checks 以實際配置為準，尚未接線的檢查不能寫成已強制執行。
 
 Harness 管理的 instructions、hooks、settings 與 skills 維持唯讀；更新走既有 harness 流程，不執行 skill 自帶 updater。
 

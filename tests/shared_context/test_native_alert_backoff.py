@@ -1,6 +1,9 @@
 """#1399: a binding's in-flight alert that keeps failing is retried less and less often by the routine clock."""
 
 import json
+import re
+from pathlib import Path
+
 import pytest
 
 from instruction_flow_helpers import instruction_models  # fixture
@@ -110,6 +113,14 @@ def cap_env(request, monkeypatch):
 def test_the_api_clock_backs_off_up_to_the_cap_the_environment_sets(cap_env, alert_api, monkeypatch, reads):
     until = reads[-1] + 60
     assert run_stuck(alert_api, monkeypatch, until) == reads
+
+
+def test_the_outage_mail_rule_reads_the_failures_the_clock_logs(alert_api, monkeypatch, caplog):
+    rule = (Path(__file__).parents[2] / "infra/shared-context/outage-email.bicep").read_text(encoding="utf-8")
+    pattern = re.search(r"extract\(@'(FA_ALERT_CLOCK_BACKOFF [^']+)'", rule)[1]
+    run_stuck(alert_api, monkeypatch, until=180)
+    found = [re.search(pattern, line) for line in caplog.messages]
+    assert [int(match[1]) for match in found if match] == [2, 3]  # the rule mails the owner from 3
 
 
 def test_the_cap_setting_defaults_to_900_and_refuses_what_is_out_of_bounds():

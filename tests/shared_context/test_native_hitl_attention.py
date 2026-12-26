@@ -747,3 +747,27 @@ def test_an_index_continuation_on_a_replica_whose_clock_is_behind_still_resumes(
     response = c.client.get(PATH, params={"cursor": first["next_cursor"]}, headers=c.headers(read_only=True))
     assert response.status_code == 200, response.text
     assert len({entry["item"]["item_id"] for entry in first["items"] + response.json()["items"]}) == 2
+
+
+def test_an_owner_ask_is_listed_while_the_clock_keeps_it_and_read_no_more_a_day_after_it_ended(attention):
+    """ADR-0029: no turn waits on it, so neither its turn's end nor a year without an answer takes it off the list;
+    once ended it leaves the scan, and listing it never reads its turn, which would wake the VM."""
+    c = attention
+    service, turn = c.app.state.native_hitl, NativeHitlTurn(
+        agent_id="native-a", conversation_id="cid-one", request_id="rid-alert")
+    assert post(c, "/end", NativeHitlEnd(request_id="end-one", turn=turn), c.agent).status_code == 200
+    qid = service.ask_owner(turn, "a" * 64, "查到原因了，可以結案嗎？", ("同意結案", "繼續查"))
+    assert scanned(c) == {qid} and all("since" in parameters for parameters, _limit in c.queries)
+    question = service.read_question(c.owner, qid).question
+    c.now += timedelta(days=400)
+    service.keep_listed(question)
+    service.keep_listed(question)
+    [entry] = collect(c)
+    assert (entry["item"]["wait"], entry["item"]["question"]["call"]["request_id"]) == ("detached", "rid-alert")
+    assert (entry["origin"]["state"], entry["origin"]["root"]["request_id"]) == ("verified", "rid-alert")
+    assert scanned(c) == {qid}
+    assert all(parameters["start"].startswith(OPEN_START) for parameters, _limit in c.queries)
+    service.end_question(qid)
+    assert scanned(c) == set() and sum(c.returned) == 1
+    c.now += timedelta(days=1, seconds=1)
+    assert scanned(c) == set() and sum(c.returned) == 0
