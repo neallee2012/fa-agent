@@ -57,6 +57,22 @@ def test_profile_names_reach_the_ids_and_the_queries(script):
     assert not re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", SCRIPT.read_text(encoding="utf-8"))
 
 
+def test_the_workbench_is_judged_by_its_share_of_failed_requests(script):
+    # One restart under one open page made 5 errors in 5 minutes and paged Sev1 (2026-12-26).
+    console = script.desired(STAGE)[1]["console"]["signalGroups"]
+    assert [s["name"] for s in console["azureResource"]["signals"]] == ["replicas"]
+    everything, writes = console["azureLogAnalytics"]["signals"]
+    for failed in (everything, writes):
+        assert failed["queryText"].startswith("ContainerAppHTTPLogs\n")
+        assert f"ContainerAppName == '{STAGE['console_app']}'" in failed["queryText"]
+        assert "countif(StatusCode >= 500)" in failed["queryText"]
+        assert "100.0 * failed / total" in failed["queryText"]
+        assert failed["evaluationRules"]["unhealthyRule"]["threshold"] == 50
+        assert failed["evaluationRules"]["degradedRule"]["threshold"] == 5
+    assert "total < 10" in everything["queryText"] and "Method" not in everything["queryText"]
+    assert "total < 5," in writes["queryText"] and "Method !in ('GET'" in writes["queryText"]
+
+
 def test_a_non_stage_profile_is_refused(script):
     with pytest.raises(SystemExit, match="stage profile"):
         script.desired({**STAGE, "environment": "dev"})

@@ -14,7 +14,7 @@ from .errors import Problem
 from .behavior_sdk_state import (
     AUTO_PROFILE, SdkState, CheckpointProfile, CompactionExecution, DIAG_CODEC, DIAG_CODECS,
     RESPONSES_CODEC, RESPONSES_DIAG_CODEC, NativeCheckpointTurn, NativeCompactionExecution,
-    checked_path, validate_provider_checkpoint,
+    STATE_OVER_BOUND, checked_path, validate_provider_checkpoint,
 )
 from .behavior_checkpoint_privacy import checkpoint_events, checkpoint_files
 
@@ -95,6 +95,7 @@ class SdkSessionFiles(SessionFsProvider):
         for name in self.files:
             self._parents(name)
         self.failed = False
+        self.full = False  # a write or the final save passed the byte bound, so the turn failed (NATIVE_STATE_FULL)
         self.frozen = False
         self._forbidden_values = set()
         # tool_call_id -> [reserved bytes, None] while an approved large call runs, then [reserved, its estimated
@@ -257,7 +258,9 @@ class SdkSessionFiles(SessionFsProvider):
                     if any(e["type"].startswith("session.compaction") and e.get("id") not in prior
                            for e in events_from(state.files)):
                         unverified()
-        except (ValueError, TypeError):
+        except (ValueError, TypeError) as error:
+            # Files within the bound can still pass it once saved as JSON: text gains escapes (13-29% measured).
+            self.full = STATE_OVER_BOUND in str(error)
             raise Problem(409, "SDK_STATE_INCOMPLETE", "complete SDK filesystem state is unavailable") from None
         self.frozen = freeze
         return state
@@ -387,7 +390,7 @@ class SdkSessionFiles(SessionFsProvider):
             self.failed = True
             raise ValueError("SDK file is not valid UTF-8 text") from None
         if total > MAX_BACKUP_BYTES:
-            self.failed = True
+            self.failed = self.full = True
             raise ValueError("SDK filesystem exceeds the backup byte bound")
         self._parents(name)
         previous = self.files.get(name, "")

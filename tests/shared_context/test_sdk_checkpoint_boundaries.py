@@ -150,3 +150,30 @@ def test_existing_windows_checkpoint_profile_serialization_is_unchanged():
     assert CheckpointProfile.model_validate_json(original).model_dump_json() == original
     with pytest.raises(ValueError):
         CheckpointProfile(platform="linux-arm64")
+
+
+@pytest.mark.parametrize("bound", ["write", "save"])
+def test_only_a_state_past_its_bound_is_marked_full(bound, monkeypatch):
+    def files():
+        fs = SdkSessionFiles("full-test")
+        event = json.dumps({"id": "start", "type": "session.start", "data": {"sessionId": "full-test"}}) + "\n"
+        asyncio.run(fs.write_file("/session-state/workspace.yaml", "id: full-test\n"))
+        asyncio.run(fs.write_file("/session-state/events.jsonl", event))
+        return fs
+
+    fits, over, broken = files(), files(), files()
+    fits.snapshot()
+    broken.files.pop("events.jsonl")
+    with pytest.raises(Problem):
+        broken.snapshot()
+    size = sum(len(text) for text in over.files.values())
+    if bound == "write":
+        monkeypatch.setattr("shared_context.behavior_sdk_files.MAX_BACKUP_BYTES", size)
+        with pytest.raises(ValueError):
+            asyncio.run(over.append_file("/session-state/events.jsonl", "x"))
+    else:  # every write fitted; the JSON it is saved as does not
+        monkeypatch.setattr("shared_context.behavior_sdk_state.MAX_BACKUP_BYTES", size)
+        with pytest.raises(Problem) as refused:
+            over.snapshot()
+        assert refused.value.body["error"]["code"] == "SDK_STATE_INCOMPLETE"
+    assert (fits.full, broken.full, over.full) == (False, False, True)

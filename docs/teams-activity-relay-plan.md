@@ -130,7 +130,7 @@ live lane 跑在 dev，不是雲端 VM。Teams 用戶端只有 Neal 的帳號看
 - [ ] Lane 3. 傳一則訊息後馬上截圖。Save `typing.png`. Pass when 2 秒內看得到輸入中的提示。
 - [ ] Lane 4. 觸發一個需要批准的工具，回覆「允許 代碼」。Save `typed-approval.png`. Pass when 回合繼續並在 Teams 收到最後回覆。
 - [ ] Lane 5. 用 relay 的 activity endpoint 對同一個 `activity.id` 送兩次（回覆送不出去沒關係）。Save `dedupe.png`. Pass when API 只有一個 `tr-` RID 和一個回合。
-- [ ] Lane 6. 回合跑到一半時讓 relay session 消失（刪 session 前先取得 Neal 批准），等回合完成後再傳一則。Save `relay-lost.png`. Pass when 第二則的回覆前面附上「先前的回覆（剛完成）」，內容是第一則的回覆。
+- [ ] Lane 6. 回合跑到一半時讓 relay session 消失（刪 session 前先取得 Neal 批准），等回合完成後再傳一則。Save `relay-lost.png`. Pass when 第二則的回覆前面附上「先前的回覆：」，內容是第一則的回覆。
 - [ ] Lane 7. 由不是主人的帳號傳訊息；dev 沒有第二個帳號時記為 blocked 並說明。Save `non-owner.png`. Pass when 對方收到「這個助理只回應它的主人。」，API 沒有新回合。
 - [ ] Lane 8. 連傳兩則需要約 30 秒的問題。Save `queue.png`. Pass when 兩則回覆都出現，順序和傳送順序一致。
 - [ ] Lane 9. 直接呼叫 head relay 的 activity endpoint，body 的 `from.aadObjectId` 填主人的 oid，呼叫者不是主人；dev 沒有第二個身分時記為 blocked 並說明。Save `forged-sender.png`. Pass when API 回 `refused`，沒有新回合。
@@ -190,7 +190,7 @@ live lane 跑在 dev，不是雲端 VM。Teams 用戶端只有 Neal 的帳號看
 
 - [ ] Lane 1. Regression lane against trunk. 在 trunk（TA1）和 head 各觸發一個需要批准的工具。Save `approval-trunk-head.png`. Pass when trunk 顯示含代碼的文字，head 顯示卡片且文字裡仍有代碼。
 - [ ] Lane 2. 按「允許一次」。Save `allow.png`. Pass when 回合繼續，最後回覆自己出現在 Teams。
-- [ ] Lane 3. 按「拒絕」。Save `deny.png`. Pass when 收到「已拒絕，這一步沒有執行。」。
+- [ ] Lane 3. 按「拒絕」。Save `deny.png`. Pass when 收到「已拒絕，這一步沒有執行。」（2026-12-26 起：卡片改成「⛔ 已拒絕」，回合做完後收到它的回覆，見 [ADR-0020](adr/0020-pending-card-notify.md#deny-result)）。
 - [ ] Lane 4. 同一張卡片連按兩次「允許一次」。Save `double-click.png`. Pass when 只有一個決定寫入，兩次都回同一個結果。
 - [ ] Lane 5. 先在工作台處理，再按 Teams 卡片。Save `already-handled.png`. Pass when 收到「這個項目已處理過。」（2026-12-25 起：選了不同的，說出當時的決定；選了同樣的，第一次按下和在 Teams 決定的一樣，「允許」會接著收到下一張卡或結果，見 [ADR-0020](adr/0020-pending-card-notify.md#held-card)）。
 - [ ] Lane 6. 先允許再按同一張卡的拒絕。Save `opposite.png`. Pass when 收到「這個項目已處理過。」（2026-12-25 起說出當時的決定，見 [ADR-0020](adr/0020-pending-card-notify.md#held-card)），決定沒變。

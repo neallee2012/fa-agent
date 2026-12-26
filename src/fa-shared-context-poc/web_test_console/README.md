@@ -308,6 +308,8 @@ Neal：在「Agent Team 設定 → 批准規則」看不到規則細節，控制
   有處理步驟時，同一則下的摘要列原本仍寫「結果不確定・用了 1 個工具・20 秒」，現在寫「已停止・用了 1 個工具・20 秒」
   （協作還沒確認時是「已停止；和另一位助理的協作還沒確認・…」），工具數和秒數不變。
   其他 `failure_code` 的 unknown 照舊寫「結果還不確定」。
+- **對話存滿**（2026-12-26，CODE/offline，未部署）：`failure_code=NATIVE_STATE_FULL` 時，回覆泡泡說出原因並請主人開新對話（`STATE_FULL_TEXT`），
+  處理摘要寫「對話存的內容太多，沒有做完」；不寫「模型沒有給出回覆」，因為回覆可能已經寫好，只是存不下。
 - **答案存好後才到的停止**（2026-11-03，#1145，CODE/offline，未部署）：Hosted 這時收成 `completed`，回條仍帶 `cancel_requested`。
   頁面照常顯示答案，停止提示改寫「按停止時已經答完，答案照常保存。」，不再寫「已要求停止這次回覆。」。
   這個回合還有沒送出的排隊交辦（`queued_relay` 不是 `accepted`）時，再加「排隊中的交辦因停止沒有送出。」。
@@ -2455,7 +2457,7 @@ stage 網址與部署紀錄見 [progress](../../../docs/progress.md#2026-10-02�
 **部署**：[`infra/web-console/web-console.bicep`](../../../infra/web-console/web-console.bicep) 建立以下資源，AVM 版本與 FA 現用相同。
 
 - UAMI、關閉共用金鑰與公開網路的儲存帳戶（`journal`、`easyauth-tokens` 兩個 container，加 blob private endpoint）、AcrPull。
-- Container App：min 1／max 1（2026-10-07 起常駐，Neal 批准；Bicep 參數 `minReplicas`，預設 1），0.25 vCPU。原本 min 0 時閒置約 5 分鐘會縮到 0，下一則訊息要等工作台重新開機。常駐每月約 USD5.83（West US 3 閒置費率，[計費](https://learn.microsoft.com/azure/container-apps/billing)）。CI 的 console 步驟讀出整份 template 後只換映像與 ENV，scale 會保留。
+- Container App：min 1／max 1（2026-10-07 起常駐，Neal 批准；Bicep 參數 `minReplicas`，預設 1），0.5 vCPU／1 GiB（2026-12-26 起的 Bicep 預設；原本 0.25 vCPU／0.5 GiB，[原因](../../../docs/progress.md#console-memory-1226)）。原本 min 0 時閒置約 5 分鐘會縮到 0，下一則訊息要等工作台重新開機。常駐每月約 USD11.66（West US 3 閒置費率，[計費](https://learn.microsoft.com/azure/container-apps/billing)）。CI 的 console 步驟讀出整份 template 後只換映像與 ENV，scale 和 CPU／記憶體會保留，所以已經在跑的工作台要另外手動加大。
 - 內建認證：用 managed identity 當 federated credential，不需要 client secret；token store 也用 managed identity。
 
 Entra app、指派、同意與 federated credential 用 Microsoft Graph 另外建立。CI 每次部署只換成同 build 的 image 與宣告的 ENV（`ci_deploy.py console`，其餘 template 原樣保留）；設定組改變時才重跑 Bicep。

@@ -34,7 +34,8 @@ from .behavior_assistant_wire import Empty, InstructionTask
 from .behavior_model_direct import DirectCompletions, DirectResponses
 from .behavior_model_direct_probe import SCOPE
 from .behavior_native_turn_wire import (
-    NATIVE_MODEL_OUTPUT_LIMIT, NativeHistory, NativeResult, TurnNumber, material_digest, native_compaction_threshold,
+    NATIVE_MODEL_OUTPUT_LIMIT, NATIVE_STATE_FULL, NativeHistory, NativeResult, TurnNumber, material_digest,
+    native_compaction_threshold,
 )
 from .behavior_sdk_files import SdkSessionFiles, TOOL_OUTPUT_READ_GUIDANCE, TOOL_OUTPUT_READ_REFUSAL
 from .behavior_skill_prompt import assemble_prompt
@@ -347,10 +348,13 @@ async def _settle_recall(recall):
     await asyncio.gather(recall, return_exceptions=True)
 
 
-def native_failure_code(exc, sender):
+def native_failure_code(exc, sender, files=None):
     """The turn's failure code; a definite provider refusal is resendable only if no model output ever reached the runtime."""
     code = exc.body["error"]["code"] if isinstance(exc, Problem) else "NATIVE_TURN_UNKNOWN"
-    if code not in {"NATIVE_TURN_UNKNOWN", "ASSISTANT_MODEL_OUTCOME_UNKNOWN"}:
+    unknown = {"NATIVE_TURN_UNKNOWN", "ASSISTANT_MODEL_OUTCOME_UNKNOWN"}
+    if files is not None and files.full and code in unknown | {"SDK_STATE_INCOMPLETE"}:
+        return NATIVE_STATE_FULL
+    if code not in unknown:
         return code
     # Read after the runtime ended: another request of this turn (e.g. background compaction) may have delivered later.
     if getattr(sender, "refused_before_output", False) and getattr(sender, "delivered", None) == 0:
@@ -1014,7 +1018,7 @@ class NativeSdkExecutor:
                 return await self._run(receipt, scope, previous, control, instruction, files, assembly,
                                        system_message, tools, peer_tools, group_tools, stack, sender, accounting)
         except Exception as exc:
-            code = native_failure_code(exc, sender)
+            code = native_failure_code(exc, sender, files)
             raise NativeSdkFailure(code, sender.usage(), delegation=_delegation(peer_tools),
                                    assembly=accounting.snapshot()) from None
         finally:
@@ -1102,7 +1106,7 @@ class NativeSdkExecutor:
             outcome = await _outcome(running, abort)
             return await self._save_result(outcome, files, sender, peer_tools, accounting, holder)
         except Exception as exc:
-            code = native_failure_code(exc, sender)
+            code = native_failure_code(exc, sender, files)
             raise NativeSdkFailure(code, sender.usage(), delegation=_delegation(peer_tools),
                                    assembly=accounting.snapshot()) from None
         finally:

@@ -300,11 +300,15 @@ def test_console_overlay_over_a_first_install_replaces_each_flag_once(monkeypatc
             patched.append(body)
         return {"properties": {"latestRevisionName": "offline-console--offline",
                                "template": {"containers": [{"name": "console", "image": "old:image",
-                                                           "env": original, "resources": {}}]}}}
+                                                           "env": original,
+                                                           "resources": {"cpu": 0.5, "memory": "1Gi",
+                                                                         "ephemeralStorage": "2Gi"}}]}}}
 
     monkeypatch.setattr(module, "rest", rest)
     module._update_container("containerApps", "offline-console", "new:image", "offline",
                              environment_overrides={"FA_NATIVE_HITL_ENABLED": "1"})
+    # A release never puts a resized app back to its old size.
+    assert patched[0]["properties"]["template"]["containers"][0]["resources"] == {"cpu": 0.5, "memory": "1Gi"}
     assert patched[0]["properties"]["template"]["containers"][0]["env"] == [
         {"name": "FA_NATIVE_HITL_ENABLED", "value": "1"}, {"name": "FA_CONSOLE_PREWARM", "value": "1"}]
 

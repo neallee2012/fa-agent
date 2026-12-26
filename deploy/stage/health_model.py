@@ -6,8 +6,8 @@ stage RG, rg-fa-aksmcp-stage and the Foundry account, Monitoring Reader on log-f
 2026-12-16 for the assignments Neal approved).
 
 Container Registry, the Container Apps environment and Bot Service report no Resource Health signal (they stayed
-Unknown on 2026-12-16), so they are not in the model. The http-5xx signals read Unknown until a 5xx exists in the
-window: Azure Monitor returns no series for a dimension value it has never seen.
+Unknown on 2026-12-16), so they are not in the model. The API's http-5xx signal reads Unknown until a 5xx exists in
+the window: Azure Monitor returns no series for a dimension value it has never seen.
 
 usage: python deploy/stage/health_model.py --config deploy/stage/stage.json plan|apply|verify|status [--prune]
   plan    print the table, no Azure call
@@ -74,7 +74,7 @@ def azure_resource(resource_id, *signals):
     return {"azureResource": group}
 
 
-def container_app(resource_id, with_5xx):
+def container_app(resource_id, with_5xx=False):
     signals = [metric("replicas", APP, "Replicas", "Maximum", "LessThan", 1)]
     if with_5xx:
         signals.append(metric("http-5xx", APP, "Requests", "Total", "GreaterThanOrEqual", 5, 1,
@@ -88,6 +88,13 @@ def failed_pct(requests, window):
 | where TimeGenerated > ago({window}) and {requests}
 | summarize total = count(), failed = countif(Success == false)
 | project failed_pct = iff(total < 5, 0.0, 100.0 * failed / total)"""
+
+
+def console_failed_pct(app, floor, only=""):
+    return f"""ContainerAppHTTPLogs
+| where TimeGenerated > ago(15m) and ContainerAppName == '{app}'{only}
+| summarize total = count(), failed = countif(StatusCode >= 500)
+| project failed_pct = iff(total < {floor}, 0.0, 100.0 * failed / total)"""
 
 
 def api_tracebacks(api_app):
@@ -118,7 +125,16 @@ def entities(profile):
 
     return {
         "entry": ("使用者入口", MODEL, "Standard", None),
-        "console": (f"工作台 {console}", "entry", "Standard", container_app(f"{stage}/{APP}/{console}", True)),
+        # A share, not a count: one 26 s restart failed five requests of one open page and paged Sev1 (2026-12-26).
+        # Below 10 requests reads 0: one page opened during a restart is about five. Writes are judged apart, because
+        # frequent good reads would hide them.
+        "console": (f"工作台 {console}", "entry", "Standard",
+                    {**container_app(f"{stage}/{APP}/{console}"),
+                     **logs(query("http-failed-pct-15m", console_failed_pct(console, 10),
+                                  "GreaterThanOrEqual", 50, 5, "Percent"),
+                            query("http-write-failed-pct-15m",
+                                  console_failed_pct(console, 5, " and Method !in ('GET', 'HEAD', 'OPTIONS')"),
+                                  "GreaterThanOrEqual", 50, 5, "Percent"))}),
         "api": (f"API {api}", MODEL, "Standard",
                 {**container_app(f"{stage}/{APP}/{api}", True),
                  **logs(query("tracebacks-15m", api_tracebacks(api), "GreaterThanOrEqual", 5, 1, "Count"))}),
@@ -135,11 +151,11 @@ def entities(profile):
         "pubsub": (f"串流 {PUBSUB}", "data", "Standard",
                    azure_resource(f"{stage}/Microsoft.SignalRService/WebPubSub/{PUBSUB}")),
         "connectors": ("連接器", MODEL, "Limited", None),
-        "feed-mcp": (f"Feed MCP {feed}", "connectors", "Standard", container_app(f"{stage}/{APP}/{feed}", False)),
+        "feed-mcp": (f"Feed MCP {feed}", "connectors", "Standard", container_app(f"{stage}/{APP}/{feed}")),
         "aksmcp-read": (f"AKS MCP 讀取 {AKSMCP_APPS[0]}", "connectors", "Standard",
-                        container_app(f"{aksmcp}/{APP}/{AKSMCP_APPS[0]}", False)),
+                        container_app(f"{aksmcp}/{APP}/{AKSMCP_APPS[0]}")),
         "aksmcp-write": (f"AKS MCP 寫入 {AKSMCP_APPS[1]}", "connectors", "Standard",
-                         container_app(f"{aksmcp}/{APP}/{AKSMCP_APPS[1]}", False)),
+                         container_app(f"{aksmcp}/{APP}/{AKSMCP_APPS[1]}")),
         "platform": ("平台基礎", MODEL, "Limited", None),
         "console-storage": ("工作台 Storage", "platform", "Standard", azure_resource(f"{storage}/{CONSOLE_STORAGE}")),
         "backup-storage": ("記憶備份 Storage", "platform", "Standard", azure_resource(f"{storage}/{backup}")),
@@ -170,7 +186,7 @@ def desired(profile):
     # binding is free: the ingress has no cooldown, so a signal flapping at its threshold opens one turn per flip.
     # The owner reads ``description`` in Teams.
     alerts = {"unhealthy": {"severity": "Sev1", "actionGroupIds": [alert_group],
-                            "description": "FA 平台（stage）有重要的部分不正常，助理可能無法回覆，工作台也可能打不開。"}}
+                            "description": "FA 平台（stage）至少有一個重要部分不正常，可能是工作台、助理，或它們背後的服務。實際影響還要查過才知道。"}}
     ents = {MODEL: {"displayName": "FA Agent stage", "impact": "Standard", "signalGroups": worst_of,
                     "alerts": alerts}}
     rels = {}

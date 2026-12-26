@@ -1010,7 +1010,7 @@ the same commands without copying or editing Python scripts.
 `fa-stage-health`；節點、訊號、關係都寫在腳本的表裡，只接受 stage profile。先跑 `verify`：它雙向逐欄比對線上與表，
 `differs` 那幾行是 `apply` 會蓋掉的線上改動，`extra` 那幾行是 `apply --prune` 會刪的東西。`apply` 只建立與覆寫，不刪；加 `--prune` 才刪表外的節點與關係，刪除要另外批准。
 腳本不建角色指派：模型的 system identity 要有監控資源的 Reader 與 `log-fa-stage` 的 Monitoring Reader，訊號才會評估
-（[2026-12-16 紀錄](../docs/progress.md#stage-health-model-1216)）。沒有 5xx 時 `http-5xx` 顯示 Unknown 是預期。
+（[2026-12-16 紀錄](../docs/progress.md#stage-health-model-1216)）。沒有 5xx 時 API 的 `http-5xx` 顯示 Unknown 是預期。
 
 <a id="compat-gate"></a>
 ## 部署前相容閘門（ADR-0009 phase 3b）

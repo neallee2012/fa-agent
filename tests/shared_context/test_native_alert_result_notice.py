@@ -22,7 +22,7 @@ from shared_context.native_hitl_wire import CARD_NOTICE_ENV, RESULT_NOTICE_ENV, 
 from shared_context.native_result_event import ALERT_RESULT_NOTICE_ENV, install_alert_result_notice
 from shared_context.native_result_notice import OPENING_BYTES, ResultNotices, _cut, _size, alert_text, teams_lines
 from shared_context.native_teams_reach import RelayReference, TeamsReach, reach_key
-from shared_context.native_teams_relay import CHAT_PARTITION
+from shared_context.native_teams_relay import CHAT_PARTITION, TEXT
 from test_native_alert_ingress import alert, bind, post, view_of
 from test_native_card_notice_send import Token
 from test_native_result_notice import INVOCATIONS, REFERENCE, WORKBENCH, environ
@@ -203,6 +203,7 @@ def test_a_long_result_without_any_break_sends_only_the_pointer(alerts):
 
 @pytest.mark.parametrize("status,sentence", [
     ({"status": "unknown", "failure_code": "NATIVE_TURN_UNKNOWN"}, FAILED),
+    ({"status": "unknown", "failure_code": "NATIVE_STATE_FULL"}, TEXT["state_full"]),
     ({"status": "busy_refused", "failure_code": "NATIVE_AGENT_BUSY"}, BUSY)])
 def test_a_turn_that_did_not_finish_says_so(alerts, status, sentence):
     case = alerts

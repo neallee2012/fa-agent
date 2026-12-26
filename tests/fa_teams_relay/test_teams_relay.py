@@ -458,7 +458,7 @@ def test_an_api_without_the_resets_route_says_unconfirmed(chat):
     assert case.say("/foundry_new_preview") == UNCONFIRMED and len(case.fake.posts) == 1
 
 
-CAUGHT_UP = "先前的回覆（剛完成）：\n「今天的待辦？」\n三件事。\n\n——\n好。"
+CAUGHT_UP = "先前的回覆：\n「今天的待辦？」\n三件事。\n\n——\n好。"
 RIDS = ["tr-" + "2" * 40, "tr-" + "1" * 40]
 
 
@@ -753,6 +753,13 @@ def test_a_card_decided_while_its_turn_still_runs_shows_decided_at_the_first_pol
     assert [card_lines(update) for update in case.connector.updates] == [
         ["處理中…（代碼 123456）", NO_NEWS], ["✅ 已允許（代碼 123456）"]]
     assert case.connector.at == [1000.0, 1000.0]
+
+
+def test_a_denied_card_shows_it_at_the_first_poll_and_the_turns_reply_comes_as_a_message(chat):
+    case = chat((200, {"state": "running", "text": STILL_RUNNING, "card": "denied"}), decided("denied", "沒有取得截圖。"))
+    assert case.say(None, value=press("deny"), reply_to=CARD_MESSAGE) == "沒有取得截圖。"
+    assert [card_lines(update) for update in case.connector.updates] == [
+        ["處理中…（代碼 123456）", NO_NEWS], ["⛔ 已拒絕（代碼 123456）"]]
 
 
 def test_a_decided_card_that_failed_to_show_while_running_is_shown_again_at_the_end(chat):

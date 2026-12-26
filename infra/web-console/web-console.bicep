@@ -234,7 +234,9 @@ module app 'br/public:avm/res/app/container-app:0.23.0' = {
           '--managed-identity-client-id'
           identity.outputs.clientId
         ]
-        resources: {cpu: json('0.25'), memory: '0.5Gi'}
+        // At 0.5Gi the stage app reached 99% and exited 137 (2026-12-26). Consumption requires 2 GiB per vCPU. The CI console
+        // step keeps the live app's resources, so an existing app is resized by hand, not by a release.
+        resources: {cpu: json('0.5'), memory: '1Gi'}
         env: environmentVariables
         volumeMounts: [{volumeName: 'console-config', mountPath: '/config'}]
         // Probes reach the container directly, without the sign-in headers, so only the port is checked.

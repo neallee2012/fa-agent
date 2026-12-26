@@ -18,7 +18,7 @@ from shared_context.native_hitl_wire import RESULT_NOTICE_ENV, NativeHitlTurn
 from shared_context.native_result_event import install_result_notice_routes
 from shared_context.native_result_notice import MESSAGE_BYTES, ResultNotices, _size, routine_text
 from shared_context.native_teams_reach import NOTIFY_RELAYS_ENV, RelayReference, TeamsReach, reach_key
-from shared_context.native_teams_relay import CHAT_PARTITION
+from shared_context.native_teams_relay import CHAT_PARTITION, TEXT
 from test_native_alert_result_notice import handed_off, hr_rows, texts
 from test_native_card_notice_send import Token
 from test_native_result_notice import INVOCATIONS, REFERENCE, WORKBENCH, environ
@@ -35,6 +35,7 @@ SENT = "昨晚有 2 個錯誤。\n\n先看排程。"
 MESSAGE = "Read the original work."
 FAILED = ("助理中途停了，這次沒有做完，也不會自動補做。要補做，請在這裡寫出要做什麼；做到哪裡，請到工作台看。\n\n工作台："
           + WORKBENCH)
+STATE_FULL = TEXT["state_full"] + "\n\n工作台：" + WORKBENCH
 BUSY = "助理當時正忙，這次沒有執行，也不會自動補做。要補做，請在這裡寫出要做什麼。\n\n工作台：" + WORKBENCH
 TEAMS_MESSAGE = "tr-" + "a" * 40
 
@@ -205,6 +206,19 @@ def test_a_schedule_whose_card_hosted_reported_is_worded_as_a_schedule(routines)
     assert texts(case) == [wording(due, SENT)]
 
 
+def test_the_card_path_names_a_full_conversation(routines):
+    case = routines
+    due, rid = started(case)
+    record = case.remote.records[rid] = case.remote.records[rid].model_copy(
+        update={"status": "unknown", "failure_code": "NATIVE_STATE_FULL"})
+    events = case.clock.service.results
+    _, attempt = case.notices.claim(rid, case.c.h.time, (case.agent_id, RELAY))
+    _, owner = events.turns(case.agent_id)
+    events.deliver(owner, NativeHitlTurn(agent_id=case.agent_id, conversation_id=record.conversation_id,
+                                         request_id=rid), attempt)
+    assert texts(case) == [wording(due, STATE_FULL)]
+
+
 def test_a_teams_allow_holding_the_result_keeps_the_occurrence_until_its_reply_is_acknowledged(routines):
     case = routines
     _, rid = started(case)
@@ -235,6 +249,7 @@ def test_a_recovered_turn_waits_for_its_continuation_and_sends_that_result_once(
 
 @pytest.mark.parametrize("status,sentence", [
     ({"status": "unknown", "failure_code": "NATIVE_TURN_UNKNOWN"}, FAILED),
+    ({"status": "unknown", "failure_code": "NATIVE_STATE_FULL"}, STATE_FULL),
     ({"status": "busy_refused", "failure_code": "NATIVE_AGENT_BUSY"}, BUSY)])
 def test_a_turn_that_did_not_finish_says_so(routines, status, sentence):
     case = routines

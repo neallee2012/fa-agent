@@ -260,11 +260,7 @@ def test_mcp_refusal_from_a_human_stands_without_operations(harness):
     ({"tool_name": "other"}, ALLOWLIST),
     ({"tool_call_id": ""}, ALLOWLIST),
     ({"managed_approval_required": True}, ALLOWLIST),
-    ({"args": {"fullPage": True}}, m2_copilot.FULL_PAGE_FEEDBACK),
-    ({"args": {"filename": "a/b.png"}}, m2_copilot.FILENAME_FEEDBACK),
-    ({"args": {"filename": "a\\b.png"}}, m2_copilot.FILENAME_FEEDBACK),
-    ({"args": {"filename": ".."}}, m2_copilot.FILENAME_FEEDBACK),
-], ids=["not-allowlisted", "no-call-id", "managed-approval", "full-page", "slash", "backslash", "dots"])
+], ids=["not-allowlisted", "no-call-id", "managed-approval"])
 def test_mcp_call_failing_a_fixed_check_is_refused_with_its_own_feedback(harness, request_changes, feedback):
     hitl = Hitl()
     decision, _ = harness.run(permission(mcp_request(**request_changes)), native_hitl=hitl)
@@ -272,19 +268,58 @@ def test_mcp_call_failing_a_fixed_check_is_refused_with_its_own_feedback(harness
     assert hitl.asked == 0
 
 
+def pre_tool(**changes):
+    async def scenario(options):
+        return await options["hooks"]["on_pre_tool_use"](
+            {"sessionId": SID, "toolName": "srv-shot", "toolCallId": "call-1", "toolArgs": {}, **changes},
+            {"session_id": SID})
+    return scenario
+
+
+@pytest.mark.parametrize("changes, room, feedback", [
+    ({"toolArgs": {"fullPage": True}}, "reserved", m2_copilot.FULL_PAGE_FEEDBACK),
+    ({"toolArgs": {"filename": "a/b.png"}}, "reserved", m2_copilot.FILENAME_FEEDBACK),
+    ({"toolArgs": {"filename": "a\\b.png"}}, "reserved", m2_copilot.FILENAME_FEEDBACK),
+    ({"toolArgs": {"filename": ".."}}, "reserved", m2_copilot.FILENAME_FEEDBACK),
+    ({"toolCallId": None}, "reserved", ALLOWLIST),
+    ({}, "busy", m2_copilot.PARALLEL_FEEDBACK),
+    ({}, "full", m2_copilot.STATE_FULL_FEEDBACK),
+], ids=["full-page", "slash", "backslash", "dots", "no-call-id", "busy", "full"])
+@pytest.mark.parametrize("reviewers", [dict, lambda: {"native_operations": Operations()}], ids=["alone", "operations"])
+def test_mcp_call_is_refused_before_it_runs_without_a_permission_request(harness, changes, room, feedback, reviewers):
+    files = session_files(session_id=SID)
+    files.reserve_large_result.return_value = room
+    decision, _ = harness.run(pre_tool(**changes), session_files=files, **reviewers())
+    assert decision == {"permissionDecision": "deny", "permissionDecisionReason": feedback}
+
+
+def test_the_pre_tool_hook_reserves_room_once_and_leaves_other_tools_alone(harness):
+    files = session_files(session_id=SID)
+    files.reserve_large_result.return_value = "reserved"
+
+    async def scenario(options):
+        shot = await pre_tool()(options)
+        await permission(mcp_request())(options)
+        return shot, await pre_tool(toolName="lookup", toolArgs={"fullPage": True})(options)
+
+    decisions, _ = harness.run(scenario, session_files=files)
+    assert decisions == (None, None)
+    files.reserve_large_result.assert_called_once_with("call-1")
+
+
 @pytest.mark.parametrize("room, feedback", [
     ("busy", m2_copilot.PARALLEL_FEEDBACK), ("full", m2_copilot.STATE_FULL_FEEDBACK),
 ])
-@pytest.mark.parametrize("request_", [mcp_request(), custom_request("snap", args={})], ids=["mcp", "custom"])
-def test_call_with_no_state_room_is_refused_with_the_reason(harness, room, feedback, request_):
+def test_image_tool_with_no_state_room_is_refused_with_the_reason(harness, room, feedback):
     files = session_files(session_id=SID)  # sets the per-turn attributes an autospec cannot see
     files.reserve_large_result.return_value = room
     assembly = Assembly()
-    decision, _ = harness.run(permission(request_), session_files=files, native_assembly=assembly)
+    decision, _ = harness.run(permission(custom_request("snap", args={})), session_files=files,
+                              native_assembly=assembly)
     assert_rejected(decision, feedback)
     data = next(item["data"] for item in assembly.seen if item.get("type") == "m2.permission")
     assert data["approved"] is False
-    assert (data["checks"]["state_room"] if request_.kind == "mcp" else data["state_room"]) == room
+    assert data["state_room"] == room
 
 
 def test_custom_tool_with_bad_arguments_is_refused_and_reported(harness):

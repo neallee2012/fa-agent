@@ -1416,16 +1416,8 @@ def _tool_failure_log(public_code, schema_error, error):
     return None, (public_code or "TOOL_ARGUMENTS_INVALID") if schema_error else "TOOL_INVOCATION_INVALID"
 
 
-def _mcp_refusal_feedback(checks):
-    if checks["allowlisted"] and not checks["bounded_result"]:
-        return FULL_PAGE_FEEDBACK
-    if checks["allowlisted"] and not checks["plain_filename"]:
-        return FILENAME_FEEDBACK
-    if checks.get("state_room") == "busy":
-        return PARALLEL_FEEDBACK
-    if checks.get("state_room") == "full":
-        return STATE_FULL_FEEDBACK
-    return "Only the captured organization MCP tools are allowed"
+MCP_FEEDBACK = "Only the captured organization MCP tools are allowed"
+_ROOM_FEEDBACK = {"reserved": None, "busy": PARALLEL_FEEDBACK, "full": STATE_FULL_FEEDBACK}
 
 
 def _plain_filename(args):
@@ -1620,17 +1612,34 @@ class _TurnHandlers:
         }})
         return ToolResult(result_type="failure", error=safe_error, text_result_for_llm=safe_error)
 
+    def mcp_refusal(self, data):
+        """Why this MCP call may not run, or None once room for its result is reserved.
+
+        Asked in the pre-tool hook, not in ``permission``: the runtime asks no permission for a tool its server
+        marks ``readOnlyHint``, as Playwright marks its screenshot, snapshot and wait_for (stage 2026-12-26).
+        Screenshots and browser results stay in the SDK history; near the state bound they are refused before they
+        run, so the turn can still answer and be saved instead of failing on the SDK write."""
+        turn, name = self.turn, data.get("toolName")
+        session, files = turn.capability_session, turn.session_files
+        if name not in session.mcp_tools or data.get("sessionId") != turn.sdk_session_id:
+            return None
+        call_id, args = data.get("toolCallId"), data.get("toolArgs")
+        if not call_id:
+            return MCP_FEEDBACK
+        if isinstance(args, dict) and args.get("fullPage") is True:
+            return FULL_PAGE_FEEDBACK
+        if not _plain_filename(args):
+            return FILENAME_FEEDBACK
+        return None if files is None else _ROOM_FEEDBACK[files.reserve_large_result(call_id)]
+
     def _mcp_checks(self, request, invocation):
         session = self.turn.capability_session
-        args = getattr(request, "args", None)
         return {
             "session_matches": invocation.get("session_id") == self.turn.sdk_session_id,
             "has_tool_call_id": bool(getattr(request, "tool_call_id", None)),
             "managed_approval_required": bool(getattr(request, "managed_approval_required", False)),
             "allowlisted": session is not None
             and (getattr(request, "server_name", None), getattr(request, "tool_name", None)) in session.permitted_mcp,
-            "bounded_result": not (isinstance(args, dict) and args.get("fullPage") is True),
-            "plain_filename": _plain_filename(args),
         }
 
     def _mcp_decision(self, request, checks, approved, feedback):
@@ -1688,19 +1697,10 @@ class _TurnHandlers:
         return self._mcp_decision(request, checks, permitted, feedback)
 
     def _mcp_permission(self, request, invocation):
-        # Screenshots and browser results stay in the SDK history; near the state bound they are refused before
-        # they run, so the turn can still answer and be saved instead of failing on the SDK write. Room is
-        # reserved last, only for a call every other check already allows.
         checks = self._mcp_checks(request, invocation)
-        approved = (checks["session_matches"] and checks["has_tool_call_id"]
-                    and not checks["managed_approval_required"] and checks["allowlisted"]
-                    and checks["bounded_result"] and checks["plain_filename"])
-        if approved:
-            files = self.turn.session_files
-            checks["state_room"] = "reserved" if files is None else files.reserve_large_result(request.tool_call_id)
-            approved = checks["state_room"] == "reserved"
-        if not approved:
-            return self._mcp_decision(request, checks, False, _mcp_refusal_feedback(checks))
+        if not (checks["session_matches"] and checks["has_tool_call_id"]
+                and not checks["managed_approval_required"] and checks["allowlisted"]):
+            return self._mcp_decision(request, checks, False, MCP_FEEDBACK)
         return self._current_mcp_decision(request, invocation, checks)
 
     def _is_registered_call(self, request, invocation):
@@ -1840,19 +1840,29 @@ def _runtime_env(prepared):
     return env
 
 
-def _turn_hooks(turn, prepared):
+def _turn_hooks(turn, prepared, handlers):
     hooks = {}
     if prepared.delegation_enabled:
         hooks = {"on_pre_tool_use": turn.delegation_runtime.pre_tool, "on_post_tool_use": turn.delegation_runtime.post_tool}
     operations = turn.native_operations
-    if operations is None:
+    if operations is not None:
+        original_pre = hooks.get("on_pre_tool_use")
+
+        async def operation_pre_tool(data, context):
+            return await operations.pre_tool(data, context, original_pre)
+
+        hooks["on_pre_tool_use"] = operation_pre_tool
+    if turn.capability_session is None or not turn.capability_session.mcp_tools:
         return hooks
-    original_pre = hooks.get("on_pre_tool_use")
+    other_pre = hooks.get("on_pre_tool_use")
 
-    async def operation_pre_tool(data, context):
-        return await operations.pre_tool(data, context, original_pre)
+    async def mcp_pre_tool(data, context):
+        feedback = handlers.mcp_refusal(data)
+        if feedback is not None:
+            return {"permissionDecision": "deny", "permissionDecisionReason": feedback}
+        return None if other_pre is None else await other_pre(data, context)
 
-    return {**hooks, "on_pre_tool_use": operation_pre_tool}
+    return {**hooks, "on_pre_tool_use": mcp_pre_tool}
 
 
 def _turn_digest(turn, prepared, hooks):
@@ -1936,7 +1946,7 @@ class _SdkWiring:
 
 
 async def _wire_sdk(turn, prepared, handlers):
-    hooks = _turn_hooks(turn, prepared)
+    hooks = _turn_hooks(turn, prepared, handlers)
     live, from_live_files = await _bind_resident(turn, prepared, hooks)
     sdk = handlers if live is None else live
     return _SdkWiring(handlers, sdk, live, from_live_files, hooks, _sdk_tools(prepared, sdk.invoke),

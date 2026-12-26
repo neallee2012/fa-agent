@@ -1,8 +1,11 @@
 """Offline stdio stand-in for the preinstalled Playwright MCP (same tool names); no browser or network."""
 
 from mcp.server.fastmcp import FastMCP, Image
+from mcp.types import ToolAnnotations
 
 server = FastMCP("fake-playwright")
+# @playwright/mcp 0.0.82 marks these three read-only, and runtime 1.0.112 then never asks for permission.
+READ_ONLY = ToolAnnotations(readOnlyHint=True)
 
 
 @server.tool(description="Navigate to a URL.")
@@ -20,12 +23,12 @@ def browser_navigate(url: str) -> str:
     return "navigated:" + url
 
 
-@server.tool(description="Page snapshot.")
+@server.tool(description="Page snapshot.", annotations=READ_ONLY)
 def browser_snapshot() -> str:
     return "- heading \"FA offline page\" [ref=e1]"
 
 
-@server.tool(description="Take a screenshot.")
+@server.tool(description="Take a screenshot.", annotations=READ_ONLY)
 def browser_take_screenshot(fullPage: bool = False, filename: str | None = None):
     import os
     import random
@@ -75,7 +78,7 @@ def browser_select_option(target: str, values: list[str]) -> str:
     return "selected"
 
 
-@server.tool(description="Wait for.")
+@server.tool(description="Wait for.", annotations=READ_ONLY)
 def browser_wait_for(time: float = 0) -> str:
     return "waited"
 

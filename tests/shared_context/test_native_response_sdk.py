@@ -524,6 +524,44 @@ def test_an_answer_that_never_ends_stops_at_the_cap_and_the_turn_says_so(
     assert stopped.usage.usage[0].measured_requests == 2  # the cut answer's tokens still count
 
 
+@pytest.mark.parametrize("bound", ["behavior_sdk_files", "behavior_sdk_state"], ids=["write", "save"])
+def test_a_turn_that_outgrows_the_saved_state_says_so_and_the_conversation_goes_on(
+        local_env, monkeypatch, runtime_path, bound):
+    from test_instruction_responses_native import response_bytes
+
+    root = _offline_responses(monkeypatch, f"state-full-{bound[-5:]}")
+    sent = []
+
+    def provider(request):
+        sent.append(json.loads(request.content))
+        if len(sent) == 2:  # after rid-2 restored its state: no room is left for what it adds
+            patch.setattr(f"shared_context.{bound}.MAX_BACKUP_BYTES", 1000)
+        return httpx.Response(200, request=request, headers={"content-type": "text/event-stream"},
+                              content=response_bytes(len(sent)))
+
+    executor = NativeSdkExecutor(root=root / "native", runtime_path=runtime_path, api_url="https://api.offline.invalid",
+                                 model_url=MODEL_ROOT, token_provider=lambda: "OFFLINE-model-token",
+                                 model_transport=httpx.MockTransport(provider))
+    runtime = NativeTurnRuntime(IDENTITY, executor, preflight=executor.preflight)
+    executor.reader = runtime
+    journal = root / "journal"
+    journal.mkdir()
+    with TestClient(build_responses_host(runtime, journal, {})) as client:
+        harness = ResponsesHarness(runtime, SimpleNamespace(controls={}), client, {})
+
+        def turn(rid, conversation, status, words="Hello."):
+            assert harness.invoke(_model_request(rid, conversation, words, "OFFLINE-model")).status_code == 202
+            harness.respond(harness.call(runtime.read, rid), stream=True)
+            return harness.wait(rid, status)
+
+        first = turn("rid-1", None, "completed")
+        with monkeypatch.context() as patch:
+            full = turn("rid-2", first.conversation_id, "unknown", "Second message")
+        after = turn("rid-3", first.conversation_id, "completed")
+    assert full.failure_code == "NATIVE_STATE_FULL"
+    assert after.conversation_id == first.conversation_id and "Second message" not in json.dumps(sent[-1])
+
+
 def test_a_turn_whose_model_ends_with_no_text_is_not_saved_as_a_completed_empty_reply(
         local_env, monkeypatch, runtime_path):
     from test_instruction_responses_native import response_bytes

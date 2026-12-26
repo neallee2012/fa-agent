@@ -18,7 +18,7 @@ from test_conversation_transfer_startup import synthetic_standing_v1
 from instruction_flow_helpers import instruction_models
 from test_m3_auth import jwk_client, signing_key
 
-HEADING = "先前的回覆（剛完成）："
+HEADING = "先前的回覆："
 RUNNING = "助理還在做；做完後，回覆會附在你下一則訊息的回覆前面，也可以先到工作台看。"
 
 
@@ -41,10 +41,10 @@ def chat(relay, monkeypatch):
         texts[rid(activity, chat)] = text
         complete(env, rid(activity, chat), text)
 
-    def fail(activity, chat="conv_teams_a"):
+    def fail(activity, chat="conv_teams_a", code="NATIVE_TURN_UNKNOWN"):
         original = env.case.remote.records[rid(activity, chat)]
         env.case.remote.records[rid(activity, chat)] = NativeReceipt.model_validate(
-            {**original.model_dump(), "status": "unknown", "dispatch": None})
+            {**original.model_dump(), "status": "unknown", "dispatch": None, "failure_code": code})
 
     def later(seconds=LEASE_SECONDS + 100):
         relay.now[0] += seconds
@@ -113,6 +113,15 @@ def test_two_waiting_replies_come_in_the_order_they_were_sent(chat):
     reply = ask(chat, "act-3", "第三件？", "三。")
     assert reply["text"] == (f"{HEADING}\n\n「第一件？」\n\n一。\n\n「第二件？」\n\n（這一則沒有完成，請到工作台查看。）\n\n——\n\n三。")
     assert reply["confirm"] == [rid("act-3"), rid("act-1"), rid("act-2")]
+
+
+def test_an_earlier_turn_the_saved_state_could_not_hold_says_why(chat):
+    from shared_context.native_teams_relay import TEXT
+
+    assert chat.post("act-1", "第一件？").json()["state"] == "running"
+    chat.later()
+    chat.fail("act-1", code="NATIVE_STATE_FULL")
+    assert TEXT["state_full"] in ask(chat, "act-2", "第二件？", "二。")["text"]
 
 
 def test_a_reply_still_running_stays_recorded_and_a_timed_out_message_carries_everything(chat):
@@ -330,9 +339,25 @@ def test_approval_codes_and_a_decision_result_come_before_earlier_replies(chat):
     assert chat.post("act-3", "另一件？").json()["state"] == "running"
     chat.later()
     chat.finish("act-3", "另一件好了。")
+    chat.finish("act-2", "好，我沒有寄。")
     denied = chat.decide("301355", "deny", activity="act-4").json()
-    assert denied == {"state": "done", "text": f"已拒絕，這一步沒有執行。\n\n——\n\n{HEADING}\n\n「另一件？」\n\n另一件好了。",
-                      "confirm": [rid("act-3")], "card": "denied"}
+    assert denied == {"state": "done", "text": f"好，我沒有寄。\n\n——\n\n{HEADING}\n\n「另一件？」\n\n另一件好了。",
+                      "confirm": [rid("act-2"), rid("act-3")], "card": "denied"}
+
+
+def test_a_denied_turn_s_reply_comes_with_the_deny_or_past_the_wait_with_the_next_message(chat):
+    """Neal 2026-12-26: a turn that ended seconds after a deny was shown only with the next message, hours later."""
+    assert chat.post("act-1", "可以給我截圖嗎").json()["state"] == "running"
+    chat.hitl.card("a" * 64, rid("act-1"))
+    assert chat.post("act-1", "可以給我截圖嗎").json()["state"] == "needs_approval"
+    # Shown only when the relay stops waiting: a typed deny has no card to say it on.
+    denied = {"state": "running", "text": f"已拒絕，這一步沒有執行。\n\n{RUNNING}", "card": "denied"}
+    assert chat.decide("301355", "deny", activity="act-2").json() == denied
+    chat.finish("act-1", "沒有取得截圖。")
+    ended = chat.decide("301355", "deny", activity="act-2").json()
+    assert ended == {"state": "done", "text": "沒有取得截圖。", "confirm": [rid("act-1")], "card": "denied"}
+    chat.later()  # The relay had stopped waiting before the turn ended, so it never got (or acknowledged) that reply.
+    assert ask(chat, "act-3", "下一步？", "好。")["text"] == f"{HEADING}\n\n「可以給我截圖嗎」\n\n沒有取得截圖。\n\n——\n\n好。"
 
 
 def test_an_approval_code_carried_into_a_new_conversation_works_there(chat):
@@ -354,7 +379,7 @@ def test_an_approval_code_as_the_first_message_of_a_new_conversation_works(chat)
     rows = sorted(chat.records.data)
     # /foundry_new_preview, then the code at once: no TeamsChat row for this chat yet, still not 「找不到這段對話」.
     denied = chat.decide("301355", "deny", activity="act-2", chat="conv_teams_c").json()
-    assert denied == {"state": "done", "text": "已拒絕，這一步沒有執行。", "card": "denied", "card_only": True}
+    assert denied == {"state": "running", "text": f"已拒絕，這一步沒有執行。\n\n{RUNNING}", "card": "denied"}
     assert len(chat.hitl.submitted) == 1 and sorted(chat.records.data) == rows
 
 
@@ -374,7 +399,7 @@ def test_a_lower_cap_keeps_the_newest_records_instead_of_locking_the_owner_out(c
     assert chat.pending() == []
 
 
-def test_a_record_older_than_a_day_is_not_shown_as_just_finished(chat):
+def test_a_record_older_than_a_day_is_not_shown(chat):
     # E.g. recorded, then the relay was rolled back (no acks) and upgraded again a day later.
     assert chat.post("act-1", "今天的待辦？").json()["state"] == "running"
     chat.finish("act-1", "三件事。")

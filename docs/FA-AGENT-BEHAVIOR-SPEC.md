@@ -3766,6 +3766,12 @@ context/input/output 可空欄位與來源 digest。Digest 綁定版本、select
 審查命令的模型請求有自己的上限與後備，
 不在此列；子代理和對話壓縮的回答也壓到 32,768，但撞到上限不結束主回合。
 
+<a id="state-full"></a>
+**對話存檔放不下（2026-12-26）**：SDK 狀態超過 8 MiB（`MAX_BACKUP_BYTES`）時，這個回合以 `unknown／NATIVE_STATE_FULL`
+結束，不論是中途寫檔就超過，還是回合結束存成 JSON 才超過（文字會多出跳脫字元）；保留上一次完成的 checkpoint，也不自動重跑；同一段對話的下一則訊息從那個 checkpoint 接續，不包含失敗這一輪。工具可能已經執行，
+所以對使用者說「停之前做的動作可能已經生效」，並請他開新對話、把需要的資訊再寫一次。MCP 工具執行前的空間檢查見
+[產品說明](../src/fa-shared-context-poc/README.md)的「截圖會佔對話的保存空間」。
+
 `context_window_tokens` 對應總 context、`max_prompt_tokens` 對應輸入、
 `max_output_tokens` 對應輸出。只映射已知正整數，缺資料不填 0、infinite 或 FA 的旧
 32768／1024；不計算 `input=context-output`，也不強制獨立輸入／輸出 maxima 的和等於

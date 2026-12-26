@@ -29,7 +29,7 @@ A ：（被 B 的回報喚醒，在原對話整理天氣和運動建議給你）
 
 **需要什麼。** 一個 Azure 訂閱，你在上面能建立資源和角色指派（Owner 最簡單）；一個有 Foundry Hosted Agents 的區域，以及你要用的模型 quota；一個 Entra 租用戶：你要能註冊 app，另外要替 Team 主人建立委派授權：hook 先用你的帳號建，被 Entra 拒絕時才寫出檔案交給管理員做（你不是管理員也能部署）；Team 主人的 Entra 帳號。助理用的是你在 Foundry 部署的模型（BYOK），所以不需要 GitHub 帳號或 GitHub Copilot 訂閱。完整條件和步驟見下方「部署到你的 Azure」。
 
-**費用。** 每位助理的 VM 運作時約 US$0.25／小時，閒置回收後不計；常駐的工作台約 US$5.83／月，API 等其他資源另計。作者環境的估算見下方「費用參考」，實際以你的帳單為準。
+**費用。** 每位助理的 VM 運作時約 US$0.25／小時，閒置回收後不計；常駐的工作台約 US$11.66／月，API 等其他資源另計。作者環境的估算見下方「費用參考」，實際以你的帳單為準。
 
 ## 主要功能
 
@@ -123,7 +123,7 @@ azd up
 
 **目前的限制。** 作者在自己的訂閱從頭跑完一次 `azd up`，並在工作台實際使用過。開頭的區域與模型選擇之後也在 eastus2 實跑成功（只選一個模型，部署與設定讀回正確），但那次的工作台驗收還沒做。2026-10-21 又用公開 repo 第 34 版在 westus3 從頭跑一次，前 10 分鐘驗收通過。
 
-**費用參考。** 這些是作者環境的估算，實際以你的帳單為準。每位助理的 VM 運作時約 US$0.25／小時（2 vCPU、4 GiB），閒置回收後不計。常駐的工作台約 US$5.83／月。記憶功能預設開啟，Memory Store（preview）依用量另計。作者的 stage 環境原本估算每月 US$70～190，2026-10-07 起工作台和 feed app 改成常駐，每月約再多 US$11.66。
+**費用參考。** 這些是作者環境的估算，實際以你的帳單為準。每位助理的 VM 運作時約 US$0.25／小時（2 vCPU、4 GiB），閒置回收後不計。常駐的工作台（新裝的是 0.5 vCPU、1 GiB）約 US$11.66／月。以前裝好的環境升級後仍是 0.25 vCPU、0.5 GiB，約 US$5.83／月；要加大，執行 `az containerapp update --name <工作台> --resource-group <資源群組> --cpu 0.5 --memory 1Gi`，工作台會重開一次。記憶功能預設開啟，Memory Store（preview）依用量另計。作者的 stage 環境原本估算每月 US$70～190，2026-10-07 起工作台和 feed app 改成常駐，每月約再多 US$11.66；工作台加到 0.5 vCPU、1 GiB 的話，每月再多約 US$5.83。
 
 **不用了怎麼拆。** `azd down --purge` 會刪掉整個資源群組（連同資料表、備份和記憶，無法復原）和這個環境建的 Entra app，約 30 分鐘。備份鎖還在且沒設 `FA_CONFIRM_DELETE` 時，會先要你輸入環境名稱；確認步驟、沒有終端機時的做法見 [deploy/azd 的「刪除」](deploy/azd/README.md#刪除)。
 
@@ -232,7 +232,7 @@ cd .\src\fa-shared-context-poc
 下面的功能已經有程式，但還沒在每個環境驗收，`azd up` 也不會替你打開。
 
 - **Microsoft Teams connector（經 Work IQ MCP）。** 助理能讀 Teams 的聊天和頻道訊息，也能代你發訊息；發訊息預設每次都要你在批准卡上按允許。已在作者的測試環境用真人走過，`azd up` 建的環境預設關閉。步驟見 [開啟 Teams connector](docs/extending.md#開啟-teams-connector)，驗收到哪裡見 [驗收紀錄](docs/extending.md#connector-acceptance)。
-- **在 Teams 裡和助理對話（Teams relay）。** 在 Teams 直接傳訊息給助理，助理在自己的 VM 跑回合並把回覆送回 Teams；需要批准時按卡片上的「允許」或「拒絕」，輸入 `/foundry_new_preview` 開新對話，都已在作者的測試環境從 Teams 實測。超過約 110 秒才完成的回覆，會附在你下一則訊息的回覆裡（「先前的回覆（剛完成）：」，開了新對話也一樣），通常只附一次；萬一無法確認 relay 收到，寧可之後再附一次也不遺失。用 `azd` 安裝時設 `FA_ENABLE_TEAMS=1` 就會一起建好（見[接上 Teams](deploy/azd/README.md#teams)）。設計、限制和步驟見 [Teams 對話設計](docs/teams-chat-design.md) 與 [relay 說明](src/fa-teams-relay/README.md)，實測紀錄見 progress 的[對話](docs/progress.md#teams-relay-observed-1011)和[按鈕批准](docs/progress.md#teams-routine-dev-1215)。
+- **在 Teams 裡和助理對話（Teams relay）。** 在 Teams 直接傳訊息給助理，助理在自己的 VM 跑回合並把回覆送回 Teams；需要批准時按卡片上的「允許」或「拒絕」，輸入 `/foundry_new_preview` 開新對話，都已在作者的測試環境從 Teams 實測。超過約 280 秒才完成的回覆，會附在你下一則訊息的回覆裡（「先前的回覆：」，開了新對話也一樣），通常只附一次；萬一無法確認 relay 收到，寧可之後再附一次也不遺失。用 `azd` 安裝時設 `FA_ENABLE_TEAMS=1` 就會一起建好（見[接上 Teams](deploy/azd/README.md#teams)）。設計、限制和步驟見 [Teams 對話設計](docs/teams-chat-design.md) 與 [relay 說明](src/fa-teams-relay/README.md)，實測紀錄見 progress 的[對話](docs/progress.md#teams-relay-observed-1011)和[按鈕批准](docs/progress.md#teams-routine-dev-1215)。
 - **GitHub connector。** 還在設計，程式裡沒有。見 [connector 設計](docs/connector-design.md#分階段)。
 
 ## 文件

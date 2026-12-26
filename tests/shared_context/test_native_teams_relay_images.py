@@ -306,11 +306,12 @@ def test_a_decision_reply_keeps_its_confirm_with_the_images(responses_api, signi
     assert reply["confirm"] == [rid("act-1")] and reply["images"] == image_refs([SMALL])
 
 
-def test_a_decision_while_the_turn_runs_or_with_a_deny_reads_no_images(responses_api, signing_key, monkeypatch, hosted):
+def test_a_decision_while_the_turn_runs_reads_no_images(responses_api, signing_key, monkeypatch, hosted):
     relay = case(responses_api, signing_key, monkeypatch)
     assert relay.post().json()["state"] == "running"
     relay.hitl.card("a" * 64, rid("act-1"))
-    assert relay.decide(CODE, "deny").json() == {"state": "done", "text": "已拒絕，這一步沒有執行。", "card": "denied", "card_only": True}
+    denied = relay.decide(CODE, "deny").json()
+    assert (denied["state"], denied["card"]) == ("running", "denied") and "images" not in denied
     assert hosted.asked == []
 
 

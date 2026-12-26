@@ -395,6 +395,10 @@ def test_an_answer_cut_at_its_output_limit_names_the_turn_and_no_request_follows
         asyncio.run(send(sender, body(n=n), **(side[n] if n < 3 else {})))
         codes.append(native_failure_code(RuntimeError("halted"), sender))
     assert codes == ["NATIVE_TURN_UNKNOWN"] * 5 + ["NATIVE_MODEL_OUTPUT_LIMIT"]
+    full = SimpleNamespace(full=True)
+    assert [native_failure_code(error, sender, full) for error in (
+        RuntimeError("halted"), Problem(409, "SDK_STATE_INCOMPLETE", "x"), Problem(409, "NATIVE_TURN_CANCELLED", "x"),
+    )] == ["NATIVE_STATE_FULL", "NATIVE_STATE_FULL", "NATIVE_TURN_CANCELLED"]
     with pytest.raises(Problem) as refused:
         asyncio.run(send(sender, body(n=6)))
     assert refused.value.body["error"]["code"] == "NATIVE_MODEL_OUTPUT_LIMIT" and sender.usage().usage[0].requests == 6

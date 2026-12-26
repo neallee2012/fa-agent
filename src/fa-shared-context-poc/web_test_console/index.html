@@ -4755,8 +4755,13 @@ const stoppedTurn=task=>task?.native_receipt?.failure_code==="NATIVE_TURN_CANCEL
 const NO_REPLY_TEXT="模型這次沒有給出文字回覆。過程中可能已經用了工具，助理不會記得這次的結果；請先確認，再決定要不要再問一次。";
 // NATIVE_MODEL_OUTPUT_LIMIT: the answer reached FA's output cap and was dropped; the calls before it had returned.
 const OUTPUT_LIMIT_TEXT="助理寫回覆時停不下來，系統把它停掉了，所以沒有回覆。停掉之前做完的動作仍然有效；請先看處理過程確認做到哪裡，再決定要不要重來。";
-const noReplyText=task=>({NATIVE_REPLY_EMPTY:NO_REPLY_TEXT,NATIVE_MODEL_OUTPUT_LIMIT:OUTPUT_LIMIT_TEXT})[
+// NATIVE_STATE_FULL: the conversation's saved state could not hold this turn; tools may have run.
+const STATE_FULL_TEXT="這次沒有做完：這段對話存的內容太多，放不下這次的結果。停之前做的動作可能已經生效，請先看處理過程；要繼續，請開新對話，把需要的資訊一起寫上。";
+const noReplyText=task=>({NATIVE_REPLY_EMPTY:NO_REPLY_TEXT,NATIVE_MODEL_OUTPUT_LIMIT:OUTPUT_LIMIT_TEXT,
+  NATIVE_STATE_FULL:STATE_FULL_TEXT})[
   task?.native_receipt?.failure_code];
+// Its reply may have been written and then not fit, so the summary does not say the model gave none.
+const noReplySummary=task=>task.native_receipt.failure_code==="NATIVE_STATE_FULL"?"對話存的內容太多，沒有做完":"模型沒有給出回覆";
 function cancellationMessage(task){
   if(pendingCancellations.has(scopeKey(task?.task_id)))return "正在送出停止請求…";
   if(nativeProfile(task?.state_profile)){
@@ -7121,7 +7126,7 @@ function processingPanel(task){
       refused?"模型拒絕了這次請求":
       // A stopped turn whose collaboration is unconfirmed says both; the note below explains the collaboration.
       phase==="unknown"&&stoppedTurn(task)?(value?.notification_error?"已停止；和另一位助理的協作還沒確認":"已停止"):
-      phase==="unknown"&&noReplyText(task)?"模型沒有給出回覆":
+      phase==="unknown"&&noReplyText(task)?noReplySummary(task):
       value?.notification_error?"和另一位助理的協作還沒確認":
       ["accepted","started"].includes(phase)?(phase==="accepted"&&processingActivity(task,[])==="正在回覆"?
         "正在準備":processingActivity(task,[])):
@@ -7172,7 +7177,7 @@ function processingPanel(task){
     status==="cancelled"?"已停止":modelRefusalText(task)?"模型拒絕了這次請求":
     // Same wording as the no-steps summary above: Hosted saves a stopped native turn as unknown.
     status==="unknown"?(stoppedTurn(task)?(task.native_receipt?.notification_error?
-      "已停止；和另一位助理的協作還沒確認":"已停止"):noReplyText(task)?"模型沒有給出回覆":"結果不確定"):
+      "已停止；和另一位助理的協作還沒確認":"已停止"):noReplyText(task)?noReplySummary(task):"結果不確定"):
     ["succeeded","completed"].includes(status)?"已完成":
     status==="busy_refused"?"助理忙碌，這次沒有執行":"";
   panel.summary.textContent=[label,count?`用了 ${count} 個工具`:"",seconds===null?"":`${seconds} 秒`]

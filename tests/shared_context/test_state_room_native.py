@@ -1,4 +1,4 @@
-"""Pinned SDK 1.0.26 / runtime 1.0.103: screenshots near the SDK state bound are refused before they run.
+"""Pinned SDK 1.0.34 / runtime 1.0.112: screenshots near the SDK state bound are refused before they run.
 
 The SDK keeps every screenshot's base64 in events.jsonl. Without the refusal, about 8 MiB of screenshots makes
 the SDK filesystem write fail: the turn's answer is lost and no checkpoint can be saved, so the conversation
@@ -69,8 +69,8 @@ def _run(workspace, runtime_path, batches, side="480"):
         capability_session=session, capability_current=current,
     ))
     assert result["final_message"] == "FINAL ANSWER with the screenshots taken"
-    # With a boundary, events keep only their type; the stand-in's call log shows which screenshots actually ran.
-    assert sum(1 for e in events if e["type"] == "m2.permission") == sum(len(batch) for batch in batches)
+    # The runtime asks no permission for a read-only tool, so only the pre-tool hook can refuse one.
+    assert not any(e["type"] == "m2.permission" for e in events)
     ran = calls.read_text(encoding="utf-8").splitlines()
     assert ran == ["screenshot fullPage=False"] * len(ran), "a refused screenshot still reached the browser"
     assert not files.failed

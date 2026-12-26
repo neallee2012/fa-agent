@@ -207,7 +207,8 @@ class ResultEvents:
                 return result_text("", reply.text, self.workbench, heading=EXECUTOR_HEADING)
             if routine is None or routine.alert is not None:
                 return result_text(ended.command.content, reply.text, self.workbench)
-            return routine_text(routine.occurrence, ended.command.content, reply, self.workbench)
+            return routine_text(routine.occurrence, ended.command.content, reply, self.workbench,
+                                ended.failure_code)
 
         self._send(_partition(principal), turn, attempt, words)
 
@@ -435,7 +436,8 @@ class ResultEvents:
     def alert_ended(self, intent, receipt):
         """An ADR-0018 alert turn has a final receipt: ``_root_ended``; False keeps the binding in flight."""
         return self._root_ended(intent.request_id, receipt, lambda ended, reply: alert_text(
-            alert_facts(intent.trigger_data), intent.monitor_condition, reply, self.workbench),
+            alert_facts(intent.trigger_data), intent.monitor_condition, reply, self.workbench,
+            ended.failure_code),
             "FA_ALERT_RESULT_NOTICE")
 
     def routine_ended(self, receipt, *, send=True):
@@ -464,7 +466,8 @@ class ResultEvents:
 
         try:
             done = self._root_ended(rid, receipt, lambda ended, reply: routine_text(
-                receipt.routine.occurrence, receipt.command.content, reply, self.workbench), label, send=send,
+                receipt.routine.occurrence, receipt.command.content, reply, self.workbench,
+                ended.failure_code), label, send=send,
                 outcome=outcome)
         except Exception as error:
             if not overdue:

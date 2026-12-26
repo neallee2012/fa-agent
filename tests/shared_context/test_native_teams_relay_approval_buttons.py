@@ -205,12 +205,16 @@ def test_the_first_message_to_repeat_the_workbenchs_choice_gets_what_the_turn_do
     assert relay.hitl.submitted == []
 
 
-def test_a_deny_repeated_after_the_workbenchs_says_the_step_did_not_run(relay):
+def test_a_deny_repeated_after_the_workbenchs_follows_the_turn_too(relay):
     relay.acks = relay.steps = True
     waiting(relay, {})
     workbench_decides(relay, "deny")
     denied = relay.decide("301355", "deny", activity="first").json()
-    assert (denied["state"], denied["text"], denied["card"]) == ("done", "已拒絕，這一步沒有執行。", "denied")
+    assert (denied["state"], denied["card"]) == ("running", "denied")
+    relay.hitl.card("b" * 64, rid("act-1"))
+    denied = relay.decide("301355", "deny", activity="first").json()
+    assert (denied["state"], denied["card"], [item["code"] for item in denied["approvals"]]) == (
+        "needs_approval", "denied", ["066836"])
     assert relay.decide("301355", activity="other").json() == decided_before("deny", "allow_once")
 
 
@@ -480,7 +484,7 @@ def test_beside_a_card_that_says_the_rest_an_earlier_reply_is_the_whole_text(cha
     assert chat.post("act-2", "清一下？").json()["state"] == "running"
     chat.hitl.card("a" * 64, rid("act-2"))
     reply = chat.post("act-2", "清一下？").json()
-    assert (reply["state"], reply["text"]) == ("needs_approval", "先前的回覆（剛完成）：\n\n「今天的待辦？」\n\n三件事。")
+    assert (reply["state"], reply["text"]) == ("needs_approval", "先前的回覆：\n\n「今天的待辦？」\n\n三件事。")
     assert rid("act-1") in reply["confirm"]
 
 

@@ -158,7 +158,7 @@ def test_a_card_whose_stream_teams_closed_goes_out_on_its_own(host, capsys):
     assert "FA_RELAY_STREAM_CLOSED error=RuntimeError" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("earlier", ["", "先前的回覆（剛完成）：\n\n「查天氣」\n\n晴天。"])
+@pytest.mark.parametrize("earlier", ["", "先前的回覆：\n\n「查天氣」\n\n晴天。"])
 def test_an_earlier_reply_goes_first_and_what_the_reply_confirms_is_acknowledged_without_one_too(host, earlier):
     status, reply = asks(earlier)
     case = host((status, {**reply, "confirm": ["tm-1"]}), (200, {"cleared": 1}))

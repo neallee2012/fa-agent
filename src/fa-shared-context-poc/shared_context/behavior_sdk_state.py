@@ -100,6 +100,9 @@ class CheckpointSource(WireModel):
     previous_sha256: Digest
 
 
+STATE_OVER_BOUND = "SDK state exceeds the existing backup byte bound"
+
+
 def checked_path(value):
     if (not isinstance(value, str) or not value or "\\" in value or "\x00" in value
             or value.startswith("/") or any(p in {"", ".", ".."} or ":" in p for p in value.split("/"))):
@@ -146,7 +149,7 @@ class SdkState(WireModel):
                 raise ValueError("ordinary checkpoints cannot declare diagnostic projection")
             validate_checkpoint_files(self.files, model_provider=self.model_provider)
         if len(self.encoded()) > MAX_BACKUP_BYTES:
-            raise ValueError("SDK state exceeds the existing backup byte bound")
+            raise ValueError(STATE_OVER_BOUND)
         return self
 
     def encoded(self):

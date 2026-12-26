@@ -97,7 +97,7 @@ from .behavior_native_turn_api import (
     NativeTurnGateway, _BeforeAdmission, configured_native_turns, continuation_owns_outcome,
 )
 from .behavior_native_turn_wire import (
-    NATIVE_MODEL_OUTPUT_LIMIT, OWNER_TIME_ZONE_HEADER, RELAY_PREFIX, SLOT_NOTICE_KINDS, NativeConversationRead,
+    NATIVE_MODEL_OUTPUT_LIMIT, NATIVE_STATE_FULL, OWNER_TIME_ZONE_HEADER, RELAY_PREFIX, SLOT_NOTICE_KINDS, NativeConversationRead,
     NativeEnvironmentNotice, NativeRead, NativeResult, NativeTurnStatusRead, owner_time_zone,
 )
 from .behavior_team_registry import resolve_agent_scope
@@ -204,7 +204,7 @@ _WAIT = object()  # TeamsRelay._claim: an earlier message of the chat goes first
 # published Teams message size is 28 KB (incoming webhooks), so this keeps a margin for the platform's envelope.
 REPLY_UTF16_BYTES = 24_000
 CUT_MIN_UTF16_BYTES = 400
-CATCH_UP_HEADING = "先前的回覆（剛完成）："
+CATCH_UP_HEADING = "先前的回覆："
 WAITING_HEADING = "先前的訊息還在等你處理："
 CATCH_UP_SEPARATOR = "——"
 CATCH_UP_CUT = "……（太長，完整內容在工作台）"
@@ -236,6 +236,8 @@ TEXT = {
     # Its approved card's fate is ``executed`` (``DetachedExecutor._report``); whether it succeeded is not known here.
     "output_limit_ran": ("你批准的動作已經執行過了，不用再批准一次。助理寫回覆時停不下來，系統把它停掉了，所以這裡沒有結果；"
                          "成不成功，請到工作台看。"),
+    "state_full": ("這次沒有做完：這段對話存的內容太多，放不下這次的結果。停之前做的動作可能已經生效，請先到工作台看做到哪裡；"
+                   "還需要做的，請傳「/foundry_new_preview」開新對話再說一次，新對話不會記得這段內容。"),
     "failed": "助理中途停了，沒有做完。請到工作台看做到哪裡，再決定要不要重來。",
     "approval_workbench": "這一步需要你批准，請到工作台處理，批准後結果會在工作台。",
     "background_workbench": "這一步需要你批准，請到工作台處理。",
@@ -1495,11 +1497,13 @@ class TeamsRelay:
             reply = self._with_images(gateway, owner, original, reply, named=True)
             return self._settle(gateway, owner, pending, key, reply, original.request_id if done else None, done,
                                 catch_up=catch_up, first=True)
-        if command.choice == "deny" and reply.state == "running":
-            reply, done = RelayReply(state="done", text=TEXT["denied"], card_only=True), False
         reply = self._with_images(gateway, owner, original, reply, named=True)
-        return self._settle(gateway, owner, pending, key, reply, original.request_id, done, catch_up=catch_up,
-                            first=True)
+        reply = self._settle(gateway, owner, pending, key, reply, original.request_id, done, catch_up=catch_up,
+                             first=True)
+        if command.choice == "deny" and reply.state == "running":
+            # Shown only when the relay stops waiting for the turn: a typed deny has no card that says it was taken.
+            reply = reply.model_copy(update={"text": _paragraphs(TEXT["denied"], reply.text)})
+        return reply
 
     def _inline(self, gateway, owner, pending, scope, relay_oid, key, original, reply, done, reached):
         """ADR-0020 section 3 「不重複」: a Teams allow of a background card waits for the turn's result as this
@@ -1650,6 +1654,8 @@ class TeamsRelay:
             ended = original.status in TERMINAL
             if original.status == "completed":
                 body = _result(gateway, owner, original)
+            elif original.failure_code == NATIVE_STATE_FULL:
+                body = TEXT["state_full"]
             elif ended:
                 body = TEXT["earlier_failed" if original.status == "unknown" else "earlier_busy"]
             else:
@@ -2324,7 +2330,7 @@ class Pending:
                 or (stored["schema"], stored["key"], stored["agent_id"]) != (PENDING_SCHEMA, self.key, self.agent_id)
                 or not _valid_pending(stored["pending"])):
             raise Problem(502, "TEAMS_PENDING_INVALID", "the stored Teams pending replies do not match their key")
-        # Not carried or recorded for PENDING_MAX_AGE (e.g. kept through a relay rollback): no longer 「剛完成」, and the
+        # Not carried or recorded for PENDING_MAX_AGE (e.g. kept through a relay rollback): too old to bring up, and the
         # workbench has had it all along. A row written under a higher cap keeps its newest, as recording does. The
         # next change writes the shorter list.
         now = int(self.clock())
@@ -2393,6 +2399,8 @@ def ended_reply(gateway, owner, original):
         return RelayReply(state="failed", text=NOTICE_TEXT["earlier_version_unfinished"])
     if original.failure_code == NATIVE_MODEL_OUTPUT_LIMIT:
         return RelayReply(state="failed", text=TEXT["output_limit"])
+    if original.failure_code == NATIVE_STATE_FULL:
+        return RelayReply(state="failed", text=TEXT["state_full"])
     state = {"busy_refused": "busy", "unknown": "failed", "completed": "done"}[original.status]
     return RelayReply(state=state, text=_result(gateway, owner, original) if state == "done" else TEXT[state])
 

@@ -1092,9 +1092,10 @@ def test_allow_approves_the_one_matching_card_and_returns_the_original_turns_rep
     assert len(relay.hitl.submitted) == 1 and len(submits(relay.env)) == 1
 
 
-def test_deny_records_the_choice_and_says_so_while_the_turn_still_runs(waiting):
+def test_deny_records_the_choice_and_then_returns_the_original_turns_reply(waiting):
     relay = waiting
-    assert relay.decide("301355", "deny").json() == {"state": "done", "text": "已拒絕，這一步沒有執行。", "card": "denied", "card_only": True}
+    assert relay.decide("301355", "deny").json() == {
+        "state": "running", "text": "已拒絕，這一步沒有執行。\n\n助理還在做，做完的結果會在工作台。", "card": "denied"}
     assert relay.hitl.submitted[0][1].choice == "deny" and relay.hitl.cards["a" * 64].status == "deny"
     complete(relay.env, rid("act-1"), "好，我沒有做。")
     assert relay.decide("301355", "deny").json() == {"state": "done", "text": "好，我沒有做。", "card": "denied"}
@@ -1283,6 +1284,9 @@ def test_an_earlier_version_unfinished_turn_says_why_in_teams():
     cut = service._reply(None, None, SimpleNamespace(status="unknown", environment_notice=None,
                                                      failure_code="NATIVE_MODEL_OUTPUT_LIMIT"))
     assert cut.state == "failed" and "停掉之前做完的動作仍然有效" in cut.text and "沒有做完" not in cut.text
+    full = service._reply(None, None, SimpleNamespace(status="unknown", environment_notice=None,
+                                                      failure_code="NATIVE_STATE_FULL"))
+    assert full.state == "failed" and "/foundry_new_preview" in full.text and "可能已經生效" in full.text
 
 
 def test_section_8_sentences_are_the_adr_literals_in_the_api_and_the_workbench():

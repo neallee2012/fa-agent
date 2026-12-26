@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import Field, model_validator
 
+from .behavior_native_turn_wire import NATIVE_STATE_FULL
 from .behavior_operations import _parse
 from .behavior_wire import Identifier, WireModel
 from .errors import Problem
@@ -174,12 +175,14 @@ def teams_lines(text):
     return "\n".join(out)
 
 
-def alert_text(essentials, monitor_condition, reply, workbench_url):
+def alert_text(essentials, monitor_condition, reply, workbench_url, failure_code=None):
     """``(text, shape)``: an alert turn's result as its own Teams message. ``essentials``: ``alert_facts``;
     ``reply`` is the ended turn as Teams shows it (``ended_reply``), sent as it is."""
     rule, details = _named(essentials, monitor_condition)
     heading = ALERT_HEADING.format(rule=rule, details=details)
-    if reply.state != "done":
+    if failure_code == NATIVE_STATE_FULL:  # "write here" would go to that same full conversation
+        body, shape = reply.text, "full"
+    elif reply.state != "done":
         body, shape = {"failed": ALERT_FAILED, "busy": ALERT_BUSY}[reply.state], "full"
     elif _size(reply.text) <= OPENING_BYTES:
         body, shape = reply.text, "full"
@@ -190,14 +193,15 @@ def alert_text(essentials, monitor_condition, reply, workbench_url):
     return (text + "\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else text), shape
 
 
-def routine_text(occurrence, message, reply, workbench_url):
+def routine_text(occurrence, message, reply, workbench_url, failure_code=None):
     """``(text, shape)``: a scheduled turn's result as its own Teams message. ``message`` is the routine's instruction,
     ``occurrence`` its scheduled run, ``reply`` the ended turn as Teams shows it (``ended_reply``)."""
     at = occurrence.scheduled_for.astimezone(ZoneInfo(occurrence.time_zone)).strftime("%m-%d %H:%M")
     if reply.state == "done":
         body = teams_lines(reply.text)
     else:
-        body = ROUTINE_UNDONE[reply.state] + ("\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else "")
+        undone = reply.text if failure_code == NATIVE_STATE_FULL else ROUTINE_UNDONE[reply.state]
+        body = undone + ("\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else "")
     text, shape = result_text(message, body, workbench_url, limit=MESSAGE_BYTES - _size(ROUTINE_STOP),
                               heading=ROUTINE_HEADING.format(message=opening(message), at=at) + "\n")
     return text + ROUTINE_STOP, shape
