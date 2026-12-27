@@ -848,14 +848,15 @@ class NativeInstructionControl:
             if saved is None or saved["intent"]["sender_agent_id"] is not None:
                 continue
             routine = saved["intent"]["routine"]
-            zone = ZoneInfo(routine["time_zone"])
-            when = datetime.fromisoformat(routine["scheduled_for"]).astimezone(zone)
-            local = f"{when:%m-%d %H:%M}" if when.year == now.astimezone(zone).year else f"{when:%Y-%m-%d %H:%M}"
             # Rows the previous head wrote have no routine_id in their intent; their finished receipt still names it.
             receipt = saved.get("native_receipt")
             routine_id = routine.get("routine_id") or (receipt and receipt["routine"]["occurrence"]["routine_id"])
             # An alert turn is a routine run too; only its receipt says which (an unfinished row reads as a routine's).
             alert = bool(receipt and receipt["routine"].get("alert"))
+            # An alert has no time zone of its own (saved as UTC): show Taiwan time, like the page's other times.
+            zone = ZoneInfo("Asia/Taipei" if alert else routine["time_zone"])
+            when = datetime.fromisoformat(routine["scheduled_for"]).astimezone(zone)
+            local = f"{when:%m-%d %H:%M}" if when.year == now.astimezone(zone).year else f"{when:%Y-%m-%d %H:%M}"
             runs[value["thread_id"]] = {
                 "routine_id": routine_id, "scheduled_for": routine["scheduled_for"], "local_time": local,
                 "label": f"{'告警' if alert else '排程'} {local}：{value['label']}", **({"alert": True} if alert else {})}

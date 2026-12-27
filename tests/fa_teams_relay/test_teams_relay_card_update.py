@@ -77,3 +77,24 @@ def test_a_card_teams_does_not_change_is_answered_failed_after_a_second_try(chat
 def test_a_card_update_of_another_shape_is_refused(chat, change):
     assert chat.invoke({**UPDATE, **change}).status_code == 422
     assert chat.updates == []
+
+
+ASKED = {"kind": "question", "reference": REFERENCE, "notice": "qn-" + "b" * 40, "question": "可以結案嗎？",
+         "choices": ["同意結案", "繼續查"], "allow_freeform": False}
+ANSWERED = {"kind": "question_update", "reference": REFERENCE, "message": "teams-1", "question": ASKED["question"],
+            "state": "answered", "text": "已送出你的回答：「同意結案」。"}
+
+
+def test_the_answer_to_a_question_says_which_message_has_its_card(chat):
+    assert chat.invoke(ASKED).json() == {"state": "sent", "messages": ["sent-1"]}
+
+
+@pytest.mark.parametrize("change, head", [
+    ({}, "✅ 已送出你的回答：「同意結案」。"),
+    ({"state": "expired", "text": "這件事有新的進展，這張卡不用回答了。"}, "這件事有新的進展，這張卡不用回答了。")])
+def test_a_question_update_puts_the_answer_and_the_question_on_its_message_without_buttons(chat, change, head):
+    assert chat.invoke({**ANSWERED, **change}).json() == {"state": "sent"}
+    [(conversation, update)] = chat.updates
+    assert (conversation, update.id, chat.teams.sent) == (CHAT, "teams-1", [])
+    assert card_lines(update) == [head, "可以結案嗎？"]
+    assert "actions" not in update.attachments[0].content

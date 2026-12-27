@@ -189,7 +189,15 @@ reader 只補和原 session.start、index/path/number精確吻合的格式，摘
 
 **2026-12-26（已隨第 82 版上 stage）：** 固定版本不變，`KNOWN_RELEASES` 加上下一版要用的 (`2.0.16`, `1.0.129`)，升級後才退得回來。runtime 1.0.112 接續 2.0.16 存檔由 `test_sdk_checkpoint_cross_version_native.py` 與 `test_native_rollback_native.py` 驗（本機 Windows runtime、離線 provider）。
 
-**2026-12-26（SDK 2.0，CODE/offline，未部署）：** 固定版本換成 SDK `2.0.16`／runtime `1.0.129`，`KNOWN_RELEASES` 另含前三組。runtime 1.0.129 寫出的三種 compaction 形狀（自動、手動、回合中失敗的配對）和 1.0.112 相同，都在真 runtime 上實跑過，所以加進同樣的三組 runtime 集合，不換 codec、不換 profile。1.0.129 接續 1.0.83、1.0.103、1.0.112 的存檔由兩個跨版本測試驗；反方向（退版）由 `test_native_rollback_native.py` 在 SDK 1.0.34 的 build 上驗。細節見 [README](../src/fa-shared-context-poc/README.md#sdk-20)。
+**2026-12-26（SDK 2.0，CODE/offline；已隨第 83 版上 stage）：** 固定版本換成 SDK `2.0.16`／runtime `1.0.129`，`KNOWN_RELEASES` 另含前三組。runtime 1.0.129 寫出的三種 compaction 形狀（自動、手動、回合中失敗的配對）和 1.0.112 相同，都在真 runtime 上實跑過，所以加進同樣的三組 runtime 集合，不換 codec、不換 profile。1.0.129 接續 1.0.83、1.0.103、1.0.112 的存檔由兩個跨版本測試驗；反方向（退版）由 `test_native_rollback_native.py` 在 SDK 1.0.34 的 build 上驗。細節見 [README](../src/fa-shared-context-poc/README.md#sdk-20)。
+
+<a id="rotated-log"></a>
+**2026-12-27（讀得懂輪替過的存檔，CODE/offline，未部署）：** SDK 的正式選項 `COPILOT_SESSION_EVENT_LOG_ROTATION_BYTES`（[Linked event journals](https://github.com/github/copilot-sdk/blob/main/docs/features/session-persistence.md#linked-event-journals)）會把舊的 `events.jsonl` 封存，換上一份新的。FA 還沒有啟用它，也還沒有啟用要搭配的 `max_images_retained`（**預覽功能**）；這一版只負責讀，下一版啟用後才退得回來。新的 `events.jsonl` 和原本有三點不同，都在真 runtime 1.0.129 上實跑看到：
+1. 第一筆是 `session.journal_link`，後面緊接一段連續的複製事件，envelope 多一個 `checkpoint: true`。這是 runtime schema 的正式欄位，表示「這筆屬於重播用的 checkpoint，不是原本的歷史」。`envelope()` 只多收這個值，其他值照舊拒絕。
+2. 複製段裡，已經被後面的 compaction 取代的配對，`session.compaction_complete` 換成只有四個欄位的替身，`summaryContent` 是空白。`automatic_pairs` 只在「位於複製段，而且後面還有帶摘要的配對」時收空白摘要；失敗的壓縮（`context_limit`）被後面的 compaction 取代時，替身只剩 `success: false`、`trigger`、`compactionAttemptId` 三個欄位，在同樣的位置也收。最新一份摘要空白或失敗、位置在複製段以外、其他形狀，照舊 `SDK_STATE_SOURCE_UNVERIFIED`；`session.journal_link` 的 `version` 不是 1 就以 `SDK_STATE_UNSUPPORTED_FORMAT` 拒絕。
+3. 接續只需要這一份檔案，不需要封存檔，也不需要開著輪替。關著輪替接續時，runtime 只在後面附加，所以前一份存檔的事件照舊逐筆核對。
+
+Codec 和 profile 不換。更早的 image 也認得 runtime 1.0.129，不會在解析時拒絕，而是跑完回合、存檔時才以 `SDK_STATE_UNSUPPORTED_FORMAT` 或 `SDK_STATE_SOURCE_UNVERIFIED` 失敗，所以**啟用輪替的版本只能退到有這段規則的版本**。由 `test_native_rotated_state_native.py`（真 runtime、離線 provider，completions 與 Responses 兩種）和 `test_rotated_state.py`（CI，用前者存下的檔案）驗。
 
 新格式沿用 SDK／runtime version、SDK session、完整 `files`／`directories` 及現有 reference 的 tenant／team／agent／conversation／job／artifact／hash／parts 綁定；另保存有序的 `projected_event_ids`。Codec 名稱決定投影規則版本，不另加可由呼叫者自由選取的任意 filter。同一個 codec 內，可以依**寫入事件的 runtime 版本**新增可認得的正式形狀，只增不減：較舊的 image 不認得新 runtime 版本，解析時就明確拒絕（`literal_error`）並保留最後合法狀態（`test_sdk_compaction_runtime_1_0_112.py` 用本分支程式把 pin 改回 1.0.26／1.0.103 模擬，沒有用真正的舊 image 程式驗；推論結果相同，因為 Literal 檢查在讀事件之前），所以不必換 codec 或 profile。只有新形狀無法依寫入版本判別，或舊 image 可能錯收時，才換 codec，並照 ADR-0009 換 profile（總協調 2026-11-19 決定，Neal 同意升級；第一次用於 runtime 1.0.112，見上方 2026-11-19 段）。
 
@@ -342,9 +350,10 @@ SDK session 使用其設定的虛擬 working directory；runtime process 本身�
 
 | 容量／計量 | 本版契約 |
 |---|---|
-| Session filesystem 內容 | 保留現有 8 MiB 技術界線與 failed 狀態，不允許 callback 失敗後仍發布部分狀態 |
-| 完整 canonical state | 最多 8 MiB，包含所有格式 metadata 與檔案內容，不只計 events 長度 |
-| Immutable parts | 每片最多 512 KiB；1–16 片；byte lengths、part IDs、順序與總 hash 相符 |
+| Session filesystem 內容 | 保留現有 8 MiB 技術界線（例外見下方 native 對話）與 failed 狀態，不允許 callback 失敗後仍發布部分狀態 |
+| 完整 canonical state | 寫入最多 8 MiB，包含所有格式 metadata 與檔案內容，不只計 events 長度 |
+| Native 對話的讀取（2026-12-27） | 最多 32 MiB（`MAX_STATE_BYTES`，64 段）。前一份存檔已經超過 8 MiB 時，這個回合（含 filesystem 內容）最多寫到 32 MiB（`state_write_bound`），因為更早的版本本來就讀不了它；其他情況寫入仍是 8 MiB。舊的 job-bound archive 不變 |
+| Immutable parts | 每片最多 512 KiB；1–16 片（native 讀取最多 64 段）；byte lengths、part IDs、順序與總 hash 相符 |
 | SDK-state HTTP／restore response | 沿現有 state 加 4,096 bytes 的專用封包界線；新增 DTO 分支也必須使用正確 limits，不能掉回普通小 response 上限 |
 | Reference 大小 | 量 canonical JSON bytes；與易讀格式的檔案 bytes 分開 |
 | Zlib | 只用來對照原 inline 瓶頸，不是新 codec 的 Blob 保存格式 |

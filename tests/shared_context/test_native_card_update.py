@@ -17,6 +17,7 @@ from shared_context.native_card_update import PAUSE_SECONDS
 from shared_context.native_hitl_api import install_native_hitl_routes
 from shared_context.native_hitl_attention import approval_code
 from shared_context.native_hitl_wire import ENABLED_ENV, NativeHitlClose, NativeHitlReview
+from shared_context.native_question_notice import QuestionNotices
 from shared_context.native_detached_executor import DetachedExecutor
 from shared_context.native_teams_relay import TEXT
 from relay_source import relay_source
@@ -24,6 +25,7 @@ from test_m3_auth import jwk_client, signing_key  # fixtures
 from test_native_card_notice_send import REFERENCE, SAID, card, notify, report, sent_bodies, stored  # fixture
 from test_native_hitl import change, hitl, post  # fixture
 from test_native_hitl_allowed import authorize
+from test_native_hitl_questions import TURN, answer, create_question
 from test_native_hitl_detached import decide, detached as detached_command, raise_card
 
 
@@ -41,7 +43,7 @@ def cards(notify):
     def told():
         """The bodies sent to the relay to change a card since the last call, once the queue is empty."""
         updates.pool.submit(lambda: None).result(10)
-        bodies = [body for body in sent_bodies(c) if body["kind"] == "card_update"]
+        bodies = [body for body in sent_bodies(c) if body["kind"].endswith("_update")]
         c.taken, new = len(bodies), bodies[c.taken:]
         return new
 
@@ -273,3 +275,77 @@ def test_a_detached_card_says_which_alert_it_is_for_as_sent_and_as_changed(cards
     [shown] = sent_bodies(c)[0]["cards"]
     purpose = ("告警「cpu-high」：" if read == "ok" else "") + said.purpose
     assert shown["explanation"] == changed["explanation"] == {"purpose": purpose, "reason": said.reason}
+
+
+# A question's card (an alert's or a routine's ask_user, and an alert work's closing question).
+
+QUESTION = "Which colour should the synthetic chart use?"
+CLOSING = "查到原因了，可以結案嗎？"
+
+
+@pytest.fixture
+def questions(cards):
+    c = cards
+    gateway = SimpleNamespace(read=lambda owner, query: (SimpleNamespace(
+        conversation_id="cid-one", state_profile=None, command=SimpleNamespace(content="整理新聞"),
+        routine=SimpleNamespace(alert=None, executes=None)), None))
+    notices = c.app.state.card_notices
+    c.notices = QuestionNotices(c.live, c.records, relays=notices.relays, sender=notices.sender,
+                                turns=lambda agent_id: (gateway, None))
+    return c
+
+
+def ask_in_turn(c, *relay_answer):
+    """A scheduled turn's question."""
+    c.answers.append(sent(*relay_answer))
+    qid = create_question(c)[1]["question_id"]
+    _, attempt = c.notices.report(c.agent, qid, c.now + timedelta(minutes=5))
+    c.notices.deliver(c.agent, qid, attempt)
+    return qid
+
+
+def ask_to_close(c, *relay_answer):
+    """An alert work's closing question, which no turn waits on."""
+    c.answers.append(sent(*relay_answer))
+    qid = c.live.ask_owner(TURN, "a" * 64, CLOSING, ("同意結案", "繼續查"))
+    assert c.notices.announce(c.owner, qid) is True
+    return qid
+
+
+def reply_in_workbench(c, qid, text):
+    created = {"question_id": qid, "question_digest": c.live.read_question(c.owner, qid).reference.question_digest}
+    assert post(c, "/answers", answer(created, text)).status_code == 200
+
+
+@pytest.mark.parametrize("raised, change, shown, state, text", [
+    (ask_in_turn, lambda c, qid: reply_in_workbench(c, qid, "blue"), "排程「整理新聞」：" + QUESTION, "answered",
+     "已送出你的回答：「blue」。"),
+    (ask_to_close, lambda c, qid: reply_in_workbench(c, qid, "同意結案"), CLOSING, "answered",
+     "已送出你的回答：「同意結案」。"),
+    (ask_to_close, lambda c, qid: c.live.end_question(qid), CLOSING, "expired", TEXT["question_moved_on"])],
+    ids=["turn", "closing", "moved-on"])
+def test_a_question_that_no_longer_waits_says_so_on_its_teams_card_once(questions, raised, change, shown, state, text):
+    c = questions
+    qid = raised(c, "teams-1")
+    assert c.told() == [] and [row.state for row in kept(c)] == ["open"]
+    change(c, qid)
+    [body] = c.told()
+    assert body == {"kind": "question_update", "reference": REFERENCE, "message": "teams-1", "question": shown,
+                    "state": state, "text": text}
+    assert relay_source().NOTICE.validate_json(json.dumps(body)).kind == "question_update"
+    c.live.end_question(qid) if raised is ask_to_close else c.live.card_updates.changed(qid, question=True)
+    assert c.told() == [] and [row.state for row in kept(c)] == ["done"]
+
+
+def test_a_question_answered_while_its_card_was_still_on_its_way_is_changed_right_after(questions):
+    c = questions
+    qid = c.live.ask_owner(TURN, "a" * 64, CLOSING, ("同意結案", "繼續查"))
+    c.answers.append(lambda: reply_in_workbench(c, qid, "同意結案") or sent("teams-1")())
+    c.notices.announce(c.owner, qid)
+    assert [(body["message"], body["state"]) for body in c.told()] == [("teams-1", "answered")]
+
+
+def test_a_relay_that_names_no_message_leaves_the_question_card_as_it_was_sent(questions):
+    c = questions
+    reply_in_workbench(c, ask_to_close(c), "同意結案")
+    assert c.told() == [] and kept(c) == []

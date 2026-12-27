@@ -452,6 +452,18 @@ test("Agent previews use each current conversation's latest known message and st
   assert.equal(ui.calls.some(call=>call.method==="POST"),false);
 });
 
+test("the sidebar shows when the reply was finished, not when the page read it, even if that record comes later",async()=>{
+  const data=sidebarChat("agent-one",true);
+  const ui=await open(data,{now:Date.parse("2026-10-02T01:00:00Z")});
+  assert.equal(sidebar(ui,"agent-one").time.textContent,"10/01 08:25");
+  assert.match(sidebar(ui,"agent-one").time.title,/^首次讀到這則回覆：/);
+  data.tasks[0].progress={recorded:true,finished:true,truncated:false,byte_length:0,data:{state:"completed",progress:{events:[
+    {seq:1,kind:"stage",summary:"SDK turn ended",at:"2026-10-01T00:21:05Z"}]}}};
+  ui.render(copy(data));
+  assert.equal(sidebar(ui,"agent-one").time.textContent,"10/01 08:21");
+  assert.match(sidebar(ui,"agent-one").time.title,/^Agent 記錄的回合結束時間：.*08:21:05（台灣時間）$/);
+});
+
 test("Agent previews prefer the latest user turn over a prior answer and keep empty-conversation fallback",async()=>{
   const data=sidebarChat("agent-one",true),old=data.tasks[0];
   data.tasks.push({...copy(old),task_id:"new-turn",submit_request_id:"new-turn",instruction:"新問題\r\n不是舊答案",
@@ -13179,6 +13191,12 @@ test("alert bindings: disabling keeps everything else of the version shown, send
     content:"只查詢，列出可能原因。",senders,enabled:false});
   assert.match(ui.text("alerts-note"),/^已保存，目前停用/);
   assert.ok(alertButton(alertRows(ui)[0],"啟用"));
+});
+
+test("alert bindings: an edit says the work already open goes on as it was, so the owner knows to disable to stop it",async()=>{
+  const ui=await openAlerts([alertView("b1","v1",{},{watch_state:"working"})]);
+  alertButton(alertRows(ui)[0],"修改").events.click();typeAlert(ui,ALERT_SCOPE,"先看磁碟。");ui.click("alert-save");
+  assert.match(await ui.answer(false),/還沒開始的調查會取消。已經在查的會照原本的指示做完，要停下請停用。\n/);
 });
 
 test("alert bindings: an unknown reply is read back; only a version missing from the list is resent, unchanged",async()=>{

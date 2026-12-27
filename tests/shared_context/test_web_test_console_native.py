@@ -623,7 +623,7 @@ def test_a_page_that_names_no_conversation_opens_the_owners_own_not_a_newer_agen
     assert named["thread_id"] == "message-from-b" and named["follow_up_blocker"] == "AGENT_CONVERSATION_READ_ONLY"
 
 
-def routine_run(c, capture, day, routine_id="daily-summary", **changes):
+def routine_run(c, capture, day, routine_id="daily-summary", time_zone="Asia/Taipei", **changes):
     """A completed run of routine_origin()'s routine ``day`` days later, opened in its own conversation (2026-10-23)."""
     from datetime import timedelta
     from shared_context.behavior_native_turn_wire import NativeAgentCommand, NativeRoutineSubmit
@@ -633,7 +633,7 @@ def routine_run(c, capture, day, routine_id="daily-summary", **changes):
     source = origin.model_copy(update={
         "agent_id": target.agent_id, "conversation_id": f"run-cid-{day}", **changes,
         "occurrence": origin.occurrence.model_copy(update={
-            "routine_id": routine_id, "scheduled_for": origin.occurrence.scheduled_for + timedelta(days=day)})})
+            "routine_id": routine_id, "time_zone": time_zone, "scheduled_for": origin.occurrence.scheduled_for + timedelta(days=day)})})
     run = NativeRoutineSubmit(command=NativeAgentCommand(
         request_id=source.request_id, content="Read the original work."), capture=capture, routine=source)
     c.api.remote.records[source.request_id] = NativeReceipt(
@@ -652,13 +652,16 @@ def test_an_alert_turn_is_listed_as_an_alert_and_a_routine_run_as_a_routine(nati
     own = first(c)
     assert send(c, own).status_code == 200
     capture = c.api.remote.records[own["request_id"]].capture
-    alert = routine_run(c, capture, 0, "binding-1", alert=NativeAlertOccurrence(
+    alert = routine_run(c, capture, 0, "binding-1", "UTC", alert=NativeAlertOccurrence(
         binding_id="binding-1", alert_id="alert-1", monitor_condition="Fired"))
     routine = routine_run(c, capture, 1)
     threads = c.ui.client.get("/api/instructions/received?thread_id=" + own["thread_id"]).json()["composer"]["threads"]
     listed = {thread["thread_id"]: (thread["label"], thread["routine"].get("alert")) for thread in threads
               if "routine" in thread}
     assert listed == {alert: ("告警：Read the original work.", True), routine: ("排程：Read the original work.", None)}
+    # Saved in UTC (01:00), shown in Taiwan time like the bubbles; a schedule keeps its own time zone.
+    shown = {thread["thread_id"]: thread["routine"]["runs"][-1]["local_time"] for thread in threads if "routine" in thread}
+    assert shown == {alert: "10-04 09:00", routine: "10-05 09:00"}
 
 
 def test_a_page_that_names_no_conversation_still_opens_a_newer_routine_run(native_console):

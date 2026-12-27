@@ -3777,7 +3777,8 @@ async function changeAlertBinding(question,base,changes){
   const command={request_id:crypto.randomUUID().replaceAll("-",""),...(base?{binding_id:base.binding.binding_id,
     expected_version_id:base.binding.request_id,conversation_id:base.binding.conversation_id,
     content:base.binding.content,enabled:base.binding.enabled,...alertSource(base,alertSources(base))}:{}),...changes};
-  const open=base&&(base.in_flight||base.watch_state)?"\n這個綁定的告警還沒結束；還沒開始的調查會取消。":"";
+  const open=base&&(base.in_flight||base.watch_state)?"\n這個綁定的告警還沒結束；還沒開始的調查會取消。"+
+    (command.enabled?"已經在查的會照原本的指示做完，要停下請停用。":""):"";
   if(!await confirmInPage(question+"\n"+alertSources(command).join("\n")+open+(command.enabled?
       "\n每個告警會開一段新對話，並使用模型額度。":"\n停用期間 Azure 送來的告警會被拒絕，也不會補送。"))
       ||!alertLive(revision,agent)||alertBindings.pending)return;
@@ -4025,13 +4026,16 @@ function rememberAgentActivity(value,identity){
   const key=typeof message==="string"&&message.trim()?JSON.stringify([task?.task_id||composer.request_id,
     result?"result":reply?"reply":"user",message]):null;
   const summary=key===null?[]:Array.from((answer?"助理：":task?.source?"Agent：":"你：")+message.replace(/\s+/g," ").trim());
-  const preview=key===prior?.preview?.key&&prior.thread===thread?prior.preview:key===null?null:{
-    key,text:summary.length>120?summary.slice(0,119).join("")+"…":summary.join(""),
-    at:result?task.fetch?.observed_at:reply?reply.observed_at:
-      task?.submission?.intent?.created_at||task?.submission?.observed_at||composer.created_at,
-    observed:Boolean(answer),
-  };
   const turn=composer.conversation?.turns?.find(item=>item.request_id===(task?.submit_request_id||task?.task_id));
+  // The time the bubble shows. Its record can arrive after the reply, so it also replaces the time first read.
+  const ended=reply&&!result?turnEndedAt(task,turn):null,endedLabel="Agent 記錄的回合結束時間：";
+  const same=key!==null&&key===prior?.preview?.key&&prior.thread===thread?prior.preview:null;
+  const preview=same?(ended?{...same,at:ended,label:endedLabel}:same):key===null?null:{
+    key,text:summary.length>120?summary.slice(0,119).join("")+"…":summary.join(""),
+    at:result?task.fetch?.observed_at:reply?ended||reply.observed_at:
+      task?.submission?.intent?.created_at||task?.submission?.observed_at||composer.created_at,
+    label:ended?endedLabel:answer?"首次讀到這則回覆：":"訊息紀錄時間：",
+  };
   const status=turn?.state||task?.progress?.data?.state||task?.status?.data?.state||task?.admission?.status?.state;
   const replyKey=answer?JSON.stringify([task.task_id,result?"result":"reply",answer.sha256||message]):null;
   if(agentMode&&identity!==selectedAgent&&prior&&prior.thread===thread&&replyKey&&replyKey!==prior.replyKey)
@@ -4130,9 +4134,8 @@ function renderAgents(){
       if(typeof preview?.at==="string"&&Number.isFinite(Date.parse(preview.at))){
         const time=document.createElement("time"),at=new Date(preview.at);
         time.className="agent-time";time.dateTime=preview.at;
-        time.textContent=at.toLocaleTimeString("zh-TW",{timeZone:"Asia/Taipei",hour:"2-digit",minute:"2-digit",hour12:false});
-        time.title=(preview.observed?"首次讀到這則回覆：":"訊息紀錄時間：")+
-          at.toLocaleString("zh-TW",{timeZone:"Asia/Taipei",hour12:false})+"（台灣時間）";
+        time.textContent=messageTime(preview.at);
+        time.title=preview.label+at.toLocaleString("zh-TW",{timeZone:"Asia/Taipei",hour12:false})+"（台灣時間）";
         meta.append(time);
       }
       if(agent.id!==selectedAgent&&agentUnread.has(agent.id)){

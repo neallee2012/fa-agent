@@ -15,7 +15,7 @@
   - **呼叫**：`POST <invocations_url>?api-version=v1`，Bearer token 是 API managed identity 對 `https://ai.azure.com/.default` 取的（和呼叫 Hosted invocations 相同），各階段逾時合計 85 秒（讀取 65 秒，大於 relay 自己的 60 秒送出上限），不重試、不跟轉址。呼叫前再讀一次自己的認領：已不是這一次認領，或 120 秒租約剩不到 90 秒，就不呼叫，留給下一次認領，所以兩次認領不會同時在送。距到期不到 60 秒時標 `expired`，不送。送出與否只看回覆的 `state`；`messages` 見下面「決定後改卡片」。body `{"kind": "card_notice", "reference", "cards": [{code, tool, target, arguments, minutes_left, subject?, explanation?}], "more", "workbench_url"?}`；`target` 由 `shown_target` 決定：命令與桌面操作寫「助理的電腦」，不寫平台填的沙箱資料夾，其他照卡片；`subject` 是從參數認出的資源（`arm_resource_hint`），`explanation` 是[助理寫的目的與原因](#approval-explanation)，算進上面的大小；`subject` 不算，因為量的是最短的文字寫法，那裡只寫目標和完整參數。
   - **舊 relay**（2026-12-24）：relay 不收不認得的欄位，回 422，什麼都還沒送。`NotifyRelayClient.send` 收到 422 而且有舊寫法（`older`）時，在同一次認領裡改送一次：通知拿掉 `subject` 與 `explanation`，告警結案改送文字版。通知改送前先延長自己的認領，延不了就不送。
   - **結果**：只有 HTTP 200 的 `{"state": "sent"}` 才把這則的每一列 CAS 成 `sent`（`relay_oid`、事先算好的 `shown`、`sent_at`）；`blocked` 標 `gave_up`（`blocked`），不再送；`failed`、其他狀態碼（含 relay 舊版的 501、身分不符的 403）、逾時、token 取不到都留給 120 秒租約，Hosted 下一次回報再認領，合計 3 次後 `failed`。兩個 API 副本同時收到同一張卡，只有建成列的那一個呼叫 relay。
-  - **決定後改卡片**（2026-12-26，[ADR-0020 補充](../../docs/adr/0020-pending-card-notify.md#card-update)，排程的卡 dev 測過，已隨第 80 版上 stage）：relay 回 `sent` 時附 `messages`（每張卡的 Teams 訊息 ID，依 `cards` 的順序，沒有就是 null），API 存進 `NoticeMessage` 列（同一個 partition，key `hm-`＋sha256(卡片 ID) 前 40 碼）。卡片決定、由規則放行或關掉後由 `NativeHitlService`，過期後由執行器的每分鐘檢查，呼叫 `CardUpdates.changed`（`native_card_update.py`），在自己的執行緒重讀卡片，用同一條連線送 `{"kind": "card_update", "reference", "message", "code", "state", "text"?, tool, target, arguments, subject?, explanation?}`；最多 3 次、每次隔 10 秒，結果記 `done` 或 `gave_up`。不影響決定，也不影響通知是否算送出。log：`FA_CARD_UPDATE agent_id card now attempt sent`。測試：`tests/shared_context/test_native_card_update.py`。
+  - **決定後改卡片**（2026-12-26，[ADR-0020 補充](../../docs/adr/0020-pending-card-notify.md#card-update)，排程的卡 dev 測過，已隨第 80 版上 stage）：relay 回 `sent` 時附 `messages`（每張卡的 Teams 訊息 ID，依 `cards` 的順序，沒有就是 null），API 存進 `NoticeMessage` 列（同一個 partition，key `hm-`＋sha256(卡片 ID) 前 40 碼）。卡片決定、由規則放行或關掉後由 `NativeHitlService`，過期後由執行器的每分鐘檢查，呼叫 `CardUpdates.changed`（`native_card_update.py`），在自己的執行緒重讀卡片，用同一條連線送 `{"kind": "card_update", "reference", "message", "code", "state", "text"?, tool, target, arguments, subject?, explanation?}`；最多 3 次、每次隔 10 秒，結果記 `done` 或 `gave_up`。不影響決定，也不影響通知是否算送出。log：`FA_CARD_UPDATE agent_id card now attempt sent`。提問卡（2026-12-27，還沒上 dev）走同一條：列多一個 `question`（卡上的問題），回答或 `end_question` 後送 `{"kind": "question_update", "reference", "message", "question", "state", "text"}`。測試：`tests/shared_context/test_native_card_update.py`。
   - **`FA_WORKBENCH_URL`**：選填，只收沒有帳密、query、fragment 的 https 網址，否則 API 起不來。沒設時 body 不帶 `workbench_url`，訊息只寫「請到工作台處理」。
   - **身分**：`build_server` 把 API managed identity 放在 `composition.credential`；map 有值而沒有這個身分時 API 起不來。
   - **log**：`FA_CARD_NOTICE_WOKE agent_id cards shown state`、`FA_CARD_NOTICE_RELAY status state`，不記參數、目標、對話位址或訊息文字。
@@ -211,7 +211,7 @@
   `test_runtime_wire_diff.py` 只驗比對邏輯；錄製要真 runtime，不在 CI。
 
 <a id="sdk-20"></a>
-## SDK 2.0.16／runtime 1.0.129（2026-12-26，dev 演練過，還沒正式部署）
+## SDK 2.0.16／runtime 1.0.129（2026-12-26，已隨第 83 版上 stage）
 
 - **官方依據**：[SDK v2 breaking changes](https://github.com/microsoft/copilot-sdk/blob/7c74ceaef6dfd3fcd8936f03d24540c6aeef7cfe/docs/v2-breaking-changes.md)。官方說明選項改組不改變已存的 session／event 格式，不必改寫舊存檔。
 - **做法**：照 M11 不換 profile、一次上線。套件改名：`github-copilot-sdk` 停在 1.0.x，2.0 起是 `microsoft-copilot-sdk`，
@@ -1371,7 +1371,7 @@ bytes／SHA-256，因此只列名稱與 hash；新對話檢視用 `runtime_befor
 （2026-10-05 起，見 [PA-03](#pa-03-not-selected)），回合檢視會把它當成 `teammates_note` 段落一起核對整段 hash；
 加這句之前保存的回合不含它，照原樣核對。整段相符時不再列 `possible`。
 `ORIGIN_ADDENDUM` 2026-12-24 起多一段給使用者的回覆怎麼寫（原則見 [CONVENTIONS §9](../../docs/CONVENTIONS.md#9-給使用者看的文字)），
-2026-12-25 再加「先查證」那一句，2026-12-26 加「原因用第一性原理找」；之前保存的回合用自己存的 `origin` hash 認出當時的文字。回合整段 SHA-256 相符才回全文；否則
+2026-12-25 再加「先查證」那一句，2026-12-26 加「原因用第一性原理找」，同日再加「是誰做的」；之前保存的回合用自己存的 `origin` hash 認出當時的文字。回合整段 SHA-256 相符才回全文；否則
 `unreconstructable`，只附用該回合自己保存的 hash 核過的段落。工作台見[查看系統提示](web_test_console/README.md#system-prompt-view)。
 
 ### Verified against（系統提示 API）
@@ -4110,7 +4110,7 @@ PA-11 的 SDK `ask_user` 問題另有 `question_required` type 與自己的讀�
   卡送出後（dev 2026-12-07），API 寫 `tg-` 列（`TeamsChatQuestion`）。`answer_by` 之前，主人在個人聊天打選項文字、選項編號，或在允許自填時打其他文字，`/turns` 會直接寫成這張卡的回答，不送給模型；選項文字優先，編號只在畫面有顯示時才算（`numbered`：按鈕可能看不全時才編號，標準見 [ADR-0020 補充](../../docs/adr/0020-pending-card-notify.md#one-card)；沒帶 `X-FA-Relay-One-Card` 的舊 relay 一律編號，所以一律算）；`/` 開頭的指令與對不上的文字照常送出。已照常送出過的訊息（`tq-` 記著它）後續輪詢不再當回答；讀卡遇到暫時的 5xx 回錯誤讓 relay 再輪詢。
   同時寫 `tf-` 指向問問題的回合的對話（告警或排程回合），所以卡過期後打的字接在那段對話；回合還在等卡時，不是回答的訊息不送出，回「這則還沒送出，請先處理下面的事…」並再顯示一次問題，個人聊天是同樣的提問卡（ADR-0020 補充 `held-card`）。
   2026-12-11（已實作，未部署）：任何回合在等提問時，Teams 回覆就顯示問題與選項；個人聊天而且卡片通知開著時，互動提問在回覆裡由這個 relay 建成 `sent` 的 `QuestionNotice` 並寫 `tg-`，打字即回答，回覆改為問問題那個回合的回覆；每則打字回答的訊息以 `tw-` 列綁定它答的那一題。
-- **API 自己問主人的問題（ADR-0029 結案卡，已隨第 82 版上 stage；由告警的工作呼叫，第 83 版的 Hosted 上線後才會出現）：** `NativeHitlService.ask_owner` 建立 `wait=detached` 的問題，`QuestionNotices.announce` 由時鐘每分鐘呼叫：續寫待辦索引列（一天一筆），並送到 relay 收下為止。
+- **API 自己問主人的問題（ADR-0029 結案卡，已隨第 82 版上 stage；由告警的工作呼叫，第 83 版的 Hosted 起才會出現）：** `NativeHitlService.ask_owner` 建立 `wait=detached` 的問題，`QuestionNotices.announce` 由時鐘每分鐘呼叫：續寫待辦索引列（一天一筆），並送到 relay 收下為止。
   沒有回合在等它，所以沒有期限、`RelayQuestion` 不帶 `minutes_left`，送出和回答都不改聊天指向；`end_question` 關掉它。助理不能建立或回報這種問題。
   2026-12-25（dev 測過，已隨第 77 版上 stage）：這種互動提問有選項時，回覆另帶 `question`（`notice`、`choices`），relay 在文字後送一張選項按鈕卡。按下走 `/teams-relay/v1/answers`，存好後回 `card: answered` 和問問題那個回合的回覆，之後的輪詢帶它的結果；答案的 request ID 含這次按下，所以別次按下同一個選項只說出當時的回答，結果不會送兩次；工作台先回答的，第一次按下同一個選項也接手（`tv-` 列，鍵是這段聊天和問題 ID）。沒有選項、群組的回覆不帶。測試在 `test_native_teams_typed_answer.py`。
   同日再改（[ADR-0020 補充](../../docs/adr/0020-pending-card-notify.md#one-card)）：請求帶 `X-FA-Relay-One-Card: 1` 時，`question` 多帶問題原文 `question`、`allow_freeform` 和整題的文字 `text`，回覆的 `text` 是空的，relay 把整題畫在一張卡上。
@@ -7890,7 +7890,7 @@ WIP02 的 N0 fixture 未設 SDK 平台 session 環境及 tokenizer cache 缺件�
 - 一般回合、舊 CID 和 CTX-03 Blob 路徑都不變。
 - 已在 N0 live 確認 State store 可用後合併。
 
-- **格式**：一份 checkpoint 拆成 `ceil(bytes／512 KiB)` 個項目，存在 `fa/v1/conv/<CID>` 中，key 是 `ckpt:<sha256>:<i>`。每段 base64 加上外框後都小於 1 MB；最大 8 MiB，最多 16 段。
+- **格式**：一份 checkpoint 拆成 `ceil(bytes／512 KiB)` 個項目，存在 `fa/v1/conv/<CID>` 中，key 是 `ckpt:<sha256>:<i>`。每段 base64 加上外框後都小於 1 MB；寫入最大 8 MiB（16 段），讀取最大 32 MiB（64 段，[ctx03](../../docs/ctx03-checkpoint-contract.md#rotated-log)）。
   - `NativeCheckpointRef` 就是 manifest，由 N1 整個寫進 `turn:<n>`。
   - 普通 codec 是 `native-session-fs-v1` 或 `native-session-fs-responses-v1`；C0 診斷格式及 lineage 見上節。
     所有 native references 和 `StoredSdkArchive` 都不能互相代用。
@@ -8325,6 +8325,7 @@ Team 主人按確認後，API 自動建立一個 Foundry Hosted agent 並登錄�
 - **發布版本**：開一個小 PR，只改 `deploy/stage/release.json`：
   - `version`：例如 `2026.10.03-1`，只能用英數字和 `.`、`_`、`-`，最多 40 字。
   - `milestone`：一句話說明。
+  - `notes`：給使用者看的變更清單，分 `new`、`changed`、`fixed`、`notice` 四個清單，缺一個就不能發布；寫法見[公開版的 Release 說明](../../docs/public-sync.md#release-notes)。
 
   合併後，CI 部署當下 main 的完整內容，run 摘要第一行會列出 `release`。
 - **第 31 版的 release PR 多一步（ADR-0009 §3「v2 快照規則」，總協調 2026-10-17）**：在這個 PR 要部署的 main commit

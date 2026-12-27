@@ -569,7 +569,7 @@ API、bridge、權限與請求內容都沒變。設定頁還是同一頁（`#set
   把其中做完的排程回合補進來；沒有缺就不讀。每次最多往前看 20 個回合（`EARLIER_TURNS`），更早的仍要到「平台對話歷史」找。
   回合中途停了的那幾次不在 Hosted 存的回合裡，不會補上；它們照 ADR-0020 的條件送 Teams。補上的只供顯示，不算在等另一位助理回覆。
   回覆照舊捲到才載入。讀不到時保留已顯示的，畫面寫「較早的排程執行暫時讀不到，更新回覆時會再讀。」。
-- **沒有新消息的那一次（2026-12-26，已隨第 82 版上 stage，等第 83 版的 Hosted 會寫 `outcome` 才會出現）**：助理回報沒有新消息時不傳 Teams
+- **沒有新消息的那一次（2026-12-26，已隨第 82 版上 stage；第 83 版起的 Hosted 會寫 `outcome`，才會出現）**：助理回報沒有新消息時不傳 Teams
   （[ADR-0020](../../../docs/adr/0020-pending-card-notify.md#routine-result-notice)）。執行和回覆照常顯示在對話裡，回覆下面多一行
   「助理回報這次沒有新消息。」；它只說助理的回報，不說有沒有傳。bridge 只在排程回合的回條符合時才帶 `native_receipt.nothing_new`；告警與執行回合不帶。
 
@@ -595,7 +595,7 @@ API、bridge、權限與請求內容都沒變。設定頁還是同一頁（`#set
   - **對話選單（11-30 起一個排程一項）**：`<optgroup label="排程">` 裡每個排程（`routine_id`）只列一項「排程：內容」，
     選了就打開最近一次執行（那次自己的對話，追問也送到那次），排程之間依最近一次執行新的在前。
     `composer.threads` 的這一項帶 `routine.runs`：同一排程最近 30 次（`ROUTINE_THREADS`）和目前打開的那次，舊的在前，
-    每次有 `thread_id`、`scheduled_for`、`local_time`（排程時區 MM-DD HH:MM，不是今年的加年份 YYYY-MM-DD HH:MM）。
+    每次有 `thread_id`、`scheduled_for`、`local_time`（排程時區 MM-DD HH:MM，不是今年的加年份 YYYY-MM-DD HH:MM；告警沒有自己的時區，用台灣時間，和左側、泡泡一致）。
     舊版 bridge 寫的匯入列意圖裡沒有 `routine_id` 時，改用已保存回條裡的；都沒有就自成一項。
     打開的是較早那次（提醒按鈕或分隔線上的「打開這次執行」）時，選單在該排程下多列一項「排程 MM-DD HH:MM：內容」。
   - **一條線的畫面（11-30）**：打開的對話是排程執行時，對話上方先有分隔線「排程 MM-DD HH:MM」；
@@ -3343,8 +3343,8 @@ server 回 `AGENT_ONBOARDING_SELECTION_STALE`（不是上面那些 S0 前拒絕�
 摘要只用純文字，最多120個Unicode字元；輸入框尚未送出的變更不冒充新訊息。取消／失敗結果沿原`resultText`，
 不以較早正常答案蓋過最新結果，也不修改完整對話。
 
-使用者訊息沿原`submission.intent.created_at`等本機紀錄；回覆沿已讀`reply.observed_at`，已取結果沿`fetch.observed_at`。
-回覆時間表示讀取紀錄，不是模型生成時間；本頁首次載入相同訊息後固定該時間，不因重複查讀刷新。
+使用者訊息沿原`submission.intent.created_at`等本機紀錄；回覆和訊息泡泡一樣，用 Agent 記錄的回合結束時間（2026-12-26 起；以前是頁面讀到的時間，會誤會成有新訊息），已取結果沿`fetch.observed_at`。
+沒有結束紀錄時才用`reply.observed_at`（頁面讀到的時間），本頁首次載入相同訊息後固定，不因重複查讀刷新。不是今天的，會加上日期。
 時間缺漏時不補造，完整日期與台灣時區可由時間提示查看。
 
 未選中的Agent若有新回覆、已讀交接卡片狀態改變，或已讀公開投影出現B回傳結果，顯示「新動態」；點進該Agent即清除。

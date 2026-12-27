@@ -153,7 +153,7 @@ def test_existing_windows_checkpoint_profile_serialization_is_unchanged():
 
 
 @pytest.mark.parametrize("bound", ["write", "save"])
-def test_only_a_state_past_its_bound_is_marked_full(bound, monkeypatch):
+def test_only_a_state_past_its_bound_is_marked_full(bound):
     def files():
         fs = SdkSessionFiles("full-test")
         event = json.dumps({"id": "start", "type": "session.start", "data": {"sessionId": "full-test"}}) + "\n"
@@ -168,11 +168,11 @@ def test_only_a_state_past_its_bound_is_marked_full(bound, monkeypatch):
         broken.snapshot()
     size = sum(len(text) for text in over.files.values())
     if bound == "write":
-        monkeypatch.setattr("shared_context.behavior_sdk_files.MAX_BACKUP_BYTES", size)
+        over.bound = size
         with pytest.raises(ValueError):
             asyncio.run(over.append_file("/session-state/events.jsonl", "x"))
     else:  # every write fitted; the JSON it is saved as does not
-        monkeypatch.setattr("shared_context.behavior_sdk_state.MAX_BACKUP_BYTES", size)
+        over.bound = size
         with pytest.raises(Problem) as refused:
             over.snapshot()
         assert refused.value.body["error"]["code"] == "SDK_STATE_INCOMPLETE"

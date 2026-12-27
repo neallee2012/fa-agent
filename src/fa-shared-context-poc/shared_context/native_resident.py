@@ -11,7 +11,6 @@ import asyncio
 import functools
 import logging
 
-from .backup_models import MAX_BACKUP_BYTES
 from .behavior_sdk_files import LARGE_RESULT_RESERVE_BYTES
 from .errors import Problem
 from .m2_copilot import ResidentHolder, SdkRuntimeStillRunning
@@ -69,8 +68,8 @@ class NativeResidentPool:
             reason = "settings_changed"
         elif live.model != model:
             reason = "model_changed"
-        elif (size := sum(len(text.encode("utf-8")) for text in files.files.values())) > MAX_BACKUP_BYTES // 2 or (
-                size + needed_bytes + LARGE_RESULT_RESERVE_BYTES > MAX_BACKUP_BYTES):
+        elif (size := sum(len(text.encode("utf-8")) for text in files.files.values())) > files.bound // 2 or (
+                size + needed_bytes + LARGE_RESULT_RESERVE_BYTES > files.bound):
             # Live files keep the private events a checkpoint drops; a large state restores the smaller copy.
             reason = "state_size"
         else:

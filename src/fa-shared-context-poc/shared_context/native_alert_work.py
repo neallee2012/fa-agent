@@ -560,7 +560,7 @@ class AlertWorkService:
         try:
             return self.alerts.result_notice.summary(work.agent_id, chain.turn.request_id)
         except Problem as error:
-            due = work.seen_at + timedelta(minutes=chain.turn.outcome.wait_minutes or 0)
+            due = work.seen_at + timedelta(minutes=0 if work.ended else chain.turn.outcome.wait_minutes or 0)
             if self.alerts._now() < due + timedelta(seconds=self.alerts.settings.retry_cap_seconds):
                 raise
             _LOG.warning("FA_ALERT_WORK_SUMMARY_UNREAD work=%s code=%s", work.work_id[:8], _code(error))
@@ -651,19 +651,23 @@ class AlertWorkService:
             self._drop(work)
             return work.ended
         chain, executor = self._chain(work.turn), self.alerts._executor()
-        acted = [(pid, executor.fate(pid) != "executed")
-                 for pid in dict.fromkeys((*work.acted, *(pid for pid, _ in chain.acted)))]
+        # One still running when the binding is disabled may change something yet: named, as not known.
+        acted = [(pid, executor.fate(pid) != "executed") for pid in dict.fromkeys((
+            *work.acted, *(pid for pid, _ in chain.acted), *(pid for pid, fate in chain.fates.items() if fate == "running")))]
         unsure = chain.busy or any(unsure for _, unsure in acted)
         said = {
             "resolved": "狀態：已解決", "agreed": "狀態：你同意結案" + (
                 "" if chain.turn.outcome.status == "done" else "，還沒查完就停下"),
             "denied": "狀態：你拒絕了建議的動作，到此結案",
             "stopped": "狀態：已停止（" + ("你取消了這一輪" if chain.turn.cancelled else "告警綁定已停用") + "）"}[work.ended]
+        acts = self._actions(acted)
         text = LINES.join(filter(None, (
             said, f"解除：{_when(work.resolved_at)}" if work.resolved_at is not None else "解除：還沒收到告警解除的通知",
-            "處置：" + (self._actions(acted) or "無（沒有改任何東西）"),
+            # FA records that the call went out, never whether the change worked: the assistant's words say that.
+            "處置：" + ("批准後送出 " + acts if acts else "無（沒有執行需要你批准的動作）"),
             "有批准的動作不確定有沒有做成，請到工作台確認。" if unsure else "",
-            self._summary(work, chain) if work.ended == "resolved" else "",
+            (self._summary(work, chain) or "助理沒有說結果，請到工作台看這段對話。")
+            if acts and not chain.busy or work.ended == "resolved" else "",
             "" if work.ended == "resolved" or self._full(work) else "要我繼續處理，直接在這裡告訴我。")))
         if self.alerts.result_notice.work_message(work, "end", text, about=work.work_id):
             self._drop(work)

@@ -1,7 +1,7 @@
 # CURRENT-STATE — FA 開工摘要
 
 > **非權威快照**；先讀 AGENTS 與本檔，再按需讀來源。[維護規範](../CONVENTIONS.md#8-current-state)：60行／UTF-8 8KiB內。
-> 2026-12-26（+08）；stage版本見[release.json](../../deploy/stage/release.json)。**第58版起存超過4個skill（或模板超8192 bytes、catalog超4096 bytes）後不能退回第57版前的image**；56版起刪除後API不能退回56版前；73版起stage API不能退回73版前（卡片事件）。API只送v3、閘門武裝，GUARD="1"（不能關、不退版）。
+> 2026-12-27（+08）；stage版本見[release.json](../../deploy/stage/release.json)。**第58版起存超過4個skill（或模板超8192 bytes、catalog超4096 bytes）後不能退回第57版前的image**；56版起刪除後API不能退回56版前；73版起stage API不能退回73版前（卡片事件）。API只送v3、閘門武裝，GUARD="1"（不能關、不退版）。
 > 本文不是操作批准；原資料、回條、unknown與費用上限以來源為準。
 
 ## 現在在哪
@@ -25,7 +25,7 @@
 | 批次 | 結果 |
 |---|---|
 | [ADR-0019 V1～V6](../progress.md#adr0019-v1-v6-1203) | dev跑完：V1、V2、V6過；V3、V4、V5部分通過（寫入入口取秘密沒真環境驗到；ARM runCommand進不了AKS）。跨RG磁碟沒被擋，Neal 12-04接受風險（[ADR](../adr/0019-owner-approved-remediation.md#known-risk-cross-rg-disk)）。 |
-| 客戶上線 | [手冊](../customer-onboarding.md)；public、[private](../progress.md#onboarding-private-1225)到結案都過；復原未跑。[第78版](../progress.md#release-78-1225)～[第82版](../progress.md#release-82-1226)已上stage，手機電腦版未看 |
+| 客戶上線 | [手冊](../customer-onboarding.md)；public、[private](../progress.md#onboarding-private-1225)到結案都過；復原未跑。[78](../progress.md#release-78-1225)～[83版](../progress.md#release-83-1227)已上stage，手機電腦版未看 |
 | 第44～64版 | [63～64](../progress.md#stage-v63-1202)；62模型分頁；61～50見[progress](../progress.md#stage-v50-1119)；[44、45](../progress.md#stage-v44-v45-1107)真人回合待Neal。 |
 
 ## 下一步
@@ -43,17 +43,17 @@
 | stage工作台、告警 | [12-26](../progress.md#console-blocks-1226)：1 GiB、新告警、`MALLOC_ARENA_MAX`、[寄信](../progress.md#outage-email-1226)、[只傳變動](../progress.md#release-82-1226)生效 |
 | 第56～58版未驗證 | [紀錄](../progress.md#current-state-trim-1129)；新增助理未完成時刪它勾的skill會卡住（不可挽回，待修） |
 | 對話存滿 | [已上stage](../progress.md#state-full-1226)；dev部分過，stage未驗 |
-| SDK2.0 | [dev演練過](../progress.md#sdk2-upgrade-1226)；[案例265版39、267版42／42](../progress.md#agent-cases-267) |
+| SDK2.0 | [已上stage](../progress.md#sdk2-upgrade-1226)；[案例265版39、267版42／42](../progress.md#agent-cases-267) |
 | WebIQ只留toolbox | dev[三步](../../deploy/README.md#dev-webiq-env-removal)做完；stage沒做 |
 | 排程接原對話 | Neal 12-01（[說明](../../src/fa-shared-context-poc/README.md#native-routine-same-conversation)）；dev 12-01原對話無人值守跑1次、`never`不出卡（[紀錄](../progress.md#sre-gap-1201)）；12-02 A接原對話InputTokens約2.8倍、無429。 |
-| SRE對照 | [0018](../adr/0018-alert-ingress-push.md)入口dev、stage已開；0017、知識庫待Neal；[0028](../adr/0028-sre-as-application.md)第2～5步、[2之二](../adr/0028-sre-as-application.md#step2b-stage-1214)dev、stage跑通；[0029](../progress.md#report-outcome-1226)dev測中；demo常開；[健康模型告警通](../progress.md#stage-health-model-1216) |
+| SRE對照 | [0018](../adr/0018-alert-ingress-push.md)入口dev、stage已開；0017、知識庫待Neal；[0028](../adr/0028-sre-as-application.md)第2～5步、[2之二](../adr/0028-sre-as-application.md#step2b-stage-1214)dev、stage跑通；[0029](../progress.md#report-outcome-1226)已上stage、真告警未驗；[健康模型告警通](../progress.md#stage-health-model-1216) |
 | [ADR-0027](../adr/0027-connectors-per-turn.md) | connector每回合取，dev已驗 |
 | 接手必知（未修） | `native_turns.py`回合尾巴：Hosted存檔後才標completed（manual／diag／委派等回合先停SDK，上限約15秒，auto不停）；#916已合，dev沒碰到競態。 |
 | 開放項目 | [較早9項](../progress.md#current-state-trim-1116)；發布記send RTT p50／p95。 |
 | stage「＋」IAM | #468：Neal實測「＋」仍待；#469見[ADR-0008 §6](../adr/0008-environment-tiers-staging-cicd.md)。 |
 | ADR-0007／0006 | [0007](../adr/0007-foundry-hosted-native-first.md) N0～N3已合、live PASS；#306記憶風險例外不變；#284draft。0006 T1～T5已部署；T6a／T6b未部署，私人記憶用量未入帳。 |
 | 退役Agent、SP | 退役只有operator CLI（[deploy](../../deploy/README.md#retire-agent)）；SP不升全域acceptance；dev tombstone待批。 |
-| 費用 | 12月dev**停損USD2000**（[12-24](../fa-cloud-budget-status.md#dev-stop-loss-2000-1224)）；量整個訂用帳戶。 |
+| 費用 | 12月dev**停損USD2200**（[12-26](../fa-cloud-budget-status.md#dev-stop-loss-2200-1226)）；量整個訂用帳戶。 |
 
 ## 來源入口
 

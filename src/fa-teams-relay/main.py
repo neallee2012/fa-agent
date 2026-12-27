@@ -48,6 +48,7 @@ import math
 import os
 import random
 import re
+import string
 import sys
 import time
 import unicodedata
@@ -812,9 +813,9 @@ def full_links(text, attachments):
 
 def blocked(inside, outside):
     """Whether Markdown takes a bold mark for the other end of a span: punctuation ``inside`` it, a letter right
-    ``outside``."""
+    ``outside``. Teams reads a non-ASCII symbol there, such as ``¥``, as a letter (CommonMark before 0.31)."""
     return (unicodedata.category(inside)[0] in "PS" and outside and not outside.isspace()
-            and unicodedata.category(outside)[0] not in "PS")
+            and outside not in string.punctuation and unicodedata.category(outside)[0] != "P")
 
 
 def bold_spans(text):
@@ -2276,7 +2277,25 @@ class CardUpdate(Step):
                       for shown in (self.shown(), Shown.named(f"（{self.tool}）")))).attachments[0]
 
 
-NOTICE = TypeAdapter(Annotated[CardNotice | CardUpdate | Result | Question, Field(discriminator="kind")])
+class QuestionUpdate(Strict):
+    """As ``CardUpdate``, for the card of a ``Question``: ``text``, then the question, without buttons."""
+
+    kind: Literal["question_update"]
+    reference: Reference
+    message: Annotated[str, Field(min_length=1, max_length=1024)]
+    question: Annotated[str, Field(min_length=1, max_length=QUESTION_CHARS)]
+    state: Literal["answered", "expired"]
+    text: Annotated[str, Field(min_length=1, max_length=512)]
+
+    def attachment(self):
+        state = CardState(self.state)
+        state.words = self.text
+        whole = Activity(type="message", attachments=[asked_card(done_lines(state), self)])
+        return fits(whole, unstyled(whole)).attachments[0]
+
+
+NOTICE = TypeAdapter(Annotated[CardNotice | CardUpdate | Result | Question | QuestionUpdate,
+                               Field(discriminator="kind")])
 
 
 SEND_TIMEOUT_SECONDS = 60
@@ -2355,8 +2374,9 @@ async def deliver(adapter, app_id, reference, activity, *, sleep):
 
 
 async def update_card(host, app_id, notice, *, sleep):
-    """``notice``, a ``CardUpdate``, on the card's own message: ``sent`` once Teams took it, else ``failed``; the API
-    then asks again a few times. Any container can do it: it needs only the chat's address and the message's ID."""
+    """``notice``, a ``CardUpdate`` or a ``QuestionUpdate``, on the card's own message: ``sent`` once Teams took it, else
+    ``failed``; the API then asks again a few times. Any container can do it: it needs only the chat's address and the
+    message's ID."""
     def write(update):
         return continue_once(host.adapter, app_id, notice.reference.continuation(),
                              lambda context: context.update_activity(update))
@@ -2383,7 +2403,7 @@ async def on_invocation(host, request, caller, *, mode="execute", sleep):
         log("FA_RELAY_NOTIFY_INVALID", reason="body")
         return JSONResponse({"error": "body"}, status_code=422)
     app_id = host.connection_config.get(CLIENT_ID_KEY, "").strip()
-    if isinstance(notice, CardUpdate):
+    if isinstance(notice, (CardUpdate, QuestionUpdate)):
         return await update_card(host, app_id, notice, sleep=sleep)
     activity = notice.activity(mode)
     if size(activity) > TEXT_UTF16_BYTES:
@@ -2433,8 +2453,10 @@ async def on_invocation(host, request, caller, *, mode="execute", sleep):
         state, attempts, status = "failed", "-", "timeout"
         try:
             async with asyncio.timeout_at(deadline):
-                state, attempts, status, _ = await deliver(host.adapter, app_id, notice.reference, activity,
-                                                           sleep=sleep)
+                state, attempts, status, sent = await deliver(host.adapter, app_id, notice.reference, activity,
+                                                              sleep=sleep)
+                if notice.kind == "question":
+                    messages = [sent]
         except TimeoutError:
             pass
     try:
@@ -2460,8 +2482,8 @@ async def on_invocation(host, request, caller, *, mode="execute", sleep):
             return continue_once(host.adapter, app_id, continuation, lambda context: context.update_activity(update))
 
         host.board.track(host.board.refresh(write, notice.reference.conversation.id))
-    if notice.kind == "card_notice" and any(messages):
-        # In the order of the notice's cards, so the API can ask for a ``CardUpdate``.
+    if notice.kind in {"card_notice", "question"} and any(messages):
+        # In the order of the notice's cards, so the API can ask for a ``CardUpdate`` or a ``QuestionUpdate``.
         return JSONResponse({"state": state, "messages": messages})
     return JSONResponse({"state": state})
 

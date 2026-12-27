@@ -127,8 +127,9 @@ def events_from(files):
 
 
 def envelope(event):
-    if (set(event) != ENVELOPE or any(not isinstance(event[k], str) or not event[k]
-                                     for k in ("type", "id", "timestamp"))
+    # ``checkpoint: true`` is the runtime schema's mark on an event that log rotation copied into the new log's start.
+    if (set(event) - {"checkpoint"} != ENVELOPE or event.get("checkpoint", True) is not True
+            or any(not isinstance(event[k], str) or not event[k] for k in ("type", "id", "timestamp"))
             or event["parentId"] is not None and not isinstance(event["parentId"], str)
             or not isinstance(event["data"], dict)
             or re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z", event["timestamp"]) is None):
@@ -340,7 +341,17 @@ def automatic_pairs(events, inherited=0):
 
     The first ``inherited`` events are the predecessor's, found equal to it in order (``validate_inherited``); a pair
     among them was written by an earlier run.
+
+    Log rotation starts the new log with ``session.journal_link`` and copies of what a resume still needs
+    (``checkpoint: true``). A copied pair that a later compaction replaced is only a stub: a success without its
+    summary, a failure without its reason.
     """
+    copied = 0
+    if events and events[0]["type"] == "session.journal_link":
+        if events[0]["data"].get("version") != 1:
+            unsupported()
+        copied = next((n for n, event in enumerate(events) if n and event.get("checkpoint") is not True), len(events))
+    summarized = max((n for n, event in enumerate(events) if _has_summary(event)), default=-1)
     found = [index for index, event in enumerate(events) if event["type"].startswith("session.compaction")]
     if len(found) % 2 or any(events[index]["type"] != COMPACTION_EVENTS[n % 2] for n, index in enumerate(found)):
         unverified()
@@ -355,12 +366,25 @@ def automatic_pairs(events, inherited=0):
         data = complete["data"]
         if start["id"] == complete["id"] or start["data"]["trigger"] != data["trigger"]:
             unverified()
-        if _failed_before_summarizing(start["data"], data, end < inherited):
+        replaced = end < min(copied, summarized)
+        if (_failed_before_summarizing(start["data"], data, end < inherited)
+                or replaced and _failure_stub(start["data"], data)):
             continue
-        if (data.get("success") is not True
-                or not isinstance(data.get("summaryContent"), str) or not data["summaryContent"].strip()):
+        if data.get("success") is not True or not _has_summary(complete) and not replaced:
             unverified()
     return [events[index] for index in found]
+
+
+def _has_summary(event):
+    data = event.get("data")
+    return (event["type"] == COMPACTION_EVENTS[1] and isinstance(data, dict) and data.get("success") is True
+            and isinstance(data.get("summaryContent"), str) and bool(data["summaryContent"].strip()))
+
+
+def _failure_stub(start, complete):
+    attempt = start.get("compactionAttemptId")
+    return (complete.keys() == {"success", "trigger", "compactionAttemptId"} and complete["success"] is False
+            and isinstance(attempt, str) and attempt and complete["compactionAttemptId"] == attempt)
 
 
 def _failed_before_summarizing(start, complete, inherited):

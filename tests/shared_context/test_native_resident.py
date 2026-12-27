@@ -311,7 +311,7 @@ def test_an_image_turn_that_would_not_fit_the_live_files_restores_the_smaller_ch
         stopped.append(True)
 
     files = SimpleNamespace(files={"events.jsonl": "x" * (MAX_BACKUP_BYTES // 4)}, checkpoint_profile=None,
-                            model_provider=None, continue_from=lambda state: None)
+                            model_provider=None, continue_from=lambda state: None, bound=MAX_BACKUP_BYTES)
     live = SimpleNamespace(files=files, released_sha256="a" * 64, alive=lambda: True, reusable=lambda: True,
                            stop=stop, turn=None, model="OFFLINE-model", sdk_session_id="sid")
 

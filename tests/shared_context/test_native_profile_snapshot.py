@@ -30,7 +30,7 @@ Coordinator decision 2026-10-17 (ADR-0009 §3, M7), two rules:
   model added since the baseline. What passes: a new optional field a dump leaves out by default, and anything listed
   in ``V2_ADDED_VALUES_OLD_IMAGES_NEVER_RECEIVE`` and 3d-i's v3 values where no v2 image receives them
   (``_v3_value_old_images_never_receive``), and the capability and skill bounds raised under their deploy rules
-  (``CAPABILITY_BOUND_RAISED``, ``SKILL_BOUND_RAISED``). A change that passes needs no new profile: regenerate the
+  (``CAPABILITY_BOUND_RAISED``, ``SKILL_BOUND_RAISED``, ``STATE_BOUND_RAISED``). A change that passes needs no new profile: regenerate the
   profile snapshot (above) and review the diff. ``FA_REGENERATE_PROFILE_SNAPSHOT`` does not touch the baseline; it is
   written only by ``python -c "import test_native_profile_snapshot as t; c='<commit>'; t.SNAPSHOT.with_name(
   f'native_v2_wire_{c}.json').write_text(t.v2_baseline_text(c), encoding='utf-8', newline='\\n')"`` (same
@@ -630,6 +630,25 @@ SKILL_PACK_BOUND_RAISED = frozenset(
        '{"$ref": "#/$defs/NativeSkillDraftReceipt"} H0 cannot read'])
 
 
+# The saved conversation's bound 8 -> 32 MiB (behavior_sdk_state.MAX_STATE_BYTES). An image only writes a reference above
+# 8 MiB for a conversation that is already above it (``state_write_bound``), so none exists until a later release writes
+# the first; rolling back past the reading release is not allowed after that.
+_CHECKPOINTS = tuple(f"{where}.checkpoint" for where in (
+    "behavior_native_turn_wire.NativeReceipt.assembly<NativeAssembly>",
+    "behavior_native_turn_wire.NativeTurnStatus.receipt<NativeReceipt>.assembly<NativeAssembly>",
+    "native_assembly.NativeAssembly", "native_continuations._Intent",
+    "native_group_wire.NativeGroupActivity.turns.items<NativeReceipt>.assembly<NativeAssembly>",
+    "native_group_wire.NativeGroupStarted.receipt<NativeReceipt>.assembly<NativeAssembly>",
+    "native_turns._Rid.receipt<NativeReceipt>.assembly<NativeAssembly>", "native_turns._Turn.assembly<NativeAssembly>",
+)) + ("behavior_sdk_state.NativeCheckpointTurn.previous", "native_turns._Meta.base_ckpt")
+STATE_BOUND_RAISED = frozenset(
+    [f"{where}.{change}" for where in (
+        "behavior_sdk_state.NativeCheckpointRef", "native_turns._Turn.checkpoints[0]<NativeCheckpointRef>",
+        *(f"{where}<NativeCheckpointRef>" for where in _CHECKPOINTS))
+     for change in ("byte_length: maximum 8388608 -> 33554432", "segments: maximum 16 -> 64")]
+    + [f'{where}: new union variant {{"$ref": "#/$defs/NativeCheckpointRef"}} H0 cannot read' for where in _CHECKPOINTS])
+
+
 # A model a release 31 image can meet only as the value of a field that is new since the baseline and left out by
 # default. Such an image refuses that field itself (its owner has ``additionalProperties: false``), so it never reads the
 # model and the model's shape needs no baseline. Each entry: model -> (its one owner in the baseline, the new field);
@@ -669,7 +688,7 @@ def v2_drift():
     enum / Literal value, request variant or model may be added either; a new optional field left out by default may."""
     return [problem for problem in _unlisted(_drift(_v2_baseline()))
             if problem not in CAPABILITY_BOUND_RAISED | SKILL_BOUND_RAISED | CONNECTOR_BOUND_RAISED
-            | SKILL_PACK_BOUND_RAISED | MODELS_ONLY_IN_NEW_OMITTED_FIELDS | IN_PROCESS_TOOL_MODELS]
+            | SKILL_PACK_BOUND_RAISED | STATE_BOUND_RAISED | MODELS_ONLY_IN_NEW_OMITTED_FIELDS | IN_PROCESS_TOOL_MODELS]
 
 
 def _drift(baseline):
@@ -863,6 +882,7 @@ def test_a_listed_value_inside_an_optional_model_is_not_a_new_union_variant(monk
 def test_every_bound_entry_still_names_a_drift_it_allows():
     # a stale or mistyped entry allows nothing and would stay unnoticed
     assert (CAPABILITY_BOUND_RAISED | SKILL_BOUND_RAISED | CONNECTOR_BOUND_RAISED | SKILL_PACK_BOUND_RAISED
+            | STATE_BOUND_RAISED
             <= set(_unlisted(_drift(_v2_baseline()))))
 
 def _direct_models(annotation):

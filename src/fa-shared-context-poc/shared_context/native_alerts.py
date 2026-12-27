@@ -855,8 +855,7 @@ class NativeAlertService:
                 if error.status != 403:
                     raise
                 raise _AuthorityRefused(error.status, error.body["error"]["code"], "the owner's authority is gone") from None
-            head, active = self._current(binding.binding_id)
-            if head.version_id != binding.request_id or not active.enabled:
+            if self._superseded(intent):
                 raise _AuthorityRefused(403, "NATIVE_ROUTINE_INACTIVE", "the alert binding changed after this alert")
 
         scope = resolve_agent_scope(self.store, self.owner.config, binding.agent_id)
@@ -899,6 +898,13 @@ class NativeAlertService:
                 raise
         NativeTurnGateway._accounted(control, (original, None), composition)
         return original
+
+    def _superseded(self, intent):
+        """Whether the owner's binding no longer permits ``intent``'s turn: disabled, or changed after the alert. A round
+        carries none of the binding's text (``ROUND_CONTENT``, in its work's own conversation), so only disabling the
+        binding stops one."""
+        head, active = self._current(intent.binding_id)
+        return not active.enabled or intent.round is None and head.version_id != intent.version_id
 
     def _submission(self, rid, build):
         """The alert's saved first submission; ``build`` runs only when none is saved. Two concurrent first sends save
@@ -1352,8 +1358,7 @@ class NativeAlertService:
                 or (origin.conversation_id, origin.occurrence.definition_sha256) != (
                     command.conversation_id, command.definition_sha256)):
             raise Problem(403, "NATIVE_ROUTINE_SCOPE", "the alert turn differs from its saved submission")
-        head, active = self._current(binding.binding_id)
-        if head.version_id != binding.request_id or not active.enabled:
+        if self._superseded(intent):
             raise Problem(403, "NATIVE_ROUTINE_INACTIVE", "the alert binding changed after this alert")
         self.routines._current(control, write=True)
         return NativeRoutineCurrent(**command.model_dump())

@@ -9,12 +9,11 @@ import sys
 from copilot import SessionFsFileInfo, SessionFsProvider
 from copilot.rpc import SessionFSReaddirWithTypesEntry, SessionFSReaddirWithTypesEntryType
 
-from .backup_models import MAX_BACKUP_BYTES
 from .errors import Problem
 from .behavior_sdk_state import (
     AUTO_PROFILE, SdkState, CheckpointProfile, CompactionExecution, DIAG_CODEC, DIAG_CODECS,
     RESPONSES_CODEC, RESPONSES_DIAG_CODEC, NativeCheckpointTurn, NativeCompactionExecution,
-    STATE_OVER_BOUND, checked_path, validate_provider_checkpoint,
+    STATE_OVER_BOUND, checked_path, state_write_bound, validate_provider_checkpoint,
 )
 from .behavior_checkpoint_privacy import checkpoint_events, checkpoint_files
 
@@ -91,6 +90,7 @@ class SdkSessionFiles(SessionFsProvider):
             self._inherited_compaction_ids = {e["id"] for e in events_from(state.files)
                                                if e["type"].startswith("session.compaction")}
         self.files = {} if state is None else dict(state.files)
+        self.bound = state_write_bound(0 if state is None else len(state.encoded()))
         self.directories = set(() if state is None else state.directories)
         for name in self.files:
             self._parents(name)
@@ -149,9 +149,9 @@ class SdkSessionFiles(SessionFsProvider):
         completed = sum(done for _, done in self._unwritten_large.values() if done is not None)
         # "full" when the written state plus results that are certain to be written leaves no room; "busy" only
         # when calls still running may finish smaller.
-        if size + completed + reserve_bytes > MAX_BACKUP_BYTES:
+        if size + completed + reserve_bytes > self.bound:
             return "full"
-        if size + completed + running + reserve_bytes > MAX_BACKUP_BYTES:
+        if size + completed + running + reserve_bytes > self.bound:
             return "busy"
         self._unwritten_large[tool_call_id] = [reserve_bytes, None]
         return "reserved"
@@ -258,6 +258,8 @@ class SdkSessionFiles(SessionFsProvider):
                     if any(e["type"].startswith("session.compaction") and e.get("id") not in prior
                            for e in events_from(state.files)):
                         unverified()
+            if len(state.encoded()) > self.bound:
+                raise ValueError(STATE_OVER_BOUND)
         except (ValueError, TypeError) as error:
             # Files within the bound can still pass it once saved as JSON: text gains escapes (13-29% measured).
             self.full = STATE_OVER_BOUND in str(error)
@@ -389,7 +391,7 @@ class SdkSessionFiles(SessionFsProvider):
         except UnicodeError:
             self.failed = True
             raise ValueError("SDK file is not valid UTF-8 text") from None
-        if total > MAX_BACKUP_BYTES:
+        if total > self.bound:
             self.failed = self.full = True
             raise ValueError("SDK filesystem exceeds the backup byte bound")
         self._parents(name)

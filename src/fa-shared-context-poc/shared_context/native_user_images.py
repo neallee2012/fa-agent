@@ -8,9 +8,9 @@ here, so an image that later leaves the model window can still be read back in i
 
 from typing import Literal
 
-from .backup_models import MAX_BACKUP_BYTES
 from .behavior_assistant_wire import InstructionSubmit
 from .behavior_sdk_files import LARGE_RESULT_RESERVE_BYTES
+from .behavior_sdk_state import state_write_bound
 from .behavior_user_images import NativeUserImageStored, NativeUserImageUpload, UserImage, canonical_png, stored
 from .behavior_wire import Digest, Identifier, WireModel
 from .errors import Problem
@@ -71,10 +71,10 @@ async def load_user_images(runtime, agent_id: str, images) -> tuple[tuple[UserIm
     return tuple(loaded)
 
 
-def require_state_room(state_bytes: int, encoded_lengths) -> None:
+def require_state_room(state_bytes: int, encoded_lengths, bound: int) -> None:
     """The SDK keeps each attached image's base64 in the saved conversation (bounded like screenshots); refuse a
     turn whose images and one reply reserve would not fit, instead of losing a paid reply when the state is saved."""
-    if state_bytes + sum(encoded_lengths) + LARGE_RESULT_RESERVE_BYTES > MAX_BACKUP_BYTES:
+    if state_bytes + sum(encoded_lengths) + LARGE_RESULT_RESERVE_BYTES > bound:
         raise Problem(409, "NATIVE_IMAGE_STATE_FULL",
                       "this conversation has no room for these images; start a new conversation")
 
@@ -105,8 +105,8 @@ async def check_user_images(runtime, request) -> None:
     if request.capture.model.supports_image_input is not True:
         raise Problem(422, "NATIVE_IMAGE_UNSUPPORTED", "the selected model does not read attached images")
     loaded = await load_user_images(runtime, runtime.identity.agent_id, images)
-    require_state_room(await _conversation_state_bytes(runtime, request.command.conversation_id),
-                       (len(data) for _, data in loaded))
+    state_bytes = await _conversation_state_bytes(runtime, request.command.conversation_id)
+    require_state_room(state_bytes, (len(data) for _, data in loaded), state_write_bound(state_bytes))
 
 
 async def turn_user_images(runtime, receipt) -> tuple[tuple[UserImage, str], ...]:

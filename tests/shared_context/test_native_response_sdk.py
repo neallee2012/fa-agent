@@ -11,6 +11,7 @@ import pytest
 from starlette.testclient import TestClient
 
 from shared_context.behavior_native_turn_wire import NATIVE_REQUEST
+from shared_context.behavior_sdk_files import SdkSessionFiles
 from shared_context.native_sdk import NativeSdkExecutor
 from shared_context.native_turns import NativeTurnRuntime
 from shared_context.sdk_pin import RUNTIME_VERSION
@@ -524,18 +525,20 @@ def test_an_answer_that_never_ends_stops_at_the_cap_and_the_turn_says_so(
     assert stopped.usage.usage[0].measured_requests == 2  # the cut answer's tokens still count
 
 
-@pytest.mark.parametrize("bound", ["behavior_sdk_files", "behavior_sdk_state"], ids=["write", "save"])
+@pytest.mark.parametrize("bound", ["write", "save"])
 def test_a_turn_that_outgrows_the_saved_state_says_so_and_the_conversation_goes_on(
         local_env, monkeypatch, runtime_path, bound):
     from test_instruction_responses_native import response_bytes
 
-    root = _offline_responses(monkeypatch, f"state-full-{bound[-5:]}")
+    root = _offline_responses(monkeypatch, f"state-full-{bound}")
     sent = []
 
     def provider(request):
         sent.append(json.loads(request.content))
         if len(sent) == 2:  # after rid-2 restored its state: no room is left for what it adds
-            patch.setattr(f"shared_context.{bound}.MAX_BACKUP_BYTES", 1000)
+            patch.setattr(*{"write": (SdkSessionFiles, "bound", property(lambda files: 1000)),
+                            "save": ("shared_context.behavior_sdk_state.MAX_STATE_BYTES", 1000)}[bound],
+                          raising=bound == "save")
         return httpx.Response(200, request=request, headers={"content-type": "text/event-stream"},
                               content=response_bytes(len(sent)))
 

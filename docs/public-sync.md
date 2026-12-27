@@ -10,7 +10,7 @@
 2. 只有那次 deploy-staging **成功**，[public-sync](../.github/workflows/public-sync.yml) 才會開始；失敗、取消或跳過都不會。
 3. 環境 `public-sync` 只允許 `main`。目前的 GitHub 方案不支援 private repo 的必要審核人，所以不會停下來等人核准；改由公開 repo 先保持 private 當審核關（Neal 2026-10-11 決定），Neal 看過推進去的內容再自己改成 public（審查流程見下方「每一版的兩道審查」）。2026-10-12 已改成 public，之後每次同步立刻公開，第一道審查要在 release PR 合併前完成；第二道由 public-sync 最後一步自動比對。
 4. 取出那次部署的**同一個 commit**，只匯出該 commit 追蹤的檔案，套用替換表，再跑下面的 fail-closed 檢查。任何一項沒過就停，什麼都不推。
-5. 讀 `release.json` 的 `version` 與 `milestone`。`milestone` 經同一套替換與檢查後當作 Release 說明。
+5. 讀 `release.json` 的 `version`、`milestone` 和 `notes`，由 [`release_notes.py`](../deploy/stage/release_notes.py) 排成 Release 說明，再經同一套替換與檢查。寫法見下方「Release 說明怎麼寫」。
 6. 推送之前先讀合併成部署 commit 的 release PR 說明（只認合併當時的說明），取出第一道記錄的 `public-sync fingerprint:`。指紋是對 release PR 開出當時的 `main` 算的；合併前 `main` 又前進（有新的合併進來），指紋就過期，這次 release 照樣部署 stage，但**什麼都不會公開**（第 7 步比對不符就停）。復原方式是重做第一道、升 `release.json` 的版本，再開新的 release PR 記錄新指紋（那是另一次要核准的 stage 部署）；重跑這次的 public-sync 沒有用，也不要重跑。
 7. 用公開 repo 的權杖 clone 公開 repo，把整棵樹換成這次匯出（保留 `.git`），`git add -A` 後以 `git write-tree` 算出將要發布的 tree SHA，交給 `prepush_check.py` 和第 6 步的指紋比對。**沒有可用的指紋或不相符，就停下、什麼都不推**（沒有 commit、tag、Release），註記會說明原因。相符才以 `github-actions[bot]` 名義建立**一個** commit `Release <version>`，打 tag `v<version>`，推到公開 repo 的 `main`，再建立同名 GitHub Release。
 8. 最後執行第二道檢查（`gate2_check.py`，唯讀）：公開 tag 的 tree SHA 要等於 release PR 記錄的指紋與部署 commit 的匯出，公開檔案要通過 verify。只要推送成功就會執行，建立 GitHub Release 失敗也不會略過。推送前已比對過指紋，這一步主要是再核一次已發布的內容與 verify；失敗時內容已經公開，只負責亮紅燈叫人（見「每一版的兩道審查」）。
@@ -24,6 +24,23 @@
 - **不要重跑舊的 public-sync**：在 Actions 重跑一個舊的 public-sync 時，若它的 tag 在公開 repo 還不存在，會把**較舊的樹**疊在公開 `main` 最上面。沒有審核人會擋下這種重跑，所以不要手動重跑舊的 public-sync；要補發請改用新的 release。
 - **release 部署失敗後手動部署**：release 部署失敗後，手動觸發 deploy-staging 時填那個 release PR；只有部署的 commit 就是它合併的那一個（中間 `main` 沒有新的合併）才會部署，推送前比對指紋相符，公開 repo 才會收到它。`main` 已經有新的合併時，deploy-staging 的 `release-gate` 在登入 Azure 前就停下（2026-10-16 起；之前會部署較新的 `main` HEAD、只是不公開）。要部署並公開那一版，請對它重做第一道、開新的 release PR 記錄指紋。
 - **指紋因 `main` 前進而過期**：第一道算出指紋後、release PR 合併前，只要 `main` 多了別的合併，部署 commit 的匯出樹就不是第一道審過的那棵。release 仍會部署，但 public-sync 停在推送之前，這一版什麼都不公開。復原：對新的 `main` 重做第一道，升版本，開新的 release PR（又是一次要 Neal 核准的 stage 部署）；不是重跑 public-sync。合併 release PR 前先確認 `main` 沒有動。
+
+<a id="release-notes"></a>
+## Release 說明怎麼寫
+
+Neal 2026-12-27：「我不能從release note看出這次release 有哪些新功能，有哪些新調整和bug fix」。所以 `release.json` 的 `notes` 一定要有四個清單，沒有的寫空清單，說明會寫「這版沒有。」：
+
+```json
+{"version": "…", "milestone": "一句話",
+ "notes": {"new": ["…"], "changed": ["…"], "fixed": ["…"], "notice": ["…"]}}
+```
+
+- `new` 新功能；`changed` 原本就有、這版行為不同的；`fixed` 修正的問題；`notice` 要使用者做的事、退版限制和已知問題。
+- 對照上一版到這版實際合併的 PR，每一項先寫使用者會看到什麼不同，再寫有什麼好處，需要時才寫技術細節（參考 Neal 給的[寫法文章](https://frill.co/blog/mastering-release-notes-best-practices-and-examples)）。`milestone` 也寫好處。只改測試、內部文件或開發工具的不寫。
+- 用到預覽功能的，標「（預覽）」。
+- 不寫 PR 編號：公開 repo 沒有這些 PR，GitHub 會連到不存在的頁面。
+
+少了清單，release PR 的 `compile-contracts` 檢查不會過，deploy-staging 也會在部署前停下。
 
 ## 不會同步的檔案
 

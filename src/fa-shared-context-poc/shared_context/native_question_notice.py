@@ -38,7 +38,7 @@ from .behavior_wire import Digest, Identifier, WireModel
 from .errors import Problem
 from .native_alert_watch import alert_facts
 from .native_card_notice import (
-    _LOST, CAS_ATTEMPTS, LEASE, MAX_ATTEMPTS, RELAY_BUDGET, NotifyRelayClient, Reason, owner_reference,
+    _LOST, CAS_ATTEMPTS, LEASE, MAX_ATTEMPTS, RELAY_BUDGET, NotifyRelayClient, Reason, keep_message, owner_reference,
 )
 from .native_hitl_wire import (
     CARD_NOTICE_ENV, NATIVE_HITL_ERRORS, NATIVE_HITL_PREFIX, QUESTION_NOTICE_PATH, ChoiceText, QuestionText,
@@ -316,13 +316,17 @@ class QuestionNotices:
                                  allow_freeform=asked.allow_freeform,
                                  minutes_left=min(60, math.ceil((notice.answer_by - now).total_seconds() / 60))
                                  if timed else None)
-            state = self.sender.send(relay.invocations_url, body, token, label=LABEL + "_RELAY")
+            outcome = self.sender.ask(relay.invocations_url, body, token, label=LABEL + "_RELAY")
+            state = None if outcome is None else outcome.state
             log.warning("%s_WOKE agent_id=%s state=%s", LABEL, agent_id, state)
             if state == "sent":
                 # A claim that lost its lease settles nothing and so points nowhere.
                 # Nor does ``ask_owner``'s question: it may stay open for weeks, and what the owner types is not for it.
-                if self._settle(principal, qid, attempt, state="sent", relay_oid=relay.relay_oid,
-                                sent_at=self.hitl._now()) and timed:
+                settled = self._settle(principal, qid, attempt, state="sent", relay_oid=relay.relay_oid,
+                                       sent_at=self.hitl._now())
+                if isinstance(outcome.messages, list) and outcome.messages:
+                    keep_message(self.hitl, self.records, view.question, qid, agent_id, outcome.messages[0], question)
+                if settled and timed:
                     self._point(asking, Chat.in_partition(
                         self.records, self._partition(principal), agent_id, relay.relay_oid,
                         reference["conversation"]["id"]), key, notice.answer_by)

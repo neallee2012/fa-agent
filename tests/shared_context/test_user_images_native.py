@@ -159,10 +159,31 @@ def test_image_turns_keep_one_reply_reserve_in_the_saved_conversation():
     from shared_context.behavior_sdk_files import LARGE_RESULT_RESERVE_BYTES
     from shared_context.native_user_images import require_state_room
     room = MAX_BACKUP_BYTES - LARGE_RESULT_RESERVE_BYTES
-    require_state_room(room - 10, (10,))
+    require_state_room(room - 10, (10,), MAX_BACKUP_BYTES)
     with pytest.raises(Problem) as full:
-        require_state_room(room - 10, (11,))
+        require_state_room(room - 10, (11,), MAX_BACKUP_BYTES)
     assert (full.value.status, full.value.body["error"]["code"]) == (409, "NATIVE_IMAGE_STATE_FULL")
+
+
+def test_the_recheck_before_the_model_call_uses_the_bound_of_the_saved_state(monkeypatch):
+    """The saved form is longer than the files' own bytes, so only it tells whether the state is already past 8 MiB."""
+    from types import SimpleNamespace
+    from shared_context import native_user_images
+    from shared_context.behavior_sdk_state import MAX_STATE_BYTES
+    from shared_context.native_sdk import NativeSdkExecutor
+
+    async def one_image(reader, receipt):
+        return ((SimpleNamespace(name="chart.png"), "x" * (3 * 1024 * 1024)),)
+
+    monkeypatch.setattr(native_user_images, "turn_user_images", one_image)
+    executor = SimpleNamespace(reader=object())
+    template = SimpleNamespace(settings=SimpleNamespace(user_text_file_profile=None))
+    receipt = SimpleNamespace(command=SimpleNamespace(images=(object(),), uploads=()),
+                              capture=SimpleNamespace(template=template), routine=None)
+    options = {}
+    files = SimpleNamespace(files={"events.jsonl": "x" * (6 * 1024 * 1024)}, bound=MAX_STATE_BYTES)
+    asyncio.run(NativeSdkExecutor._attach_sources(executor, options, receipt, files, None))
+    assert len(options["user_images"]) == 1
 
 
 def _native_case(local_env, monkeypatch, tmp_path, state_padding=0):

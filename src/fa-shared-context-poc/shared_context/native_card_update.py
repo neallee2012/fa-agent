@@ -1,6 +1,6 @@
 """ADR-0020 補充 2026-12-26: a Teams card that a notice sent (an alert's, a routine's or background work's) shows its
 result, without buttons, once it is decided in the workbench or by a typed command, run by a rule, or can no longer be
-decided.
+decided. So does the card of a question a notice sent, once it is answered or its alert work went on without an answer.
 
 ``NativeHitlService`` says when a card was decided, run or closed, right after that is saved, and the detached executor's
 minute pass, which reads those cards anyway, when one expired. ``changed`` only queues the card for a thread of its own,
@@ -21,11 +21,13 @@ from pydantic import Field, JsonValue
 
 from .behavior_auth import BehaviorPrincipal
 from .behavior_operations import _parse
+from .behavior_wire import WireModel
 from .errors import Problem
 from .native_card_notice import _LOST, MAX_ATTEMPTS, NoticeMessage, message_key, owner_reference
 from .native_hitl import NativeHitlPending
 from .native_hitl_attention import approval_code
-from .native_teams_relay import CHAT_PARTITION, RelayStep, TeamsRelay, detached_reply
+from .native_hitl_wire import NativeHitlQuestionPending, QuestionText
+from .native_teams_relay import CHAT_PARTITION, TEXT, RelayStep, TeamsRelay, _on_card, detached_reply
 
 # Between two tries of one card.
 PAUSE_SECONDS = 10
@@ -42,6 +44,26 @@ class RelayCardUpdate(RelayStep):
     code: Annotated[str, Field(pattern=r"^[0-9]{6}$")]
     state: Literal["allowed", "denied", "handled", "expired"]
     text: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class RelayQuestionUpdate(WireModel):
+    """The ``invocations`` body for a question's card, which then says ``text`` above its question."""
+
+    kind: Literal["question_update"] = "question_update"
+    reference: dict[str, JsonValue]
+    message: str
+    question: QuestionText
+    state: Literal["answered", "expired"]
+    text: str
+
+
+def settled_question(view):
+    """As ``settled_card``, for a question."""
+    if view.attention is not None:
+        return None
+    if view.answer is not None:  # not 助理會接著做: the workbench also takes an answer the turn no longer waits for
+        return "answered", _on_card("answered_card", view.answer.answer)
+    return "expired", TEXT["question_moved_on" if view.question.command.wait == "detached" else "expired"]
 
 
 def settled_card(hitl, view):
@@ -63,30 +85,30 @@ class CardUpdates:
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fa-card-update")
         self.queued = set()  # an expired card comes up every minute
 
-    def changed(self, pid):
-        """Card ``pid`` may no longer wait for the owner. Never blocks or raises."""
+    def changed(self, pid, *, question=False):
+        """Card or question ``pid`` may no longer wait for the owner. Never blocks or raises."""
         if pid in self.queued:
             return
         self.queued.add(pid)
         try:
-            self.pool.submit(self.run_logged, pid)
+            self.pool.submit(self.run_logged, pid, question)
         except RuntimeError:  # the process is ending
             log.warning("FA_CARD_UPDATE_DEFERRED card=%s code=stopping", pid[:8])
 
-    def run_logged(self, pid):
+    def run_logged(self, pid, question):
         self.queued.discard(pid)  # before the card is read: what changes from here on queues it again
         try:
-            self.run(pid)
+            self.run(pid, question)
         except Exception as error:  # the type only: a validation error's text would quote the card's arguments
             log.warning("FA_CARD_UPDATE_DEFERRED card=%s code=%s", pid[:8],
                         error.body["error"]["code"] if isinstance(error, Problem) else type(error).__name__)
 
-    def run(self, pid):
+    def run(self, pid, question):
         """Writes the card once, if a notice sent it and it no longer waits."""
         saved = self.hitl.store.read_record(pid)
         if saved is None:  # a call that never had a card was authorized
             return
-        pending = self.hitl._load(saved, pid, NativeHitlPending)
+        pending = self.hitl._load(saved, pid, NativeHitlQuestionPending if question else NativeHitlPending)
         partition = CHAT_PARTITION.format(tenant=pending.tenant_id, team=pending.team_id)
         try:
             record = self.records.get(partition, message_key(pid))
@@ -100,8 +122,8 @@ class CardUpdates:
         scope = self.hitl.resolve_agent(row.agent_id)
         owner = BehaviorPrincipal(str(scope.tenant_id), scope.human_oid, scope.team_id, "human", None,
                                   frozenset({"read"}))
-        view = self.hitl.read(owner, pid)
-        settled = settled_card(self.hitl, view)
+        view = self.hitl.read_question(owner, pid) if question else self.hitl.read(owner, pid)
+        settled = settled_question(view) if question else settled_card(self.hitl, view)
         if settled is None:
             return
         for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -124,6 +146,9 @@ class CardUpdates:
         relay, sender = self.notices.relays.get(row.agent_id), self.notices.sender
         reference = None if relay is None else owner_reference(self.hitl, self.records, owner, relay, row.agent_id)
         token = None if reference is None else sender.token(label=LABEL)
-        return token is not None and sender.send(relay.invocations_url, self.notices.step(
-            view.pending, RelayCardUpdate, reference=reference, message=row.message,
-            code=approval_code(row.pending_id), state=state, text=text), token, label=LABEL) == "sent"
+        if token is None:
+            return False
+        fields = {"reference": reference, "message": row.message, "state": state, "text": text}
+        body = (self.notices.step(view.pending, RelayCardUpdate, code=approval_code(row.pending_id), **fields)
+                if row.question is None else RelayQuestionUpdate(question=row.question, **fields))
+        return sender.send(relay.invocations_url, body, token, label=LABEL) == "sent"

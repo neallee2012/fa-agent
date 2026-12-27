@@ -100,7 +100,7 @@ Neal 原話（2026-10-02 16:57）：
   - ~~2026-10-04 晚間起，每一次部署都要 Neal 事先核准~~（Neal 原文：「後續如果要上staging，需要我的核准」；2026-12-26 起由上面的四個條件取代）。不符合四個條件的 release 和手動觸發 deploy-staging，仍要先取得 Neal 對該次部署的核准。CI 的觸發條件不變；改 `release.json` 一律走上面的發布順序。
   - ~~merge 到 main 就部署~~（2026-10-02 起，到 2026-10-03 為止）。
   - **2026-10-03 起改為「發布版本才部署」**。Neal 23:12 原文：「可否改成不要每一次merge to main都佈署stage，而是每一個milestone or version佈署一次」。
-    - 發布方式：開一個小 PR，只改 `deploy/stage/release.json` 的 `version` 和 `milestone`。合併後，CI 部署當下 main 的完整內容。（2026-10-05 起由總協調在 dev 完整測試後開，PR 內附的內容見上面的發布順序。）
+    - 發布方式：開一個小 PR，只改 `deploy/stage/release.json` 的 `version`、`milestone` 和 `notes`（[`notes`](../public-sync.md#release-notes) 是 2026-12-27 起）。合併後，CI 部署當下 main 的完整內容。（2026-10-05 起由總協調在 dev 完整測試後開，PR 內附的內容見上面的發布順序。）
     - 其他 merge 都不會觸發部署。另外保留 `workflow_dispatch`，只能在 main 上手動觸發，同樣部署 main HEAD。
     - 2026-10-16 起 deploy-staging 在 Azure 登入前核對：部署的 commit 必須是 release PR（改了 `deploy/stage/release.json`、帶第一道指紋）的合併 commit（手動觸發要填那個 PR）；main 在 release PR 之後又前進，就要開新的 release PR。見 [stage 部署說明](../../src/fa-shared-context-poc/README.md)「release 門檻」。
     - 2026-10-16 記錄：「誰合併 release PR」目前沒有、也無法由系統強制。repo 是免費方案的 private repo，branch protection 與 rulesets 的 API 都回 403；repo 沒有 CODEOWNERS；agent 工作階段也用 `neallee2012` 合併，所以檢查 `mergedBy` 永遠會通過，門檻因此不加這項檢查。四個條件（2026-12-26 前是由 Neal 決定）目前靠流程遵守。真正強制需要兩件事：agent 改用獨立的 GitHub App 身分合併，以及升級 Pro／Team 方案，在 `staging` environment 設必要審核人。

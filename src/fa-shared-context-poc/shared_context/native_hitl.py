@@ -567,6 +567,8 @@ class NativeHitlService:
                     self._card_changed(pending_id(principal.tenant_id, principal.team, command.action.call))
                 elif isinstance(command, (NativeHitlDecision, NativeHitlClose)):
                     self._card_changed(command.pending_id)
+                elif isinstance(command, NativeHitlAnswer):
+                    self._card_changed(command.question_id, question=True)
 
     def _submit(self, principal, command):
         """Only the first acknowledged intent can apply its control mutation; never an external action."""
@@ -627,9 +629,9 @@ class NativeHitlService:
             self.detached_executor.allowed(command.pending_id)
         return value
 
-    def _card_changed(self, pid):
+    def _card_changed(self, pid, *, question=False):
         if self.card_updates is not None:
-            self.card_updates.changed(pid)
+            self.card_updates.changed(pid, question=question)
 
     def _version(self, principal, command, rows):
         head_key = self._head_key(principal)
@@ -1020,6 +1022,7 @@ class NativeHitlService:
 
         self.store.transact(ControlRequest(request_id=hitl_key("owner-ask-end", question.tenant_id, question.team_id, qid),
                                            request_digest=qid, read_set=(ikey,)), changes)
+        self._card_changed(qid, question=True)
 
     def _question_changes(self, principal, intent, rows, now, result):
         command = intent.command

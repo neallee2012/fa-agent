@@ -38,7 +38,8 @@ from .errors import Problem
 from .native_hitl import OPEN_CARD_PREFIX
 from .native_hitl_attention import _open_card, approval_code
 from .native_hitl_wire import (
-    CARD_NOTICE_ENV, CARD_NOTICE_PATH, NATIVE_HITL_ERRORS, NATIVE_HITL_PREFIX, PURPOSE_CHARS, card_notice_enabled,
+    CARD_NOTICE_ENV, CARD_NOTICE_PATH, NATIVE_HITL_ERRORS, NATIVE_HITL_PREFIX, PURPOSE_CHARS, QuestionText,
+    card_notice_enabled,
 )
 from .native_teams_reach import NOTIFY_RELAYS_ENV, TeamsReach, notify_relays, reach_key
 from .native_teams_relay import (
@@ -103,10 +104,12 @@ class NoticeMessage(WireModel):
     more fields."""
 
     kind: Literal["fa_card_notice_message"] = "fa_card_notice_message"
-    pending_id: Digest
+    pending_id: Digest  # the question's ID on a question's row
     agent_id: Identifier
     message: Annotated[str, Field(min_length=1, max_length=1024)]
     state: Literal["open", "done", "gave_up"] = "open"
+    # A question as its card shows it, after the name of its work (``native_question_notice``); None for a step's card.
+    question: QuestionText | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class CardNoticeReport(WireModel):
@@ -125,6 +128,19 @@ def notice_key(pending_id):
 
 def message_key(pending_id):
     return "hm-" + hashlib.sha256(pending_id.encode("utf-8")).hexdigest()[:40]
+
+
+def keep_message(hitl, records, saved, card_id, agent_id, message, question=None):
+    """Where Teams has the card of ``saved``, for ``native_card_update``. Best effort: without it a card stays as it was
+    sent, and a press of it still says what became of it."""
+    try:
+        row = NoticeMessage(pending_id=card_id, agent_id=agent_id, message=message, question=question)
+        records.create(CHAT_PARTITION.format(tenant=saved.tenant_id, team=saved.team_id), message_key(card_id),
+                       row.model_dump(mode="json"))
+        if hitl.card_updates is not None:  # decided or answered while the relay was still sending it
+            hitl.card_updates.changed(card_id, question=question is not None)
+    except Exception as error:  # the type only: a validation error's text would quote what the relay sent
+        log.warning("FA_CARD_MESSAGE_UNSAVED error=%s", type(error).__name__)
 
 
 class NoticeCard(RelayStep):
@@ -496,28 +512,13 @@ class CardNotices:
                 except Problem as error:
                     log.warning("FA_CARD_NOTICE_UNSETTLED code=%s", error.body["error"]["code"])
             if state == "sent" and isinstance(outcome.messages, list):
-                self._keep([item for item in views if item.pending.pending_id in shown], outcome.messages)
+                for item, message in zip((item for item in views if item.pending.pending_id in shown), outcome.messages):
+                    keep_message(self.hitl, self.records, item.pending, item.pending.pending_id, agent_id, message)
         except Problem as error:
             # The row stays sending; its lease lets the waiting Hosted's next report claim it again.
             log.warning("FA_CARD_NOTICE_UNSETTLED code=%s", error.body["error"]["code"])
         except Exception as error:  # the type only: a validation error's text would quote the card's arguments
             log.warning("FA_CARD_NOTICE_UNSETTLED code=%s", type(error).__name__)
-
-
-    def _keep(self, views, messages):
-        """Where Teams has each card, for ``native_card_update``. Best effort: without it a card stays as it was sent,
-        and a press of it still says what became of the step."""
-        for view, message in zip(views, messages):
-            pending = view.pending
-            try:
-                row = NoticeMessage(pending_id=pending.pending_id, agent_id=pending.command.action.call.agent_id,
-                                    message=message)
-                self.records.create(CHAT_PARTITION.format(tenant=pending.tenant_id, team=pending.team_id),
-                                    message_key(pending.pending_id), row.model_dump(mode="json"))
-                if self.hitl.card_updates is not None:  # decided while the relay was still sending it
-                    self.hitl.card_updates.changed(pending.pending_id)
-            except Exception as error:  # the type only: a validation error's text would quote what the relay sent
-                log.warning("FA_CARD_MESSAGE_UNSAVED error=%s", type(error).__name__)
 
     def announce(self, principal, pid):
         """ADR-0028 step 2: claim and send a detached card's notice right after ``/pending`` saved it, or its

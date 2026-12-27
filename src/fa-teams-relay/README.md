@@ -199,18 +199,19 @@ relay 送一張卡，畫法和上面的提問卡相同（`question_card`）：�
    `FA_RELAY_NOTIFY_REFUSED caller=<sha256(user_id) 前 12 碼>`。旗標值預定是 API managed identity 的 principal oid；
    **平台對 managed identity 呼叫者放進 `user_id` 的值在 dev 還沒讀過（N8）**，所以 dev 第一次呼叫要比對這行的雜湊，
    確認是 oid 再開。
-2. body 只收四種形狀（提問卡見上面），多一個欄位、少一個必填欄位、型別不對（數字不收字串）都回 422、不送。`subject`、`explanation`、`steps` 是 2026-12-24 加的，API 從舊 relay 收到 422 時會改送沒有這些欄位的寫法：
+2. body 只收五種形狀（提問卡見上面），多一個欄位、少一個必填欄位、型別不對（數字不收字串）都回 422、不送。`subject`、`explanation`、`steps` 是 2026-12-24 加的，API 從舊 relay 收到 422 時會改送沒有這些欄位的寫法：
    - `{"kind": "card_notice", "reference", "cards", "more", "workbench_url"?}`：`cards` 最多 5 張，每張
      `{"code"（6 位數字）, "tool", "target", "arguments"（JSON 物件）, "minutes_left"（分鐘數）, "subject"?, "explanation"?}`；`more` 是這則訊息放不下、
      要到工作台看的張數。`cards` 空而 `more` 是 0 也回 422。`workbench_url` 只收 `https://`。
      `subject` 是 API 從參數認出的資源，例如「vm-fa-demo2（rg-fa-demo-dev）」；`explanation` 是助理自己寫的 `{"purpose"（1～200 字）, "reason"（1～600 字）}`，不能全是空白。
    - `{"kind": "result", "reference", "text", "steps"?, "workbench_url"?}`：API 組好的回合結果，沒有 `steps` 時和回覆用一樣的格式送出。`steps` 是告警結案才有的「做過的動作」（至少一個），
-     每個是上面那張卡的欄位去掉 `code` 與 `minutes_left`，加上選填的 `uncertain`（不確定有沒有執行）；這種結果送成一張卡，見第 3 點最後。回覆與結果裡，粗體標記內側是標點、外側緊接文字時
+     每個是上面那張卡的欄位去掉 `code` 與 `minutes_left`，加上選填的 `uncertain`（不確定有沒有執行）；這種結果送成一張卡，見第 3 點最後。回覆與結果裡，粗體標記內側是標點、外側緊接文字或「¥」這類非 ASCII 符號時
      （`**9:10（台北時間）**整理`），Markdown 不會把 `**` 當粗體；relay 在外側補一個髮絲空格（U+200A）讓它生效。程式碼（圍欄與
      反引號內）、可能是算式的 `**`（兩側都是 ASCII，或整行對不成對），以及列出批准卡的回覆（要照原樣顯示會執行什麼）都不動。
    - `{"kind": "card_update", "reference", "message", "code", "state", "text"?, "tool", "target", "arguments", "subject"?, "explanation"?}`（2026-12-26）：
      card_notice 送出的一張卡在別處決定或過期了，把 Teams 訊息 `message` 換成結果、沒有按鈕；`state` 是 `allowed`、`denied`、`handled` 或 `expired`，`text` 是卡片開頭要寫的話，沒有時用該狀態固定的那一行。
      內容放不下時只留工具名。照決定後的卡片更新重試，整次最多 60 秒；Teams 收下回 `sent`，否則回 `failed`，由 API 再叫。記 `FA_RELAY_CARD_WRITE phase=elsewhere`。
+   - `{"kind": "question_update", "reference", "message", "question", "state", "text"}`（2026-12-27）：同上，換的是提問卡；`state` 是 `answered` 或 `expired`，卡片寫 `text`，下面是問題。
    - `reference` 是第二片送給 API 的形狀，一個欄位都不能多：
      `{"serviceUrl", "bot": {"id"}, "conversation": {"id", "tenantId", "conversationType": "personal"}}`。relay 補上
      `channelId: "msteams"`，組成 SDK 的 conversation reference。
@@ -253,7 +254,7 @@ relay 送一張卡，畫法和上面的提問卡相同（`question_card`）：�
    `on_turn_error`，預設會把「Exception caught : …」送進同一段聊天、而且正常返回，沒接住的話送失敗也會被當成送出。
 5. Teams 回 429、412、502、504 時在同一次請求內再試，最多 3 次，間隔 0.25、0.5、1 秒各乘 1～2 倍的隨機抖動（合計最多 3.5 秒）。整次送出（含重試與按鈕卡片）最多 60 秒，文字沒送出就回 `failed`；文字送出後，按鈕卡片另有最多 15 秒（不超過 60 秒上限），遇到 `blocked` 就停，到期或失敗仍回 `sent`，所以不會和 API 120 秒租約後的下一次喚醒重疊；API 呼叫 relay 的逾時要大於 60 秒。Teams 已收下訊息、之後 SDK 關連線才出錯時仍回 `sent`，避免 API 重送。
    回 403 而且錯誤 body 的 `code` 或 `subCode`（頂層或 `error` 底下）是 `MessageWritesBlocked` 或 `ForbiddenOperationException`
-   時回 `{"state": "blocked"}`，不重試；Teams 實際把它放在哪個欄位 dev 還沒看過（N6）。送出成功回 `{"state": "sent"}`，card_notice 另附 `messages`（每張卡有按鈕的那則 Teams 訊息 ID，依 `cards` 的順序，沒有就是 null；全都沒有時不附這個欄位）；其他錯誤
+   時回 `{"state": "blocked"}`，不重試；Teams 實際把它放在哪個欄位 dev 還沒看過（N6）。送出成功回 `{"state": "sent"}`，card_notice 和 question 另附 `messages`（每張卡有按鈕的那則 Teams 訊息 ID，依 `cards` 的順序，沒有就是 null；全都沒有時不附這個欄位）；其他錯誤
    （含其他 403、重試用完、token 或網路錯誤）回 `{"state": "failed"}`，由 API 的 120 秒租約決定要不要再叫一次。
 6. 送出的呼叫記一行 `FA_RELAY_NOTIFY kind=… state=… attempts=… status=… buttons=送出/要送`（Teams 的 HTTP 狀態碼，成功或沒有狀態碼時是 `-`；
    `buttons` 是文字形式的按鈕卡片數），最後的 `whole=` 是整張送到的卡數；

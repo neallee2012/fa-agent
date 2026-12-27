@@ -10,7 +10,7 @@ from shared_context.behavior_native_turn_wire import NativeReceipt
 from shared_context.errors import Problem
 from shared_context.native_alert_work import AGREE, GO_ON, ROUND_CONTENT, AlertWork
 from shared_context.native_hitl_wire import NativeHitlAnswer
-from shared_context.native_routine_wire import ALERT_DONE, NativeRoutineTurnSource
+from shared_context.native_routine_wire import ALERT_DONE, NativeRoutineCheck, NativeRoutineTurnSource
 from shared_context.native_teams_relay import TEXT
 from test_native_alert_cards import (
     HITL, STOP_VM, allow, carded, carry, decide, executor_rid, executor_turns, raise_card, state)
@@ -233,7 +233,9 @@ def test_the_closing_message_names_what_ran_in_an_earlier_round(carded):
     ended(case, following.request_id, "done")
     answer(case, question(case, rid), AGREE)
     ticks(case)
-    assert "處置：execute_resource_action" in texts(case)[-1]
+    # The call went out; only the assistant can say whether the change worked.
+    assert "處置：批准後送出 execute_resource_action" in texts(case)[-1]
+    assert SUMMARY in texts(case)[-1]
 
 
 @pytest.mark.parametrize("allowed", [False, True])
@@ -472,6 +474,69 @@ def test_two_alternatives_allowed_at_once_are_both_followed(carded):
     assert work_of(case, rid).asked is None and state(case, more) == "pending"
     work = case.clock.alerts.work
     assert set(work._chain(work_of(case, rid).turn).rids) == {rid, first, second}  # each is paid for
+
+
+def test_an_action_running_as_the_binding_is_disabled_is_not_called_nothing(carded):
+    case = carded
+    binding_id = bind(case)["binding"]["binding_id"]
+    rid = post(case, binding_id, alert()).json()["request_id"]
+    turn = case.remote.records[rid]
+    card = raise_card(case, turn, None, "call-1")
+    ended(case, rid, "done")
+    allow(case, card)
+    ticks(case, 1)
+    assert carry(case, turn, card, "exec-1").status_code == 200
+    bind(case, "binding-v2", binding_id=binding_id, expected_version_id="binding-v1", enabled=False)
+    ticks(case)
+    said = texts(case)[-1]
+    assert "已停止（告警綁定已停用）" in said and "處置：批准後送出 execute_resource_action" in said and "不確定有沒有執行" in said
+    assert SUMMARY not in said  # what the assistant said before the action, not of it
+
+
+def test_an_action_whose_turn_reported_nothing_is_not_left_to_look_done(carded):
+    case = carded
+    binding_id = bind(case)["binding"]["binding_id"]
+    rid = post(case, binding_id, alert()).json()["request_id"]
+    turn = case.remote.records[rid]
+    card = raise_card(case, turn, None, "call-1")
+    ended(case, rid, "done")
+    allow(case, card)
+    assert carry(case, turn, card, "exec-1").status_code == 200
+    case.remote.completed(executor_rid(case, turn, card))
+    ticks(case, 1)
+    bind(case, "binding-v2", binding_id=binding_id, expected_version_id="binding-v1", enabled=False)
+    ticks(case)
+    assert "處置：批准後送出 execute_resource_action" in texts(case)[-1] and "助理沒有說結果" in texts(case)[-1]
+
+
+def test_a_round_goes_on_when_the_owner_edits_the_binding_before_it_is_sent(carded):
+    case = carded
+    binding_id = bind(case)["binding"]["binding_id"]
+    rid = post(case, binding_id, alert()).json()["request_id"]
+    case.remote.completed(rid)
+    case.remote.records[rid] = NativeReceipt.model_validate({
+        **case.remote.records[rid].model_dump(), "outcome": {"status": "not_done", "summary": SUMMARY}})
+    ticks(case, 1)
+    assert work_of(case, rid).running is not None and rounds(case) == []
+    bind(case, "binding-v2", binding_id=binding_id, expected_version_id="binding-v1", content="Look at the disks first.")
+    ticks(case, 1)
+    [following] = rounds(case)
+    control = case.clock.alerts.result_notice.turns(case.agent_id)[0].composition.runtime.work_policy
+
+    def check(record):
+        """Hosted asks before a turn starts."""
+        return case.clock.alerts.check(control, case.agent_id, NativeRoutineCheck(
+            request_id=record.request_id, conversation_id=record.routine.conversation_id,
+            definition_sha256=record.routine.occurrence.definition_sha256))
+    assert check(following).definition_active
+    with pytest.raises(Problem, match="binding changed"):  # the alert's own turn carries the old text
+        check(case.remote.records[rid])
+    bind(case, "binding-v3", binding_id=binding_id, expected_version_id="binding-v2", enabled=False)
+    with pytest.raises(Problem, match="binding changed"):
+        check(following)
+    bind(case, "binding-v4", binding_id=binding_id, expected_version_id="binding-v3")
+    ended(case, following.request_id, "done")
+    assert work_of(case, rid).asked is not None
 
 
 def test_a_round_that_runs_as_the_binding_is_disabled_ends_first_so_its_card_closes(carded):

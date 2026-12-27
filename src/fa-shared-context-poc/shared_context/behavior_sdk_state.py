@@ -29,6 +29,7 @@ ARCHIVE_CODECS = {
 DIAG_ARCHIVE_CODECS = frozenset(ARCHIVE_CODECS[name] for name in DIAG_CODECS)
 RESPONSES_ARCHIVE_CODECS = frozenset(ARCHIVE_CODECS[name] for name in RESPONSES_CODECS)
 SDK_STATE_HTTP_BYTES = MAX_BACKUP_BYTES + 4096
+MAX_STATE_BYTES = 32 * 1024 * 1024  # the largest saved conversation this build reads; ``state_write_bound`` is what it writes
 SDK_STATE_ERRORS = frozenset({
     "SDK_STATE_INCOMPLETE", "SDK_STATE_UPLOAD_UNKNOWN", "SDK_STATE_PRIVATE_MATERIAL",
     "SDK_STATE_UNSUPPORTED_FORMAT", "SDK_STATE_SOURCE_UNVERIFIED",
@@ -103,6 +104,12 @@ class CheckpointSource(WireModel):
 STATE_OVER_BOUND = "SDK state exceeds the existing backup byte bound"
 
 
+def state_write_bound(saved_bytes):
+    """What a turn may make its conversation's state: ``MAX_BACKUP_BYTES``, which every earlier release reads, unless
+    the saved state is already past it, which none of them reads anyway."""
+    return MAX_BACKUP_BYTES if saved_bytes <= MAX_BACKUP_BYTES else MAX_STATE_BYTES
+
+
 def checked_path(value):
     if (not isinstance(value, str) or not value or "\\" in value or "\x00" in value
             or value.startswith("/") or any(p in {"", ".", ".."} or ":" in p for p in value.split("/"))):
@@ -148,7 +155,7 @@ class SdkState(WireModel):
             if self.projected_event_ids is not None:
                 raise ValueError("ordinary checkpoints cannot declare diagnostic projection")
             validate_checkpoint_files(self.files, model_provider=self.model_provider)
-        if len(self.encoded()) > MAX_BACKUP_BYTES:
+        if len(self.encoded()) > MAX_STATE_BYTES:
             raise ValueError(STATE_OVER_BOUND)
         return self
 
@@ -219,7 +226,7 @@ NATIVE_CODECS = {
 NATIVE_DIAG_CODECS = frozenset(NATIVE_CODECS[name] for name in DIAG_CODECS)
 NATIVE_RESPONSES_CODECS = frozenset(NATIVE_CODECS[name] for name in RESPONSES_CODECS)
 NATIVE_SEGMENT_BYTES = 512 * 1024  # base64 of one segment plus its envelope stays below the 1 MB item limit
-NATIVE_MAX_SEGMENTS = -(-MAX_BACKUP_BYTES // NATIVE_SEGMENT_BYTES)
+NATIVE_MAX_SEGMENTS = -(-MAX_STATE_BYTES // NATIVE_SEGMENT_BYTES)
 
 
 class NativeCheckpointScope(WireModel):
@@ -285,7 +292,7 @@ class NativeCheckpointRef(WireModel):
     conversation_id: Identifier
     sdk_session_id: Identifier
     sha256: Digest
-    byte_length: Annotated[int, Field(gt=0, le=MAX_BACKUP_BYTES)]
+    byte_length: Annotated[int, Field(gt=0, le=MAX_STATE_BYTES)]
     segments: Annotated[int, Field(ge=1, le=NATIVE_MAX_SEGMENTS)]
     lineage: NativeCheckpointLineage | None = Field(default=None, exclude_if=lambda value: value is None)
     source: NativeCheckpointSource | None = Field(default=None, exclude_if=lambda value: value is None)

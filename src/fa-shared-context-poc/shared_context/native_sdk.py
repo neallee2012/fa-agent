@@ -1308,7 +1308,7 @@ class NativeSdkExecutor:
             images = tuple((image.name, data) for image, data in await turn_user_images(self.reader, receipt))
             # Checked again on the exact restored state (an earlier queued turn may have grown it), before any model call.
             require_state_room(sum(len(content.encode("utf-8")) for content in files.files.values()),
-                               (len(data) for _, data in images))
+                               (len(data) for _, data in images), files.bound)
             options["user_images"] = images
         if turn_uploads(receipt.command):
             options["user_uploads"] = receipt.command.uploads

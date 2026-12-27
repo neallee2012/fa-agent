@@ -3,9 +3,8 @@ import pytest
 from pydantic import ValidationError
 
 from shared_context.behavior_sdk_state import (
-    NATIVE_MAX_SEGMENTS, NATIVE_SEGMENT_BYTES, NativeCheckpointRef, NativeCheckpointScope, StoredSdkArchive,
+    MAX_STATE_BYTES, NATIVE_MAX_SEGMENTS, NATIVE_SEGMENT_BYTES, NativeCheckpointRef, NativeCheckpointScope, StoredSdkArchive,
 )
-from shared_context.backup_models import MAX_BACKUP_BYTES
 
 SHA = "a" * 64
 
@@ -22,7 +21,7 @@ def test_reference_round_trips_and_names_its_scope():
     assert NativeCheckpointRef.model_validate_json(original.model_dump_json()) == original
     assert original.scope == NativeCheckpointScope(agent_id="fa-agent-cc96", conversation_id="cid-1",
                                                    sdk_session_id="sdk-1")
-    assert NATIVE_MAX_SEGMENTS * NATIVE_SEGMENT_BYTES >= MAX_BACKUP_BYTES
+    assert NATIVE_MAX_SEGMENTS * NATIVE_SEGMENT_BYTES >= MAX_STATE_BYTES
 
 
 @pytest.mark.parametrize("changes", [
@@ -31,7 +30,7 @@ def test_reference_round_trips_and_names_its_scope():
     {"codec": "native-session-fs-responses-v1"},
     {"model_provider": "openai-responses"},
     {"codec": "artifact-session-fs-v1"},
-    {"byte_length": MAX_BACKUP_BYTES + 1, "segments": NATIVE_MAX_SEGMENTS + 1},
+    {"byte_length": MAX_STATE_BYTES + 1, "segments": NATIVE_MAX_SEGMENTS + 1},
 ])
 def test_reference_refuses_partial_coverage_or_a_foreign_codec(changes):
     with pytest.raises(ValidationError):
