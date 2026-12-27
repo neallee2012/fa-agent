@@ -199,7 +199,7 @@ def test_real_sdk_image_callback_reaches_native_store_and_does_not_leak_into_the
 
     class PrivateClient(CopilotClient):
         def __init__(self, *args, **kwargs):
-            kwargs["env"] = child_environment(tmp_path / "private")
+            kwargs["runtime"].env = child_environment(tmp_path / "private")
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(m2_copilot, "CopilotClient", PrivateClient)

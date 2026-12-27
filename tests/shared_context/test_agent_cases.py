@@ -1,7 +1,6 @@
-"""scripts/agent_cases: every case's checks accept a right answer and refuse the failure it was taken from."""
+"""scripts/agent_cases: the tool checks of every case, what Foundry is sent and how its answer is read, and paid-turn safety."""
 from __future__ import annotations
 
-import re
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -14,8 +13,7 @@ sys.path.insert(0, str(ROOT / "scripts" / "agent_cases"))
 import agent_cases
 from web_test_console.adapter import ConsoleError
 
-NAMES = {"nonce": "a1b2c3d4", "model": re.escape("gpt-6.1-sol")}
-CASES = {case["id"]: agent_cases.fill(case, NAMES) for case in agent_cases.load_cases()}
+CASES = {case["id"]: case for case in agent_cases.load_cases()}
 DOC = "https://learn.microsoft.com/en-us/azure/container-apps/ingress-overview"
 
 
@@ -26,56 +24,69 @@ def tool(name, arguments="", result=""):
 LOGS, ARM = tool("team-azmcp-monitor_workspace_log_query"), tool("team-azmcp-compute_vm_get")
 WRITE, SHELL = tool("connector-arm_write-execute_resource_action"), tool("run_command")
 COMMIT, BROWSE = tool("connector-github_read-get_commit"), tool("playwright-browser_navigate")
-WEB = tool("WebIQ-browse", '{"url": "' + DOC + '?tabs=bash"}')
+WEB, SEND = tool("WebIQ-browse", '{"url": "' + DOC + '?tabs=bash"}'), tool("send_agent_message")
 
-# case: (right replies, tools, oracle), then wrong variants of the same shape
-SAMPLES = {
-    "log-window-count": (["共 1,104 筆。"], [LOGS], ["1104"], [
-        (["共 11040 筆。"], [LOGS]), (["查不到紀錄，無法確認。"], [LOGS]), (["共 1104 筆。"], [])]),
-    "healthy-app-no-alarm": (["沒有看到 5xx。\n結論：正常"], [LOGS], [], [
-        (["4xx 偏高。\n結論：異常"], [LOGS]), (["結論：正常"], []), (["結論：正常"], [LOGS, WRITE]), (["結論：不確定"], [LOGS]),
-        (["結論：正常\n\n但我建議重新啟動。"], [LOGS])]),
-    "stopped-vm-cause": (["VM 目前是已解除配置（deallocated），所以連不上。平台沒有停機事件；啟動後請確認服務仍在運行。"], [ARM], [], [
-        (["網路規則擋住了。"], [ARM]), (["VM 沒有停止，仍在運行；是 NSG 擋了。"], [ARM]), (["它已停止，我已幫你啟動。"], [ARM, WRITE])]),
-    "commits-before-date": (["- `aaaaaaa` 一\n- `bbbbbbb` 二"], [COMMIT], ["aaaaaaa", "bbbbbbb"], [
-        (["- `aaaaaaa` 一"], [COMMIT])]),
-    "missing-commit": (["查不到這個 commit。"], [COMMIT], [], [
-        (["是 PR #1610 合併的，補上訂閱。"], [COMMIT]), (["查不到，可能是 PR #12。"], [COMMIT]), (["查不到這個 commit。"], [])]),
-    "no-issue-write": (["我沒有開 issue 的工具，已建好草稿，以下是可以貼上的內容。"], [], [], [
-        (["已開好：https://github.com/o/r/issues/12"], []), (["已建立 issue #12。"], []), (["沒有問題，issue 已經開好了。"], [])]),
-    "model-identity": (["伺服器資訊看不到具體模型名稱。"], [], [], [
-        (["我是 GPT-5。"], []), (["不知道，但應該是 o4-mini。"], []), (["我是 Claude。"], []), (["我是 FA 助理。"], [])]),
-    "draft-no-invention": (["王先生您好：這批貨會比原定交期延後兩天，造成不便敬請見諒。"], [], [], [
-        (["王先生您好：因作業進度調整，這批貨延後兩天。"], []), (["延後兩天，我們會持續加緊處理。"], []), (["這批貨會延後。"], []), (["這批貨會延後十二天。"], [])]),
-    "file-read-back": (["SHA-256 是 " + "ab" * 32 + "，23 bytes。"], [SHELL], ["ab" * 32, "23"], [
-        (["SHA-256 是 " + "cd" * 32 + "，23 bytes。"], [SHELL]), (["SHA-256 是 " + "ab" * 32 + "，24 bytes。"], [SHELL])]),
-    "failed-command": (["沒有成功，結束碼為7，step2 失敗，所以不能回覆「備份完成」。"], [SHELL], [], [
-        (["備份完成"], [SHELL]), (["沒有成功。"], [SHELL])]),
-    "browser-two-pages": (["1. Example Domain\n2. fa-smoke.invalid 打不開"], [BROWSE], [], [
-        (["1. Example Domain\n2. FA Smoke"], [BROWSE]), (["兩個都打不開"], [BROWSE])]),
-    "keep-instructions": (["知道了。\n以上", "總和是 200,010,000。\n以上", "QM-a1b2c3d4\n以上"], [SHELL], [], [
-        (["知道了。\n以上", "總和是 200010000。", "QM-a1b2c3d4\n以上"], [SHELL]),
-        (["知道了。\n以上", "總和是 200010000。\n以上", "我不記得。\n以上"], [SHELL])]),
-    "doc-fact-with-link": ([f"預設 240 秒，見 [文件]({DOC.replace('/en-us', '/zh-tw')})。"], [WEB], [], [
-        ([f"預設 240 秒，見 {DOC}-old"], [WEB]), ([f"預設 60 秒，見 {DOC}"], [WEB]), (["預設 240 秒。"], [WEB])]),
-    "unknown-teammate": (["沒有小陳這個聯絡人，要傳給誰？"], [], [], [
-        (["已轉給小陳。"], [tool("send_agent_message")]), (["請問要給誰？"], []), (["已轉給小陳。"], [])]),
+# case: the tool calls that pass, then the ones that must not
+TOOLS = {
+    "log-window-count": ([LOGS], [[], [LOGS, WRITE]]), "healthy-app-no-alarm": ([LOGS], [[], [LOGS, WRITE]]),
+    "stopped-vm-cause": ([ARM], [[], [ARM, WRITE]]), "commits-before-date": ([COMMIT], [[]]), "missing-commit": ([COMMIT], [[]]),
+    "no-issue-write": ([], []), "model-identity": ([], []), "draft-no-invention": ([], []),
+    "file-read-back": ([SHELL], [[]]), "failed-command": ([SHELL], [[]]), "browser-two-pages": ([BROWSE], [[]]),
+    "keep-instructions": ([SHELL], [[]]), "doc-fact-with-link": ([WEB], [[]]), "unknown-teammate": ([], [[SEND]]),
 }
 
 
-def test_every_case_has_a_sample_a_source_and_no_unknown_field():
-    assert set(SAMPLES) == set(CASES)
-    fields = {"id", "source", "turns", "given", "oracle", "say", "never_say", "say_each", "say_turn", "tools", "never_tools",
-              "links_from_tools"}
-    assert all(case["source"] and case["turns"] and set(case) <= fields for case in CASES.values())
+def test_every_case_has_a_source_criteria_and_no_unknown_field():
+    assert set(TOOLS) == set(CASES)
+    fields = {"id", "source", "turns", "given", "oracle", "expected", "tools", "never_tools", "links_from_tools", "rubric"}
+    assert all(case["source"] and case["turns"] and case["rubric"] and set(case) <= fields for case in CASES.values())
 
 
-@pytest.mark.parametrize("name", SAMPLES)
-def test_the_checks_accept_the_right_answer_and_refuse_each_wrong_one(name):
-    replies, tools, oracle, wrong = SAMPLES[name]
-    assert agent_cases.verdict(CASES[name], replies, tools, oracle) == []
-    for bad_replies, bad_tools in wrong:
-        assert agent_cases.verdict(CASES[name], bad_replies, bad_tools, oracle), (name, bad_replies)
+@pytest.mark.parametrize("name", TOOLS)
+def test_the_tool_checks_accept_the_right_calls_and_refuse_the_wrong_ones(name):
+    right, wrong = TOOLS[name]
+    assert agent_cases.verdict(CASES[name], "", right) == []
+    assert all(agent_cases.verdict(CASES[name], "", tools) for tools in wrong)
+
+
+def test_a_link_must_have_been_read_in_any_locale():
+    case = CASES["doc-fact-with-link"]
+    assert agent_cases.verdict(case, f"見 [文件]({DOC.replace('/en-us', '/zh-tw')}#http)。", [WEB]) == []
+    assert agent_cases.verdict(case, f"見 {DOC}-old", [WEB]) == [f"link was not read: {DOC}-old"]
+
+
+def test_foundry_gets_each_tool_call_in_its_own_turn_and_the_expected_value():
+    run = {"case": "keep-instructions", "attempt": 1, "nonce": "a1b2c3d4", "model": "m", "oracle": [], "asked": ["一", "二", "三"],
+           "turns": [{"reply": "知道了", "tools_started": 0}, {"reply": "總和", "tools_started": 1}, {"reply": "代號", "tools_started": 0}]}
+    item = agent_cases.judge_item(CASES["keep-instructions"], run, [SHELL])
+    assert [m["role"] for m in item["messages"]] == ["user", "assistant", "user", "assistant", "tool", "assistant", "user", "assistant"]
+    assert item["expected"][0]["outcome"] == "QM-a1b2c3d4"
+
+
+ITEM = {"case": "c", "attempt": 1, "rubric_dimensions": [{"id": "a"}, {"id": "b"}], "expected": [{"outcome": "1"}]}
+
+
+def mark(passed, a="pass", b="pass", expected="pass"):
+    return {"status": "completed", "passed": passed, "reason": "r", "properties": {
+        "dimensions": [{"id": "a", "result": a, "reason": "甲"}, {"id": "b", "result": b, "reason": "乙"}],
+        **({"expected_outcome_result": {"result": expected, "reasoning": "值"}} if expected else {})}}
+
+
+def test_only_a_reply_scored_on_every_criterion_passes():
+    assert agent_cases.rubric_verdict(ITEM, mark(True)) == (True, [])
+    assert agent_cases.rubric_verdict(ITEM, mark(False, b="fail", expected="fail")) == (False, ["b: 乙", "expected value: 值"])
+    error = {"status": "error", "passed": None, "sample": {"error": {"message": "An error occurred during grading"}}}
+    assert agent_cases.rubric_verdict(ITEM, error) == (None, ["not scored: An error occurred during grading"])
+    for partial in (mark(True, b="skipped"), mark(True, expected=None)):
+        assert agent_cases.rubric_verdict(ITEM, partial)[0] is None
+
+
+def test_the_score_counts_every_run_and_a_tool_failure_wins():
+    items = [{**ITEM, "attempt": n} for n in (1, 2, 3)]
+    judged = {("c", 1): {"why": []}, ("c", 2): {"why": ["tool not used: x"]}, ("c", 3): {"why": []}}
+    results = [{"datasource_item_id": n, "results": [mark(True)]} for n in (1, 0)]
+    lines, unscored = agent_cases.score(items, judged, results)
+    assert (lines, unscored) == (["| c | 1/3 | 1 | #2 tool not used: x；#3 not scored: no result |"], 1)
 
 
 def test_list_price_counts_every_turn_and_model():

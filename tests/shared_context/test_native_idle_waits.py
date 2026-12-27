@@ -182,7 +182,7 @@ def _card_sdk(monkeypatch, kind, ended):
                     ended.append(await _open_card(kind, gates[-1], sid))
                 except Problem as error:
                     ended.append(error.body["error"]["code"])
-                fs = options["create_session_fs_handler"](SimpleNamespace(session_id=sid))
+                fs = options["state"]["create_session_fs_provider"](SimpleNamespace(session_id=sid))
                 await fs.write_file("/session-state/events.jsonl", jsonlib.dumps(
                     {"type": "session.start", "data": {"sessionId": sid}}) + "\n")
                 await fs.write_file("/session-state/workspace.yaml", "id: " + sid + "\n")

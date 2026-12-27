@@ -62,6 +62,10 @@ def test_real_sdk_keeps_scheduled_origin_and_reads_work_and_style_without_changi
             if isinstance(output, list):
                 output = next(item["text"] for item in output if item.get("type") in {"text", "input_text", "output_text"})
             returned.append(json.loads(output))
+        if number == 3:  # an unattended turn says how it left its work (ADR-0029), or it is asked for that
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=response_bytes(
+                number, tool="report_outcome", arguments={"status": "done", "summary": "OFFLINE"},
+                said=f"OFFLINE final {number}"))
         tool = {2: "read_work_context", 4: "read_writing_style"}.get(number)
         return httpx.Response(200, headers={"content-type": "text/event-stream"},
                               content=response_bytes(number, tool=tool, text=f"OFFLINE final {number}"))

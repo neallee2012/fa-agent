@@ -3,7 +3,7 @@
 import json
 
 import pytest
-from copilot.generated.rpc import PermissionDecisionReject
+from copilot.rpc import PermissionDecisionReject
 
 from shared_context.behavior_sdk_files import SdkSessionFiles
 from shared_context.m2_copilot import ToolFailure
@@ -141,7 +141,7 @@ def test_shell_read_of_tool_output_still_waits_for_original_shell_rule(hitl, tmp
     observed = []
 
     async def callback(options, sid):
-        wait = asyncio.create_task(options["on_permission_request"](
+        wait = asyncio.create_task(options["permissions"]["on_request"](
             permission_request(case.packet), {"session_id": sid}))
         card = await pending_view(case)
         observed.extend((not wait.done(), card.pending.command.review.reason == "ask_rule",

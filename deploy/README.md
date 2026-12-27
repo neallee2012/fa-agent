@@ -1024,9 +1024,9 @@ the same commands without copying or editing Python scripts.
 | Teams 通知送不出去 | API 最近兩次把通知交給 relay 都失敗（同一則重送也算一次，改舊卡片不算） | 第二次失敗後約 15～20 分鐘 |
 | 助理叫不動 | 最近三次呼叫助理 A 都失敗，或 API 連續三次沒辦法把同一個告警交給它 | 第三次失敗後約 15～20 分鐘 |
 
-每條規則發生時寄一封、恢復時寄一封，中間不重複寄。「API 停了」要等 30 分鐘內都沒有失敗、再連三次檢查正常才算恢復，所以 `Resolved` 約在 API 恢復後 40 分鐘才寄（2026-12-26 實測 39 分鐘）；這段時間 API 又停的話[不會再寄一封](https://learn.microsoft.com/azure/azure-monitor/alerts/alerts-overview)，算同一次故障，還沒收到 `Resolved` 就先當作沒修好。主旨寫 `Fired` 是發生，`Resolved` 是恢復。後兩條規則最多往回看兩天，所以兩天內都沒有新的嘗試，也會寄 `Resolved`，不代表已經修好。反過來，連續失敗後就沒有人再用，告警會一直開著，到兩天為止。
+每條規則發生時寄一封、恢復時寄一封，中間不重複寄。「API 停了」要等 30 分鐘內都沒有失敗、再連三次檢查正常才算恢復，所以 `Resolved` 約在 API 恢復後 40 分鐘才寄（2026-12-26 實測 39 分鐘）；這段時間 API 又停的話[不會再寄一封](https://learn.microsoft.com/azure/azure-monitor/alerts/alerts-overview)，算同一次故障，還沒收到 `Resolved` 就先當作沒修好。後兩條規則恢復後也要約 30～45 分鐘才寄（依官方文件推算）。主旨寫 `Fired` 是發生，`Resolved` 是恢復。後兩條規則最多往回看兩天，所以兩天內都沒有新的嘗試，也會寄 `Resolved`，不代表已經修好。反過來，連續失敗後就沒有人再用，告警會一直開著，到兩天為止。
 
-**「助理叫不動」不一定是助理壞了：** 告警交不出去的任何原因都算，例如告警交到一半，它的設定被停用或改掉。這時 API 會一直重試，信也不會變成 `Resolved`；原因看 API 紀錄的 `FA_ALERT_CLOCK_REFUSED`。告警後來交成功時，`Resolved` 最多可能晚約 90 分鐘。
+**「助理叫不動」不一定是助理壞了：** 告警（或它的後續工作）一直做不下去的任何原因都算，例如告警交到一半，它的設定被停用或改掉。這時 API 會一直重試，信也不會變成 `Resolved`；原因看 API 紀錄的 `FA_ALERT_CLOCK_REFUSED`。告警後來交成功時，`Resolved` 可能晚約 2 小時：查詢往回看 75 分鐘，再加上 Azure 確認的時間。
 
 **可能收到兩份：** 三條規則各看一段路，大範圍的 Foundry 故障可能同時觸發兩條。API 時好時壞、或助理只是部分失敗時，Teams 也可能收到健康模型的告警。
 
@@ -1051,7 +1051,7 @@ az deployment group create --subscription <subscription> -g <stage 資源群組>
 - **費用**（West US 3，2026-12-26 查 Azure 零售價）：每月約 US$8.30，其中外部檢查 US$7.20（`probeFrequency=300` 是 US$21.60）、三條規則共 US$1.10。信件每月 1,000 封內免費。
 - **測試**：加 `-p probePath=/outage-email-test` 部署，API 不會停，等「API 停了」的信；再照原指令部署一次，等 `Resolved` 的信。這只測到第一條規則和寄信；後兩條不弄壞 relay 或助理就沒辦法整段測，只用假資料和真實紀錄查過查詢。
 - **退回**：加 `-p enabled=false` 部署，檢查和規則都停，不再計費。刪除資源要另外批准。
-- 信件的外框、欄位名稱和按鈕是 Azure 的英文格式，時間是 UTC，改不了；FA 能寫的是規則名稱和說明，後兩條還能寫主旨。第一條的主旨是 `Fired:Sev1 Azure Monitor Alert FA stage 的 API 停了 on …`。
+- 信件的外框、欄位名稱和按鈕是 Azure 的英文格式，時間是 UTC，改不了；FA 能寫的是規則名稱和說明，後兩條還能寫主旨，但還沒有真的寄過，主旨裡的 `Fired`／`Resolved` 沒有實測。第一條的主旨是 `Fired:Sev1 Azure Monitor Alert FA stage 的 API 停了 on …`。
 
 <a id="compat-gate"></a>
 ## 部署前相容閘門（ADR-0009 phase 3b）

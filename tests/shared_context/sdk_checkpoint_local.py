@@ -133,11 +133,12 @@ async def execute(root, phase, runtime):
                     "<history>Read the generation contract using read_context and produced the complete catalog.</history>"
                     "<checkpoint_title>Original catalog</checkpoint_title>")
                 return sse(request, {"content": summary}, len(calls))
-        client = CopilotClient(connection=RuntimeConnection.for_stdio(path=str(runtime)), mode="empty",
-            base_directory=str(work), working_directory=str(work), use_logged_in_user=False,
-            log_level="error",
-            session_fs=SESSION_FS, request_handler=Model(),
-            env={"SYSTEMROOT": os.environ.get("SYSTEMROOT", ""), "HOME": str(work), "COPILOT_SKIP_CLI_DOWNLOAD": "1"})
+        client = CopilotClient(runtime=RuntimeConnection.for_spawned_stdio(path=str(runtime),
+                base_directory=str(work), working_directory=str(work),
+                env={"SYSTEMROOT": os.environ.get("SYSTEMROOT", ""), "HOME": str(work),
+                     "COPILOT_SKIP_CLI_DOWNLOAD": "1"}),
+            mode="empty", github={"use_logged_in_user": False}, observability={"log_level": "error"},
+            session_fs=SESSION_FS, models={"request_handler": Model()})
         session = None
         try:
             await client.start()
@@ -145,12 +146,15 @@ async def execute(root, phase, runtime):
             assert status.version == RUNTIME_VERSION
             process = client._cli_process
             session = await client.resume_session(sid, continue_pending_work=False, model="gpt-4.1-mini",
-                available_tools=ToolSet().add_custom("read_context"), enable_config_discovery=False,
-                enable_managed_settings=False, create_session_fs_handler=lambda _: fs, streaming=True,
-                on_permission_request=lambda *_: None,
+                tools={"available_tools": ToolSet().add_custom("read_context")}, enable_config_discovery=False,
+                github={"capi": {"enabled": False}, "fetch_managed_settings": False},
+                state={"create_session_fs_provider": lambda _: fs}, events={"streaming": True},
+                permissions={"on_request": lambda *_: None},
                 system_message={"mode": "replace", "content": "Offline persistence test."},
-                provider={"type": "openai", "wire_api": "completions", "base_url": "https://offline.invalid/model/v1",
-                          "api_key": "OFFLINE"})
+                inference={"default_provider": "fa", "providers": [{
+                    "name": "fa", "type": "openai", "wire_api": "completions",
+                    "base_url": "https://offline.invalid/model/v1", "api_key": "OFFLINE"}],
+                    "models": [{"provider": "fa", "id": "gpt-4.1-mini"}]})
             session.on(lambda e: compaction.append(e) if e.type.value == "session.compaction_complete" else None)
             outcome = await asyncio.wait_for(session.rpc.history.compact(), 30)
             assert outcome.success and any(e.data.success for e in compaction), "native compaction not successful"

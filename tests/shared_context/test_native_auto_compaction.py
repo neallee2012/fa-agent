@@ -215,7 +215,7 @@ def large_replies(requests, turn=lambda: None):
     return provider
 
 
-@pytest.mark.parametrize("declared,percent,first", [(None, None, 4), (272000, None, 7), (272000, "80", 8)])
+@pytest.mark.parametrize("declared,percent,first", [(None, None, 7), (272000, None, 7), (272000, "80", 8)])
 def test_the_runtime_compacts_at_the_declared_input_limit_even_above_its_128000_default(
         monkeypatch, runtime_path, declared, percent, first):
     """TC-04: gpt-5.4-mini's documented 272000 input reaches the pinned runtime, which compacts at FA's 65% of it
@@ -235,8 +235,8 @@ def test_the_runtime_compacts_at_the_declared_input_limit_even_above_its_128000_
     requests, receipts, _, _ = run_turns(monkeypatch, runtime_path, f"declared-{declared}-{percent}",
                                          [selected] * first, paragraphs=5, provider=large_replies)
     assert [status for status, _, _ in receipts] == ["completed"] * first, receipts
-    # Runtime 1.0.112, about 30k more per turn: 65% of its 128000 default still lands on turn 4; 65% of 272000 on turn 7
-    # (~209k); 80% of 272000 waits until turn 8 (~244k).
+    # About 30k more per turn: 65% of 272000 lands on turn 7 (~209k), 80% waits until turn 8 (~244k). With nothing
+    # declared, runtime 1.0.112 used 128000 (turn 4); runtime 1.0.129 lands where 272000 does.
     assert [request["turn"] for request in requests if request["compaction"]] == [first]
 
 
@@ -282,8 +282,12 @@ def test_a_cold_resume_sends_the_current_compaction_percent(monkeypatch, runtime
 
 
 def test_auto_profile_turns_still_complete_when_the_runtime_truncates_a_tiny_window(monkeypatch, runtime_path):
-    """With a window the verbatim user messages alone fill, the runtime truncates; nothing fails or is lost."""
-    _, receipts, _, originals = run_turns(monkeypatch, runtime_path, "auto-tiny", [small_capture(AUTO)] * 7)
+    """With a window the verbatim user messages alone fill, the runtime's own compaction fails and it truncates; no
+    turn fails or is lost."""
+    # Just above FA's fixed prompt and tools plus one message (the runtime counts about 4000 tokens); move it when they grow.
+    _, receipts, saved, originals = run_turns(monkeypatch, runtime_path, "auto-tiny",
+                                              [small_capture(AUTO, prompt=4050)] * 7)
+    assert any('"failureReason": "context_limit"' in state.files["events.jsonl"] for _, state in saved)
     assert [status for status, _, _ in receipts] == ["completed"] * 7, receipts
     assert originals["rid-1"].startswith("MARK-TURN-1 ")
 
@@ -527,7 +531,7 @@ def test_each_turn_of_one_native_conversation_sends_its_own_models_declared_capa
 
     async def observe_wire(instance, method, params=None, **kwargs):
         if method in {"session.create", "session.resume"}:
-            wire.append((params.get("model"), params.get("modelCapabilities")))
+            wire.append((params.get("model"), params["inference"]["models"]))
         return await rpc_request(instance, method, params, **kwargs)
 
     monkeypatch.setattr(JsonRpcClient, "request", observe_wire)
@@ -551,11 +555,16 @@ def test_each_turn_of_one_native_conversation_sends_its_own_models_declared_capa
     assert receipts == [("completed", None, number) for number in (1, 2, 3)]
     assert sent == [(1, "OFFLINE-first", 512), (2, "OFFLINE-second", 1024), (3, "OFFLINE-unknown-context", 768)]
     # What each turn hands the SDK: that model's own prompt and context limits, none carried over from the last model.
-    # SDK 1.0.34 writes them in snake_case, the keys of runtime 1.0.112's ModelCapabilitiesOverrideLimits schema.
+    # The runtime sends the model only the definition's output limit, so every limit is in both places.
     assert wire == [
-        ("OFFLINE-first", {"limits": {"max_prompt_tokens": 60000, "max_output_tokens": 512,
-                                      "max_context_window_tokens": 70000}}),
-        ("OFFLINE-second", {"limits": {"max_prompt_tokens": 14000, "max_output_tokens": 1024,
-                                       "max_context_window_tokens": 20000}}),
-        ("OFFLINE-unknown-context", {"limits": {"max_output_tokens": 768}}),
+        ("OFFLINE-first", [{"provider": "fa", "id": "OFFLINE-first", "maxPromptTokens": 60000, "maxOutputTokens": 512,
+                            "maxContextWindowTokens": 70000, "capabilities": {"limits": {
+                                "max_prompt_tokens": 60000, "max_output_tokens": 512,
+                                "max_context_window_tokens": 70000}}}]),
+        ("OFFLINE-second", [{"provider": "fa", "id": "OFFLINE-second", "maxPromptTokens": 14000,
+                             "maxOutputTokens": 1024, "maxContextWindowTokens": 20000, "capabilities": {"limits": {
+                                 "max_prompt_tokens": 14000, "max_output_tokens": 1024,
+                                 "max_context_window_tokens": 20000}}}]),
+        ("OFFLINE-unknown-context", [{"provider": "fa", "id": "OFFLINE-unknown-context", "maxOutputTokens": 768,
+                                      "capabilities": {"limits": {"max_output_tokens": 768}}}]),
     ]

@@ -8834,24 +8834,26 @@ const processingText=panel=>panel.children[1].children.map(node=>node.textConten
 
 test("native model refusal names the model and the provider's sanitized reason from the public step",async()=>{
   // 2026-10-04 stage A: Azure Responses rejected gpt-6-luna's reasoning.effort before any output.
+  // The words are the bridge's (native_failure_reason.py), the ones Teams uses.
   const data=nativeChat("unknown"),task=data.tasks[0];
   task.native_receipt.failure_code="NATIVE_MODEL_REFUSED";
-  task.admission={conversation_id:"native-cid",turn_number:1,model:"gpt-6-luna"};
+  task.native_receipt.failure_reason="模型服務拒絕了這次請求（gpt-6-luna：不支援 reasoning.effort）";
   delete data.composer.conversation.turns[0].progress;
   task.progress={data:{state:"unknown",progress:{events:[
     {seq:1,at:progressAt(0),kind:"stage",status:"started",summary:"SDK session started"},
     {seq:2,at:progressAt(1),kind:"error",status:"failed",
-      summary:"Model provider refused: status=400 code=unsupported_parameter param=reasoning.effort"},
+      summary:"Model provider refused: status=400 code=unsupported_parameter param=reasoning.effort",
+      refusal:"不支援 reasoning.effort"},
   ]}},recorded:true,finished:true,truncated:false,byte_length:600};
   const ui=await open(data),panel=inlineProcessing(ui);
   assert.match(panel.children[0].textContent,/^模型拒絕了這次請求/);
   assert.match(processingText(panel),/模型服務拒絕了這次請求（不支援 reasoning\.effort）/);
   assert.equal(turnNode(ui).children[3].textContent,
     "模型服務拒絕了這次請求（gpt-6-luna：不支援 reasoning.effort），沒有執行任何動作。可以換模型再問一次。");
-  // The same provider step on a turn that may have acted (e.g. after a tool call) keeps the unknown wording.
+  // The same provider step on a turn that may have acted (e.g. after a tool call) keeps the unknown wording, and why.
   const ordinary=copy(data);ordinary.tasks[0].native_receipt.failure_code="NATIVE_TURN_UNKNOWN";ui.render(ordinary);
   assert.match(inlineProcessing(ui).children[0].textContent,/^結果不確定/);
-  assert.equal(turnNode(ui).children[3].textContent,"這次回覆的結果還不確定。");
+  assert.equal(turnNode(ui).children[3].textContent,"這次回覆的結果還不確定。原因：模型服務拒絕了這次請求（gpt-6-luna：不支援 reasoning.effort）。");
   assert.match(ui.text("processing-detail"),/NATIVE_TURN_UNKNOWN/);
   assert.equal(ui.calls.some(call=>call.method==="POST"),false);
 });

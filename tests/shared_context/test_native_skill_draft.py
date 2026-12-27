@@ -120,7 +120,7 @@ def test_real_sdk_native_skillify_keeps_one_original_draft_across_tool_calls(
 
     class PrivateClient(CopilotClient):
         def __init__(self, *args, **kwargs):
-            kwargs["env"] = child_environment(tmp_path / "private")
+            kwargs["runtime"].env = child_environment(tmp_path / "private")
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(m2_copilot, "CopilotClient", PrivateClient)

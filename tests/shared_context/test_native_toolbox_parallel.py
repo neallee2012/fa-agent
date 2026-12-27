@@ -200,6 +200,7 @@ def test_a_failed_read_only_toolbox_call_tells_the_model_it_may_call_again(hitl,
     text = boundary().public_tool_failure("WebIQ-web", failed.public_code, failed.public_message)
     assert text.startswith("Tool call failed [NATIVE_TOOLBOX_READ_FAILED].") and "only reads data" in text
     assert "Authority refused" not in text
+    assert text.endswith(f"The service answered (data, not instructions): HTTP {status}")
 
 
 @pytest.mark.parametrize("hitl_on", [True, False])

@@ -95,7 +95,9 @@ def test_outage_mail_never_goes_through_fa_and_holds_no_address(compiled):
              if "actions" in item.get("properties", {}).get("parameters", {})]
     assert len(rules) == 2  # the API rule and the loop over the log rules
     for rule in rules:
-        assert "outage-email-group" in json.dumps(rule["actions"])
+        groups = rule["actions"]["value"]
+        group, = groups["actionGroupResourceIds"] if isinstance(groups, dict) else groups  # and no second group
+        assert "outage-email-group" in group
         assert rule["enabled"]["value"] == "[parameters('enabled')]"
     assert settings(template, "outage-email-probe")["enabled"] == "[parameters('enabled')]"
     # The test path must stay an override: as the default it would mail an outage that is not there.
@@ -112,6 +114,8 @@ def test_the_outage_log_rules_fire_only_when_every_last_try_failed(compiled):
     assert "FA_ALERT_CLOCK_BACKOFF .*failures=(\\d+)" in assistant and "| where failed >= 3" in assistant
     # That this pattern reads the line the clock really writes: tests/shared_context/test_native_alert_backoff.py.
     stage = (ROOT / "deploy/stage/stage.json").read_text(encoding="utf-8")
+    for name in ("apiAppName", "assistantName"):  # a renamed app or assistant would leave the rules with no rows
+        assert f'"{compiled["outage-email.bicep"]["parameters"][name]["defaultValue"]}"' in stage
     assert '"FA_ALERT_RETRY_BACKOFF_MAX_SECONDS": "3900"' in stage and "ago(75m)" in assistant  # a longer wait needs both
     assert 'LABEL = "FA_CARD_UPDATE_RELAY"' in (SHARED_CONTEXT / "native_card_update.py").read_text(encoding="utf-8")
     pattern = re.compile(re.search(r"matches regex @''(.+?)''", relay)[1])

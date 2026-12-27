@@ -15,6 +15,7 @@ from copilot.session_events import (
     ToolExecutionCompleteError, ToolExecutionStartData,
 )
 
+from shared_context import sdk_pin
 from test_skill_isolation_native import IsolationObservation
 from skill_isolation_native_helpers import (
     CANARY_MARKER,
@@ -62,7 +63,7 @@ def witness():
 def test_probe_rejects_an_unpinned_sdk_before_creating_task_state(tmp_path, monkeypatch):
     installed_version = metadata.version
     monkeypatch.setattr(metadata, "version", lambda distribution_name: (
-        "0.0.0" if distribution_name == "github-copilot-sdk" else installed_version(distribution_name)
+        "0.0.0" if distribution_name == sdk_pin.SDK_DISTRIBUTION else installed_version(distribution_name)
     ))
     root = tmp_path / "uncreated"
     with pytest.raises(AssertionError, match="SDK_VERSION_DIFFERS"):

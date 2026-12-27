@@ -15,7 +15,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from .behavior_native_turn_wire import (
-    NativeOutcome, continuation_request_id, material_digest)
+    NATIVE_STATE_FULL, NativeOutcome, continuation_request_id, material_digest)
 from .behavior_store import ControlChanges, ControlRequest
 from .behavior_wire import Digest, Identifier, WireModel
 from .errors import Problem
@@ -35,7 +35,8 @@ OPEN_KEPT = 24
 AGREE, GO_ON = "同意結案", "繼續查"
 ROUND_CONTENT = (
     "這則告警還沒處理完，請在這段對話接著做，直到知道根因，並已提出怎麼修或怎麼避免。先看前面查到哪裡，換一個方法，"
-    "不要重複查過的查詢。trigger_data 的 work 是上一輪之後的新狀況。")
+    "不要重複查過的查詢。trigger_data 的 work 是平台自己的紀錄，寫上一輪之後的新狀況，可以直接當事實：cards 的 ran 是那個動作"
+    "有沒有執行（yes 不代表成功，unknown 才是不確定）。主人選了繼續查，而提過的動作沒有執行、現在還需要，就再提一次。")
 _LOG = logging.getLogger(__name__)
 
 End = Literal["stopped", "resolved", "agreed", "denied"]
@@ -100,9 +101,10 @@ class WorkAlert(WireModel):
 class AlertWork(WireModel):
     """``work_id``: the RID of its first turn. ``unresolved``: its alerts whose source has not resolved them (``more``:
     others did not fit, so it never counts as resolved). ``turn``: the last turn the clock opened, as it ended;
-    ``running``: the one it opened since. ``refused``: that one can never be sent. ``seen``: the last turn the clock saw
-    end, executor turns included, and when. ``spent``, ``limit``: micro-USD of the turns before ``turn``, and in all;
-    ``acted``: the cards those turns ran or may have."""
+    ``running``: the one it opened since. ``refused``: that one can never be sent, or
+    ``turn`` left the conversation full, so the next could not be kept (``AlertWorkService._full``). ``seen``: the last
+    turn the clock saw end, executor turns included, and when. ``spent``, ``limit``: micro-USD of the turns before
+    ``turn``, and in all; ``acted``: the cards those turns ran or may have."""
     kind: Literal["native_alert_work"] = "native_alert_work"
     work_id: Identifier
     revision: Annotated[int, Field(ge=1)] = 1
@@ -234,7 +236,7 @@ def _when(at):
 def going_on(last, cards, now):
     """The last line of the alert's first reply when FA goes on by itself; "" when the owner is asked next."""
     turn = work_turn(last.request_id, last, cards)
-    if cards or turn.cancelled:
+    if cards or turn.cancelled or last.failure_code == NATIVE_STATE_FULL:
         return ""
     if turn.outcome.wait_minutes:
         return f"我會在{_when(now + timedelta(minutes=turn.outcome.wait_minutes))} 左右再看一次。"
@@ -354,7 +356,7 @@ class AlertWorkService:
             unresolved=tuple(WorkAlert(alert_id=item.alert_id, subject=subject_of(item.trigger_data))
                              for item, end in zip((*alerts, *joined), ends) if end is None),
             refired_at=now if joined else None, turn=work_turn(first.request_id, last, cards), seen=first.request_id,
-            seen_at=now, limit=self.budget)
+            seen_at=now, limit=self.budget, refused=last.failure_code == NATIVE_STATE_FULL)
         if None not in ends and not work.more:
             work = work.model_copy(update={"resolved_at": max(ends)})
         key, open_key = self.key(work.work_id), self.open_key(work.binding_id)
@@ -393,12 +395,13 @@ class AlertWorkService:
         facts = self._facts(work, chain, now)
         if facts.asked in {"agree", "go_on"}:
             # How often the owner overrules a "done" (ADR-0029 section 1); a retried tick repeats the line.
-            _LOG.warning("FA_ALERT_WORK_ANSWERED work=%s round=%d status=%s answer=%s", work.work_id[:8], work.rounds,
-                         facts.status, facts.asked)
+            _LOG.warning("FA_ALERT_WORK_ANSWERED work=%s round=%d status=%s answer=%s cards=%s", work.work_id[:8],
+                         work.rounds, facts.status, facts.asked, ",".join(sorted(chain.fates.values())))
         step = next_step(facts)
         if step == "round" and facts.asked != "go_on":
-            # The cost is read only when a round is due.
-            facts = replace(facts, affordable=self._left(work, chain) >= self.budget // ROUND_SHARE)
+            # The cost is read only when a round is due. A full conversation has no room for one: the owner is asked.
+            facts = replace(facts, affordable=not self._full(work) and (
+                self._left(work, chain) >= self.budget // ROUND_SHARE))
             step = next_step(facts)
         if step == "ask":
             work = self._ask(work, chain, facts)
@@ -443,7 +446,8 @@ class AlertWorkService:
             asked = (None if view.answer is None else {AGREE: "agree", GO_ON: "go_on"}[view.answer.answer]) or (
                 "open" if view.attention is not None else "closed")
         return WorkFacts(
-            now=now, status=turn.outcome.status, seen_at=work.seen_at, wait=timedelta(0) if work.refused else wait,
+            now=now, status=turn.outcome.status, seen_at=work.seen_at,
+            wait=timedelta(0) if work.refused and not self._full(work) else wait,
             stopped=turn.cancelled, busy=work.running is not None or chain.busy,
             denied=bool(chain.fates) and all(fate == "denied" for fate in chain.fates.values()),
             ask=work.refused or chain.unsure, acted_at=chain.acted_at, resolved_at=work.resolved_at,
@@ -489,8 +493,7 @@ class AlertWorkService:
         from .native_alerts import AlertIntent, _write
         number, (_, binding) = work.rounds + 1, self.alerts._current(work.binding_id)
         spent = work.spent + self._cost(work, chain)
-        rid = native_alert_request_id(self.alerts.tenant_id, self.alerts.team_id, work.agent_id, work.binding_id,
-                                      work.alert_id, "Fired", number)
+        rid = self._round_id(work, number)
         root = self.alerts._intent(work.work_id)
         data = {key: value for key, value in root.trigger_data.items() if key in {"essentials", "event"}}
         data["work"] = {"round": number, **{name: at.isoformat() for name, at in (
@@ -511,11 +514,24 @@ class AlertWorkService:
                    limit=spent + self.budget if facts.asked == "go_on" else work.limit)
         return "round"
 
+    def _round_id(self, work, number):
+        return native_alert_request_id(self.alerts.tenant_id, self.alerts.team_id, work.agent_id, work.binding_id,
+                                       work.alert_id, "Fired", number)
+
+    def _full(self, work):
+        """Whether ``refused`` is for a full conversation: the last round did run. One that was never sent did not.
+        shortcut: an executor turn that found it full does not say so and costs one more round; keep its failure code
+        in ``ExecutorDone`` if that happens."""
+        return work.refused and work.turn.request_id == (
+            work.work_id if work.rounds == 1 else self._round_id(work, work.rounds))
+
     def _cards_said(self, chain):
         """What became of the cards since the last platform turn, for the model: at most the ten newest."""
         hitl, acted = self.alerts.hitl(), dict(chain.acted)
         fates = {**{pid: "uncertain" if unsure else "executed" for pid, unsure in acted.items()}, **chain.fates}
-        return [{"tool": hitl.card_command(pid).action.tool, "result": fate} for pid, fate in [*fates.items()][-10:]]
+        ran = {"executed": "yes", "uncertain": "unknown"}
+        return [{"tool": hitl.card_command(pid).action.tool, "result": fate, "ran": ran.get(fate, "no")}
+                for pid, fate in [*fates.items()][-10:]]
 
     def _follow(self, work):
         """Sends or follows the running round; the work with it ended, refused for good, or as it was."""
@@ -534,6 +550,7 @@ class AlertWorkService:
         if last is None:
             return work
         return self._save(work, running=None, turn=work_turn(work.running, last, results.cards(receipt)),
+                          refused=last.failure_code == NATIVE_STATE_FULL,
                           seen=work.running, seen_at=self.alerts._now())
 
     # --- the owner ---
@@ -551,18 +568,24 @@ class AlertWorkService:
 
     def _ask(self, work, chain, facts):
         """The conclusion card: why the owner is asked, then what the assistant says."""
-        dollars = f"US${self.budget // 1_000_000}"
+        dollars, full = f"US${self.budget // 1_000_000}", self._full(work)
         why = ("批准的動作不確定有沒有做成，要請你確認。" if chain.unsure else
-               "下一輪送不出去，常見原因是助理的設定或 skill 改過，請到工作台確認。" if work.refused else
-               "助理說這件事做完了。" if facts.status == "done" else
-               f"費用用到上限了，這件事還沒做完。選「{GO_ON}」會再用最多 {dollars}。")
+               "下一輪送不出去，常見原因是助理的設定或 skill 改過，請到工作台確認。" if work.refused and not full else
+               "助理說查到原因，也提出了處理動作。最後提出的動作沒有執行（批准卡過期，或批准後沒有跑成）。"
+               + ("" if full else f"要再處理，請選「{GO_ON}」，會再用最多 {dollars}。")
+               if facts.status == "done" and {"expired", "unrun"} & {*chain.fates.values()} else
+               "助理說這件事做完了。" if facts.status == "done" else "" if full else
+               f"費用用到上限了，這件事還沒做完。選「{GO_ON}」會再用最多 {dollars}。") + (
+               "這段對話存的內容滿了，沒辦法在這裡接著查。要繼續，請傳「/foundry_new_preview」開新對話，附上告警名稱和要查什麼。"
+               if full else "")
         text = LINES.join(filter(None, (
             self.alerts.result_notice.work_heading(work.essentials)[:300], why + "要結案嗎？",
             f"告警已在{_when(work.resolved_at)} 解除。" if work.resolved_at is not None else "",
             self._summary(work, chain))))
         asked = self.alerts.hitl().ask_owner(
             NativeHitlTurn(agent_id=work.agent_id, conversation_id=work.conversation_id, request_id=work.work_id),
-            material_digest({"work": work.work_id, "round": work.rounds}), text, (AGREE, GO_ON))
+            material_digest({"work": work.work_id, "round": work.rounds}), text,
+            (AGREE,) if full else (AGREE, GO_ON))
         return self._save(work, asked=asked, asked_at=self.alerts._now(), told_resolved=work.resolved_at)
 
     def _keep_asking(self, work):
@@ -641,7 +664,7 @@ class AlertWorkService:
             "處置：" + (self._actions(acted) or "無（沒有改任何東西）"),
             "有批准的動作不確定有沒有做成，請到工作台確認。" if unsure else "",
             self._summary(work, chain) if work.ended == "resolved" else "",
-            "要我繼續處理，直接在這裡告訴我。" if work.ended != "resolved" else "")))
+            "" if work.ended == "resolved" or self._full(work) else "要我繼續處理，直接在這裡告訴我。")))
         if self.alerts.result_notice.work_message(work, "end", text, about=work.work_id):
             self._drop(work)
         return work.ended

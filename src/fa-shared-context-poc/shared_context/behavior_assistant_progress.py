@@ -94,7 +94,7 @@ def _tool_summary(name, arguments):
 
 def _assistant_summary(data, allowed_tools):
     requests = data.get("tool_requests")
-    if data.get("parent_tool_call_id") is not None or data.get("phase") not in (None, "commentary"):
+    if data.get("phase") not in (None, "commentary"):
         return None
     if data.get("phase") != "commentary" and not (
         isinstance(requests, list) and any(
@@ -110,7 +110,7 @@ def _assistant_summary(data, allowed_tools):
 
 def _reasoning_summary(data):
     container = data.get("reasoning_blocks")
-    if container is None or data.get("parent_tool_call_id") is not None:
+    if container is None:
         return None
     if not reasoning_container(container):
         logging.getLogger(__name__).warning("INSTRUCTION_PUBLIC_REASONING_UNAVAILABLE")

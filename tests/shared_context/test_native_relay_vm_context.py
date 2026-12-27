@@ -35,7 +35,7 @@ def sent_prompt(tmp_path, monkeypatch, text, source=None):
                   agent_source=source, on_session_ready=sessions.append)
     assert len(sessions) == len(options_seen) == 1
     assert options_seen[0]["system_message"]["content"] == SYSTEM_MESSAGE
-    assert set(options_seen[0]["available_tools"]) == {"custom:read_context"}
+    assert set(options_seen[0]["tools"]["available_tools"]) == {"custom:read_context"}
     return sessions[0].send_and_wait.call_args.args[0]
 
 

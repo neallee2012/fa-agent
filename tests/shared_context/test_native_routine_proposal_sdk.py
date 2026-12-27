@@ -72,6 +72,10 @@ def test_a_scheduled_turn_keeps_the_human_tools_so_the_next_human_turn_can_use_t
                 if "tools_changed_notice" in str(part.get("text", "")):
                     notices.append(part["text"])
         number = len(tools)
+        if number == 3:  # the scheduled turn says how it left its work (ADR-0029), or it is asked for that
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=response_bytes(
+                number, tool="report_outcome", arguments={"status": "done", "summary": "OFFLINE"},
+                said=f"OFFLINE final {number}"))
         # The first human turn uses a human-only tool, as a schedule proposal does in its first turn.
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=response_bytes(
             number, tool="read_writing_style" if number == 1 else None, text=f"OFFLINE final {number}"))

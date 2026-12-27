@@ -16,7 +16,7 @@ import httpx
 import pytest
 from copilot import CopilotClient
 from copilot.client import GetStatusResponse
-from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
+from copilot.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
 from copilot.session import CopilotSession
 from copilot.session_events import AssistantMessageData, SessionIdleData
 
@@ -73,15 +73,15 @@ def sdk_wait_io(monkeypatch, *, model_io=False):
 
             async def model(prompt, phase):
                 body = {"model": options["model"], "stream": True, "input": [{"role": "user", "content": prompt}]}
-                response = await connection["request_handler"].send_request(
-                    httpx.Request("POST", options["provider"]["base_url"] + "/responses", json=body),
+                response = await connection["models"]["request_handler"].send_request(
+                    httpx.Request("POST", options["inference"]["providers"][0]["base_url"] + "/responses", json=body),
                     SimpleNamespace(request_id="offline-execution-" + phase, session_id=sid))
                 assert response.status_code == 200
                 await response.aread()
                 await response.aclose()
 
             async def send(prompt, **kwargs):
-                tool = next(tool for tool in options["tools"] if tool.name == "run_command")
+                tool = next(tool for tool in options["tools"]["definitions"] if tool.name == "run_command")
                 assert tool.skip_permission is False
                 packet = {"session_id": sid, "tool_call_id": "lane-ask-call",
                           "tool_name": tool.name, "arguments": {"command": "echo synthetic", **SAID}}
@@ -90,7 +90,7 @@ def sdk_wait_io(monkeypatch, *, model_io=False):
                 if model_io:
                     await model(prompt, "before")
                 request = permission_request(packet)
-                waiting = options["on_permission_request"](request, {"session_id": sid})
+                waiting = options["permissions"]["on_request"](request, {"session_id": sid})
                 assert inspect.isawaitable(waiting)
                 assert isinstance(await waiting, PermissionDecisionApproveOnce)
                 call["permission_returned"] = True
@@ -98,12 +98,12 @@ def sdk_wait_io(monkeypatch, *, model_io=False):
                 assert output.result_type == "success"
                 assert json.loads(output.text_result_for_llm)["text"] == "original effect result"
                 call["provider_returned"] = True
-                assert isinstance(await options["on_permission_request"](request, {"session_id": sid}),
+                assert isinstance(await options["permissions"]["on_request"](request, {"session_id": sid}),
                                   PermissionDecisionReject)
                 assert (await tool.handler(SimpleNamespace(**packet))).result_type == "failure"
                 if model_io:
                     await model("The original synthetic effect returned.", "after")
-                fs = options["create_session_fs_handler"](SimpleNamespace(session_id=sid))
+                fs = options["state"]["create_session_fs_provider"](SimpleNamespace(session_id=sid))
                 await fs.write_file("/session-state/events.jsonl", json.dumps(
                     {"type": "session.start", "data": {"sessionId": sid}}) + "\n")
                 await fs.write_file("/session-state/workspace.yaml", "id: " + sid + "\n")

@@ -48,7 +48,7 @@ ALERT_OPENING = "（以上是開頭，完整內容在工作台）"
 ALERT_TOO_LONG = "（結果太長，完整內容在工作台）"
 ALERT_RESULT_NOTICE_ENV = "FA_ALERT_RESULT_NOTICE"
 # The Agent has no memory of an alert turn that did not finish, so the owner says what to check.
-ALERT_FAILED = "助理沒查完就停了，這則告警還沒有結論。請到工作台看查到哪裡；要它再查，請在這裡寫出要查什麼。"
+ALERT_FAILED = "助理沒查完就停了，這則告警還沒有結論。{reason}請到工作台看查到哪裡；要它再查，請在這裡寫出要查什麼。"
 ALERT_BUSY = "助理當時正忙，沒有處理這則告警，也不會自動補查。要它查，請在這裡寫出要查什麼。"
 ALERT_WORKBENCH = "工作台："
 # Every ended scheduled turn's result (``FA_NATIVE_HITL_RESULT_NOTICE``).
@@ -57,8 +57,16 @@ ROUTINE_HEADING = "排程「{message}」（{at}）的結果："
 ROUTINE_STOP = "\n\n不需要這份排程時，請傳「停用排程」。"
 # The clock sends each occurrence once, so nothing makes up for one that did not finish. (A handed-off run reported after
 # ``HANDOFF_LIMIT`` may still resume; rare enough to leave out.)
-ROUTINE_UNDONE = {"failed": "助理中途停了，這次沒有做完，也不會自動補做。要補做，請在這裡寫出要做什麼；做到哪裡，請到工作台看。",
+ROUTINE_UNDONE = {"failed": "助理中途停了，這次沒有做完，也不會自動補做。{reason}要補做，請在這裡寫出要做什麼；做到哪裡，請到工作台看。",
                   "busy": "助理當時正忙，這次沒有執行，也不會自動補做。要補做，請在這裡寫出要做什麼。"}
+
+# Before the reply of a turn that ended without saying its work is done (ADR-0029), and after a scheduled one.
+UNDONE = "這次沒有做完。"
+UNREPORTED = "助理沒有確認這次是不是都做完了。"
+ROUTINE_AGAIN = "\n\n下次會在 {at} 執行。"
+# It runs with the tools and skills of the conversation it was arranged in (README#native-routine-same-conversation).
+ROUTINE_OLDER = ("\n\n這份排程用的是安排它那段對話的工具和 skill；助理後來加的，這次沒有用到。"
+                 "如果沒做完和這個有關，請開新對話重新安排，並停用這一份，免得兩份都跑。")
 
 Shape = Literal["full", "summary"]
 # The fields each state keeps; every other optional field is absent. ``shape`` is set once the text is composed and is
@@ -175,6 +183,21 @@ def teams_lines(text):
     return "\n".join(out)
 
 
+def _because(reply):
+    return "" if reply.reason is None else f"原因：{reply.reason}。"
+
+
+def undone_first(outcome, reply):
+    """``reply`` as the owner reads it when its turn said how it left its work: what is not done, and why, comes first.
+    ``outcome`` is None for a person's turn and for an older Hosted."""
+    if reply.state != "done" or outcome is None or outcome.status == "done":
+        return reply
+    text = (UNREPORTED if outcome.status == "unreported" else UNDONE) + "\n\n" + reply.text
+    if outcome.status == "not_done" and outcome.summary not in _cut(text):  # a long reply is cut there
+        text = UNDONE + outcome.summary + "\n\n" + reply.text
+    return reply.model_copy(update={"text": text})
+
+
 def alert_text(essentials, monitor_condition, reply, workbench_url, failure_code=None, after=""):
     """``(text, shape)``: an alert turn's result as its own Teams message. ``essentials``: ``alert_facts``;
     ``reply`` is the ended turn as Teams shows it (``ended_reply``), sent as it is. ``after``: when FA looks again by
@@ -184,9 +207,9 @@ def alert_text(essentials, monitor_condition, reply, workbench_url, failure_code
     if failure_code == NATIVE_STATE_FULL:  # "write here" would go to that same full conversation
         body, shape = reply.text, "full"
     elif reply.state != "done" and after:
-        body, shape, after = "助理這一輪沒查完。" + after, "full", ""
+        body, shape, after = "助理這一輪沒查完。" + _because(reply) + after, "full", ""
     elif reply.state != "done":
-        body, shape = {"failed": ALERT_FAILED, "busy": ALERT_BUSY}[reply.state], "full"
+        body, shape = {"failed": ALERT_FAILED, "busy": ALERT_BUSY}[reply.state].format(reason=_because(reply)), "full"
     elif _size(reply.text) <= OPENING_BYTES:
         body, shape = reply.text, "full"
     else:
@@ -196,18 +219,27 @@ def alert_text(essentials, monitor_condition, reply, workbench_url, failure_code
     return (text + "\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else text), shape
 
 
-def routine_text(occurrence, message, reply, workbench_url, failure_code=None):
+def routine_text(occurrence, message, reply, workbench_url, failure_code=None, again=None, older=False):
     """``(text, shape)``: a scheduled turn's result as its own Teams message. ``message`` is the routine's instruction,
-    ``occurrence`` its scheduled run, ``reply`` the ended turn as Teams shows it (``ended_reply``)."""
-    at = occurrence.scheduled_for.astimezone(ZoneInfo(occurrence.time_zone)).strftime("%m-%d %H:%M")
+    ``occurrence`` its scheduled run, ``reply`` the ended turn as Teams shows it (``ended_reply``). Only for a run
+    that is not done: ``again``, when it runs next, and ``older``, whether the assistant has newer tools or skills."""
+    def local(at):
+        return at.astimezone(ZoneInfo(occurrence.time_zone)).strftime("%m-%d %H:%M")
+
+    at, stop = local(occurrence.scheduled_for), ROUTINE_STOP
+    if older:
+        stop = ROUTINE_OLDER + stop
+    if again is not None:
+        stop = ROUTINE_AGAIN.format(at=local(again)) + stop
     if reply.state == "done":
         body = teams_lines(reply.text)
     else:
-        undone = reply.text if failure_code == NATIVE_STATE_FULL else ROUTINE_UNDONE[reply.state]
+        undone = reply.text if failure_code == NATIVE_STATE_FULL else ROUTINE_UNDONE[reply.state].format(
+            reason=_because(reply))
         body = undone + ("\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url else "")
-    text, shape = result_text(message, body, workbench_url, limit=MESSAGE_BYTES - _size(ROUTINE_STOP),
+    text, shape = result_text(message, body, workbench_url, limit=MESSAGE_BYTES - _size(stop),
                               heading=ROUTINE_HEADING.format(message=opening(message), at=at) + "\n")
-    return text + ROUTINE_STOP, shape
+    return text + stop, shape
 
 
 FACTS_HEADING = "告警「{rule}」（{details}）"

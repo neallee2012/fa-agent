@@ -10,7 +10,7 @@ import httpx
 import pytest
 from copilot import CopilotClient
 from copilot.client import GetStatusResponse
-from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
+from copilot.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
 from copilot.session import CopilotSession
 
 from shared_context import m2_copilot
@@ -110,17 +110,17 @@ def test_instruction_schema_feedback_is_actionable_without_submitted_values(
         ).model_dump_json())
 
     async def callback(options, sid):
-        tool = options["tools"][0]
+        tool = options["tools"]["definitions"][0]
         if route == "permission":
             request = SimpleNamespace(
                 kind="custom-tool", tool_name=tool.name, tool_call_id="original-call",
                 managed_approval_required=False, args=arguments,
             )
-            result = options["on_permission_request"](request, {"session_id": sid})
+            result = options["permissions"]["on_request"](request, {"session_id": sid})
             assert isinstance(result, PermissionDecisionReject)
             feedback.append(result.feedback)
             request.args = {}
-            allowed = options["on_permission_request"](request, {"session_id": sid})
+            allowed = options["permissions"]["on_request"](request, {"session_id": sid})
             assert isinstance(allowed, PermissionDecisionApproveOnce)
         else:
             result = await tool.handler(invocation(sid, arguments))
@@ -159,7 +159,7 @@ def test_instruction_handler_failures_stay_opaque_and_do_not_claim_no_effect(
         raise error
 
     async def callback(options, sid):
-        result = await options["tools"][0].handler(invocation(sid, {}))
+        result = await options["tools"]["definitions"][0].handler(invocation(sid, {}))
         assert result.result_type == "failure"
         feedback.append(result.error)
         assert result.error == result.text_result_for_llm
@@ -175,7 +175,7 @@ def test_finite_profile_schema_failure_retains_original_mask(tmp_path, monkeypat
         pytest.fail("invalid arguments must not reach the handler")
 
     async def callback(options, sid):
-        result = await options["tools"][0].handler(invocation(sid, {"PRIVATE_KEY": "PRIVATE_VALUE"}))
+        result = await options["tools"]["definitions"][0].handler(invocation(sid, {"PRIVATE_KEY": "PRIVATE_VALUE"}))
         assert result.error == "Authority refused the action; do not resend unknown effects or claim completion."
 
     events = run_callbacks(tmp_path, monkeypatch, callback, handler, instruction=False)
@@ -198,9 +198,9 @@ def test_a_skill_name_outside_the_catalog_or_a_spoofed_path_is_a_correctable_arg
         pytest.fail("refused skill input must not load PRIVATE_SKILL_BODY")
 
     async def callback(options, sid):
-        tool = options["tools"][0]
+        tool = options["tools"]["definitions"][0]
         if route == "permission":
-            result = options["on_permission_request"](SimpleNamespace(
+            result = options["permissions"]["on_request"](SimpleNamespace(
                 kind="custom-tool", tool_name="read_skill", tool_call_id="original-call",
                 managed_approval_required=False, args=arguments,
             ), {"session_id": sid})
@@ -236,17 +236,17 @@ def test_reviewed_memory_catalog_and_schema_failures_are_correctable_argument_er
         pytest.fail("refused memory input must not read PRIVATE_MEMORY_BODY")
 
     async def callback(options, sid):
-        tool = options["tools"][0]
+        tool = options["tools"]["definitions"][0]
         if route == "permission":
             request = SimpleNamespace(
                 kind="custom-tool", tool_name=tool.name, tool_call_id="original-call",
                 managed_approval_required=False, args=arguments,
             )
-            result = options["on_permission_request"](request, {"session_id": sid})
+            result = options["permissions"]["on_request"](request, {"session_id": sid})
             assert isinstance(result, PermissionDecisionReject)
             feedback.append(result.feedback)
             request.args = {"claim_id": "current-claim"}
-            assert isinstance(options["on_permission_request"](request, {"session_id": sid}),
+            assert isinstance(options["permissions"]["on_request"](request, {"session_id": sid}),
                               PermissionDecisionApproveOnce)
         else:
             result = await tool.handler(invocation(sid, arguments, tool.name))
@@ -271,10 +271,10 @@ def test_memory_schema_feedback_does_not_relax_original_session_identity(tmp_pat
         pytest.fail("a foreign session must never reach the memory handler")
 
     async def callback(options, sid):
-        tool = options["tools"][0]
+        tool = options["tools"]["definitions"][0]
         args = {"claim_id": "current-claim"}
         if route == "permission":
-            result = options["on_permission_request"](SimpleNamespace(
+            result = options["permissions"]["on_request"](SimpleNamespace(
                 kind="custom-tool", tool_name=tool.name, tool_call_id="original-call",
                 managed_approval_required=False, args=args,
             ), {"session_id": "foreign-session"})
@@ -302,7 +302,7 @@ def test_a_malformed_peer_message_reads_as_an_argument_error_and_a_denied_recipi
 
     async def callback(options, sid):
         arguments = {"text": "PRIVATE_BRIEF"} if failure == "schema" else {}
-        result = await options["tools"][0].handler(invocation(sid, arguments, "send_agent_message"))
+        result = await options["tools"]["definitions"][0].handler(invocation(sid, arguments, "send_agent_message"))
         assert result.result_type == "failure"
         feedback.append(result.error)
 
@@ -339,7 +339,7 @@ def test_a_miscopied_native_skill_name_is_correctable_and_a_real_refusal_stays_o
 
     async def callback(options, sid):
         name = approved if failure == "refused" else approved[:-2]
-        result = await options["tools"][0].handler(invocation(sid, {"name": name}, "read_skill"))
+        result = await options["tools"]["definitions"][0].handler(invocation(sid, {"name": name}, "read_skill"))
         assert result.result_type == "failure"
         feedback.append(result.error)
 

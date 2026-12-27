@@ -490,7 +490,7 @@ ResultNotice                      # API Table，Team partition，一個背景回
 <a id="routine-result-notice"></a>
 ## 補充：排程結束就送結果，助理說沒有新消息時不送（Neal 2026-12-22 同意送；2026-12-26 同意沒有新消息時不送）
 
-- **狀態**：送結果在 dev 2026-12-23 走通一次（[紀錄](../progress.md#routine-teams-dev-1223)），之後隨第 76 版上 stage。沒有新消息時不送，目前只有 API 和工作台的部分（CODE/offline）；要等 Hosted 會寫 [ADR-0029](0029-work-until-done.md) 的 `outcome` 才會生效，在那之前每一輪照送。
+- **狀態**：送結果在 dev 2026-12-23 走通一次（[紀錄](../progress.md#routine-teams-dev-1223)），之後隨第 76 版上 stage。沒有新消息時不送，API 和工作台的部分已隨第 82 版上 stage；要等第 83 版的 Hosted 會寫 [ADR-0029](0029-work-until-done.md) 的 `outcome` 才會生效，在那之前每一輪照送。
 - **決定**：排程回合結束後，不論有沒有出過批准卡，API 都在主人的個人聊天送一則結果。只有助理自己回報「做完了，而且沒有新消息」時不送。日報這類成果、沒做完、需要主人決定的，都照送。
 - **為什麼改**：12-22 的決定是沒事也送，嫌多就停用那個排程。但通知多了，真的有事反而會漏看（Neal 12-26 同意改）。
 - **怎麼知道沒有新消息**：助理在結果欄位填 `outcome.nothing_new`，不另做一套。平台只看回合正常完成、`outcome.status` 是 `done`、`nothing_new` 是真（`NativeReceipt.nothing_new`），不讀回覆文字，也不用關鍵字或次數猜（[ADR-0028](0028-sre-as-application.md)）。有續跑時看最後一個續跑的回條。

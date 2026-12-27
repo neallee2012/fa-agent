@@ -99,7 +99,7 @@ def main(out, runtime):
 
         ref = client.portal.call(saved_ref)
     shutil.copytree(work / "state", out / "state")
-    provenance = {"shared_context": shared_context.__file__, "sdk": importlib.metadata.version("github-copilot-sdk"),
+    provenance = {"shared_context": shared_context.__file__, "sdk": importlib.metadata.version(importlib.metadata.packages_distributions()["copilot"][0]),
                   "runtime": stops[0].runtime_version, "state_profile": runtime_.state_profile,
                   "ref": [ref.sdk_version, ref.runtime_version, ref.codec]}
     print(json.dumps(provenance))

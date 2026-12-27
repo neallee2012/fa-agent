@@ -31,7 +31,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from shared_context.m2_copilot import ToolOutput, ToolSpec, run_copilot
-from shared_context.sdk_pin import RUNTIME_VERSION, SDK_VERSION
+from shared_context.sdk_pin import RUNTIME_VERSION, SDK_DISTRIBUTION, SDK_VERSION
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -189,7 +189,7 @@ def tool_call(name, arguments, call_id="call-screenshot"):
 
 
 def test_real_sdk_tool_image_and_rotating_tokens(workspace, runtime_path, monkeypatch):
-    assert importlib.metadata.version("github-copilot-sdk") == SDK_VERSION
+    assert importlib.metadata.version(SDK_DISTRIBUTION) == SDK_VERSION
     for key in ("GITHUB_TOKEN", "GH_TOKEN", "COPILOT_GITHUB_TOKEN"):
         monkeypatch.setenv(key, "poisoned-host-auth")
     for key in ("HTTP_PROXY", "HTTPS_PROXY"):

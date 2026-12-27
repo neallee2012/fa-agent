@@ -1,4 +1,5 @@
-"""A release taken back: this build goes on with long conversations the next SDK saved, on the pinned runtime.
+"""This build goes on with long conversations SDK 2.0.16 saved. On a 1.0.34 build that is a release taken back; here
+the same states are its own release's.
 
 Each lane's ``fixtures/native-rollback-runtime-1.0.129/<lane>/state`` is real SDK 2.0.16 output written by
 ``native_rollback_local.py``: a compacted conversation with a screenshot, left while a person had not answered yet.

@@ -23,6 +23,7 @@ from shared_context.behavior_system_prompt_view import TurnSystemPrompt, check_t
 from shared_context.native_image_wire import NativeImageContent, NativeTurnImages
 from shared_context.native_responses_wire import NATIVE_RESPONSES_PROFILE
 from shared_context.native_append_wire import NativeAppendReceipt, NativeAppends
+from shared_context.native_failure_reason import failure_reason, provider_refusal_text
 from shared_context.native_progress_wire import NativeProgressSnapshot
 from shared_context.native_continuation_wire import NativeContinuationView, MAX_AUTOMATIC_CONTINUATIONS
 from shared_context.errors import Problem
@@ -331,8 +332,19 @@ def _granted(value, entry_id):
     return capabilities is not None and any(grant.entry_id == entry_id for grant in capabilities.grants)
 
 
-def _receipt_view(value):
-    return {"status": value.status,
+def _progress_view(progress):
+    """The public steps as the page shows them; a provider's refusal in the words Teams uses too."""
+    view = progress.model_dump(mode="json")
+    for event in view["events"]:
+        refusal = provider_refusal_text(event["summary"]) if event["kind"] == "error" else None
+        if refusal is not None:
+            event["refusal"] = refusal
+    return view
+
+
+def _receipt_view(value, snapshot=None):
+    reason = failure_reason(value, () if snapshot is None else snapshot.progress.events)
+    return {"status": value.status, **({} if reason is None else {"failure_reason": reason}),
         "cancel_requested": value.cancel_requested, "delivered": value.delivered,
         "failure_code": value.failure_code, "notification_error": value.notification_error,
         "hosted_session_id": value.hosted_session_id, "response_id": value.response_id,
@@ -1837,10 +1849,10 @@ class NativeInstructionControl:
                 "turn_number": value.turn_number, "model": value.capture.model.id},
             **({"requested_model": requested} if requested else {}),
             "status": {"data": {"state": status}, "observed_at": self.observed.get(thread_id)},
-            "native_receipt": None if value is None else _receipt_view(value),
+            "native_receipt": None if value is None else _receipt_view(value, self.progress_snapshots.get(rid)),
             "not_accepted": task.not_accepted,
             "progress": (None if rid not in self.progress_snapshots else {
-                "data": {"state": status, "progress": self.progress_snapshots[rid].progress.model_dump(mode="json")},
+                "data": {"state": status, "progress": _progress_view(self.progress_snapshots[rid].progress)},
                 "recorded": self.progress_snapshots[rid].recorded,
                 "finished": self.progress_snapshots[rid].finished,
                 "truncated": self.progress_snapshots[rid].truncated,

@@ -226,7 +226,7 @@ def test_a_kept_sdk_on_the_old_model_is_discarded_and_the_checkpoint_resumes_wit
     assert sdk.sends[1].resume and sdk.sends[1].fs is not sdk.sends[0].fs
     sdk.clients[1].create_session.assert_not_called()
     assert sdk.clients[1].resume_session.call_args.kwargs["model"] == "OFFLINE-model-b"
-    assert sdk.sends[1].options["provider"]["model_id"] == "OFFLINE-model-b"
+    assert sdk.sends[1].options["inference"]["models"][0]["id"] == "OFFLINE-model-b"
     assert sdk.sends[0].options["model"] == "OFFLINE-model-a"
     # The experimental in-session switch is never used.
     for record in sdk.sends:

@@ -1117,7 +1117,8 @@ class NativeHitlRuntime:
                 raise ToolFailure(native_hitl_failure_feedback("NATIVE_HITL_NOT_STARTED"),
                                   public_code="NATIVE_HITL_NOT_STARTED") from None
             if refused_before_effect or toolbox_guided:
-                raise ToolFailure(CAPABILITY_TOOL_GUIDANCE.get(error.public_code, error.public_message),
+                raise ToolFailure(error.public_message if toolbox_guided else
+                                  CAPABILITY_TOOL_GUIDANCE.get(error.public_code, error.public_message),
                                   public_code=error.public_code) from None
             code = error.body["error"]["code"] if isinstance(error, Problem) else "NATIVE_EFFECT_UNKNOWN"
             if code == "NATIVE_EFFECT_UNKNOWN":

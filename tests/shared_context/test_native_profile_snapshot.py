@@ -82,7 +82,7 @@ API_ONLY_MODULES = frozenset({"native_binding", "native_cut", "native_deploy_gat
                               "native_card_notice", "native_result_notice",
                               "native_result_event", "native_question_notice", "native_card_update", "native_detached_executor",
                               "native_routines", "native_teams_relay", "native_version_veto"})
-PINNED_PACKAGES = re.compile(r"^(github-copilot-sdk|azure-ai-agentserver-[a-z]+)==\S+$")
+PINNED_PACKAGES = re.compile(r"^((?:github|microsoft)-copilot-sdk|azure-ai-agentserver-[a-z]+)==\S+$")
 # What this image's runtime declares (``FA_NATIVE_TURNS``) and labels ``_Meta`` with, v3 from ADR-0009 3d-i; ``_Meta``'s
 # default stays v1 (unlabeled items read as v1), so the label is written explicitly by the runtime.
 RUNTIME_PROFILE = NATIVE_V3_PROFILE
@@ -656,6 +656,10 @@ V2_MODELS_ONLY_IN_NEW_OMITTED_FIELDS = {
     # and then fails to parse that receipt, as for ``alert`` above.
     "behavior_native_turn_wire.NativeOutcome": ("behavior_native_turn_wire.NativeReceipt", "outcome"),
 }
+# The arguments and the result of a Hosted tool (``report_outcome``): the SDK and FA exchange them inside one image; no
+# request, receipt or stored item holds the model, so no other image ever parses it.
+IN_PROCESS_TOOL_MODELS = frozenset(f"native_outcome.{name}: model not in the baseline"
+                                   for name in ("NativeOutcomeReport", "NativeOutcomeSaved"))
 MODELS_ONLY_IN_NEW_OMITTED_FIELDS = frozenset(f"{name}: model not in the baseline"
                                               for name in V2_MODELS_ONLY_IN_NEW_OMITTED_FIELDS)
 
@@ -665,7 +669,7 @@ def v2_drift():
     enum / Literal value, request variant or model may be added either; a new optional field left out by default may."""
     return [problem for problem in _unlisted(_drift(_v2_baseline()))
             if problem not in CAPABILITY_BOUND_RAISED | SKILL_BOUND_RAISED | CONNECTOR_BOUND_RAISED
-            | SKILL_PACK_BOUND_RAISED | MODELS_ONLY_IN_NEW_OMITTED_FIELDS]
+            | SKILL_PACK_BOUND_RAISED | MODELS_ONLY_IN_NEW_OMITTED_FIELDS | IN_PROCESS_TOOL_MODELS]
 
 
 def _drift(baseline):
@@ -783,7 +787,7 @@ def test_a_codec_change_fails_and_a_pin_change_alone_does_not(monkeypatch, tmp_p
     profile (ADR-0009 M11): test_sdk_pin and the cross-version resume tests hold it instead."""
     monkeypatch.delenv("FA_REGENERATE_PROFILE_SNAPSHOT", raising=False)
     bumped = tmp_path / "requirements-hosted.txt"
-    bumped.write_text(re.sub(r"(?m)^(github-copilot-sdk==)\S+", r"\g<1>0.0.0",
+    bumped.write_text(re.sub(r"(?m)^((?:github|microsoft)-copilot-sdk==)\S+", r"\g<1>0.0.0",
                              HOSTED_REQUIREMENTS.read_text(encoding="utf-8")), encoding="utf-8")
 
     def under_v2(part):

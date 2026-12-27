@@ -42,7 +42,7 @@ from .native_hitl_wire import (
 from .native_hitl_attention import turn_ahead
 from .native_result_notice import (
     ALERT_RESULT_NOTICE_ENV, ALERT_WORKBENCH, EXECUTOR_HEADING, ResultNotices, alert_text, close_out_message,
-    facts_text, refused_message, result_root, result_text, routine_text, work_heading,
+    facts_text, refused_message, result_root, result_text, routine_text, undone_first, work_heading,
 )
 from .native_teams_reach import NOTIFY_RELAYS_ENV, TeamsReach, notify_relays, reach_key
 from .native_responses_wire import NATIVE_RESPONSES_PROFILE
@@ -137,6 +137,13 @@ class ResultEvents:
         # Routine run -> (since when nothing has worked on it, last checked) (``HANDOFF_LIMIT``).
         # shortcut: in memory, so an API restart starts the wait again; persist it if restarts come closer than the limit.
         self._stuck = {}
+        # ``NativeRoutineService.outlook`` where the routine clock runs: what ``routine_text`` adds to a run not done.
+        self.outlook = lambda ended, occurrence: {}
+
+    def _routine_text(self, occurrence, message, ended, reply):
+        undone = ended.outcome is not None and ended.outcome.status == "not_done"
+        return routine_text(occurrence, message, reply, self.workbench, ended.failure_code,
+                            **(self.outlook(ended, occurrence) if undone else {}))
 
     def _ended(self, turn):
         gateway, owner = self.turns(turn.agent_id)
@@ -208,8 +215,7 @@ class ResultEvents:
                 return result_text("", reply.text, self.workbench, heading=EXECUTOR_HEADING)
             if routine is None or routine.alert is not None:
                 return result_text(ended.command.content, reply.text, self.workbench)
-            return routine_text(routine.occurrence, ended.command.content, reply, self.workbench,
-                                ended.failure_code)
+            return self._routine_text(routine.occurrence, ended.command.content, ended, reply)
 
         self._send(_partition(principal), turn, attempt, words)
 
@@ -229,7 +235,7 @@ class ResultEvents:
             if reference is None:
                 self._give_up(notices, root, attempt, "no_reference", label)
                 return
-            text, shape = compose(ended, ended_reply(gateway, owner, ended))
+            text, shape = compose(ended, undone_first(ended.outcome, ended_reply(gateway, owner, ended)))
             token = self.sender.token(label=label + "_RELAY")
             if token is None:
                 return
@@ -508,9 +514,8 @@ class ResultEvents:
             return last
 
         try:
-            done = self._root_ended(rid, receipt, lambda ended, reply: routine_text(
-                receipt.routine.occurrence, receipt.command.content, reply, self.workbench,
-                ended.failure_code), label, send=send,
+            done = self._root_ended(rid, receipt, lambda ended, reply: self._routine_text(
+                receipt.routine.occurrence, receipt.command.content, ended, reply), label, send=send,
                 outcome=outcome, unsent=self._quiet)
         except Exception as error:
             if not overdue:
@@ -623,7 +628,7 @@ def install_result_notice_routes(app, composition, *, environ=None, records=None
                            sender=sender, workbench=workbench_url(environ))
     routine_clock = getattr(app.state, "native_routine_clock", None)
     if routine_clock is not None:
-        routine_clock.service.results = service
+        routine_clock.service.results, service.outlook = service, routine_clock.service.outlook
     identity = _principal_dependency(composition.verifier)
 
     @app.post(NATIVE_HITL_PREFIX + RESULT_NOTICE_PATH)

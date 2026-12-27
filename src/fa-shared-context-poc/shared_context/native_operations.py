@@ -24,6 +24,8 @@ READ_ONLY_TOOLS = frozenset({
     "read_tool_output",
     # Fixed guide text; offered in every native turn and refused outside a person's own turn, nothing to journal.
     "read_writing_style",
+    # Rewrites only its own turn's receipt; a journalled one could never be sent again by a recovery of that turn.
+    "report_outcome",
 })
 
 

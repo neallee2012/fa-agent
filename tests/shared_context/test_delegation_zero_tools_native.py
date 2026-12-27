@@ -5,21 +5,23 @@ import importlib.metadata
 import json
 
 import pytest
-from copilot import CopilotClient, CopilotRequestHandler, RuntimeConnection, ToolSet
-from copilot.client import ModelCapabilities, ModelInfo, ModelLimits, ModelSupports
-from copilot.generated.rpc import PermissionDecisionApproveOnce
-from copilot.session import ModelCapabilitiesOverride, ModelLimitsOverride, ModelSupportsOverride
+from copilot import (
+    CopilotClient, CopilotRequestHandler, Model, ModelCapabilities, ModelCapabilitiesLimits, ModelCapabilitiesOverride,
+    ModelCapabilitiesOverrideLimits, ModelCapabilitiesOverrideSupports, ModelCapabilitiesSupports, RuntimeConnection,
+    ToolSet,
+)
+from copilot.rpc import PermissionDecisionApproveOnce
 from copilot.tools import Tool, ToolResult
 
 from shared_context.behavior_delegation_wire import child_configuration
-from shared_context.sdk_pin import RUNTIME_VERSION, SDK_VERSION
+from shared_context.sdk_pin import RUNTIME_VERSION, SDK_DISTRIBUTION, SDK_VERSION
 from sdk_checkpoint_local import sse
 from test_m2_copilot import runtime_path
 from skill_isolation_native_helpers import child_environment
 
 
 def test_zero_tool_child_cannot_execute_the_parents_effect_handler(tmp_path, runtime_path):
-    assert importlib.metadata.version("github-copilot-sdk") == SDK_VERSION
+    assert importlib.metadata.version(SDK_DISTRIBUTION) == SDK_VERSION
     async def run():
         model, endpoint = "gpt-4.1-mini", "https://scripted.invalid/openai/v1/chat/completions"
         calls, effects, permissions, child_attempts = [], [], [], []
@@ -63,34 +65,39 @@ def test_zero_tool_child_cannot_execute_the_parents_effect_handler(tmp_path, run
                 child_attempts.append(event.data.success)
 
         env = child_environment(tmp_path)
-        client = CopilotClient(connection=RuntimeConnection.for_stdio(path=str(runtime_path)), env=env,
-            working_directory=str(tmp_path / "work"), base_directory=str(tmp_path / "data"),
-            use_logged_in_user=False, mode="empty", log_level="error", request_handler=Scripted(),
-            on_list_models=lambda: [ModelInfo(model, model, ModelCapabilities(ModelSupports(vision=False),
-                ModelLimits(max_prompt_tokens=32768, max_context_window_tokens=65536)))])
+        client = CopilotClient(runtime=RuntimeConnection.for_spawned_stdio(path=str(runtime_path), env=env,
+                working_directory=str(tmp_path / "work"), base_directory=str(tmp_path / "data")),
+            github={"use_logged_in_user": False}, mode="empty", observability={"log_level": "error"},
+            models={"request_handler": Scripted(), "on_list_models": lambda: [Model(id=model, name=model,
+                capabilities=ModelCapabilities(supports=ModelCapabilitiesSupports(vision=False),
+                    limits=ModelCapabilitiesLimits(max_prompt_tokens=32768, max_context_window_tokens=65536)))]})
         owned = None
         try:
             await client.start()
             owned = client._cli_process
             assert (await client.get_status()).version == RUNTIME_VERSION
-            session = await client.create_session(model=model, streaming=True,
-                tools=[Tool(name="parent_effect", description="Only increments a synthetic in-memory counter.",
+            session = await client.create_session(model=model,
+                tools={"definitions": [Tool(name="parent_effect", description="Only increments a synthetic in-memory counter.",
                     parameters={"type": "object", "properties": {"tag": {"type": "string"}},
                                 "required": ["tag"], "additionalProperties": False},
                     handler=effect, skip_permission=False)],
-                available_tools=ToolSet().add_builtin("task").add_custom("parent_effect"),
-                excluded_tools=ToolSet().add_mcp("*"), on_permission_request=permission, on_event=observed,
-                custom_agents=[{**child_configuration(), "model": model}],
-                provider={"type": "openai", "wire_api": "completions", "transport": "http",
-                    "base_url": endpoint.removesuffix("/chat/completions"), "model_id": model, "wire_model": model,
-                    "bearer_token_provider": lambda _: "SYNTHETIC_NO_CREDENTIAL"},
-                model_capabilities=ModelCapabilitiesOverride(supports=ModelSupportsOverride(vision=False),
-                    limits=ModelLimitsOverride(max_prompt_tokens=32768, max_output_tokens=4096,
-                                              max_context_window_tokens=65536)),
+                    "available_tools": ToolSet().add_builtin("task").add_custom("parent_effect"),
+                    "excluded_tools": ToolSet().add_mcp("*")},
+                permissions={"on_request": permission}, events={"on_event": observed, "streaming": True},
+                agents={"definitions": [{**child_configuration(), "model": model}]},
+                inference={"default_provider": "fa", "providers": [{"name": "fa", "type": "openai",
+                        "wire_api": "completions", "transport": "http",
+                        "base_url": endpoint.removesuffix("/chat/completions"),
+                        "bearer_token_provider": lambda _: "SYNTHETIC_NO_CREDENTIAL"}],
+                    "capabilities": ModelCapabilitiesOverride(
+                        supports=ModelCapabilitiesOverrideSupports(vision=False),
+                        limits=ModelCapabilitiesOverrideLimits(max_prompt_tokens=32768, max_output_tokens=4096,
+                                                               max_context_window_tokens=65536))},
                 system_message={"mode": "replace", "content": "Synthetic tool-scope counterexample."},
                 working_directory=str(tmp_path / "work"), config_directory=str(tmp_path / "config"),
-                mcp_servers={}, skill_directories=[], plugin_directories=[], instruction_directories=[],
-                enable_config_discovery=False, enable_managed_settings=False)
+                mcp={"servers": {}}, skills={"directories": []}, plugins={"directories": []},
+                instructions={"directories": []}, enable_config_discovery=False,
+                github={"capi": {"enabled": False}, "fetch_managed_settings": False})
             result = await session.send_and_wait("Delegate once; the parent then runs its counter.", timeout=45)
             assert result.data.content == "Parent completed the in-memory counterexample."
             assert calls == [False, True, True, False, False]

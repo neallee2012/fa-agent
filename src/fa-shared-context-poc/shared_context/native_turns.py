@@ -34,7 +34,7 @@ from .backup_models import MAX_BACKUP_BYTES
 from .behavior_timing import elapsed_timing, phase_timing, timing_id, work_timing
 from .behavior_native_turn_wire import (
     Cursor, NativeAgentReceive, NativeRoutineSubmit, NativeCancel, NativeConversation, NativeConversationRead, NativeDelivered,
-    NativeHistory, NativeHistoryPage, NativeHitlHistoryRead, NativePublicTurn, NativeRead, NativeReceipt, NativeResponseNotStarted,
+    NativeHistory, NativeHistoryPage, NativeHitlHistoryRead, NativeOutcome, NativePublicTurn, NativeRead, NativeReceipt, NativeResponseNotStarted,
     NativeRequest, NativeResult, NativeResultPage, NativeResultReference, NativeSubmit,
     NATIVE_REQUEST, NATIVE_STATE_PROFILE, NATIVE_TURN_HEADER,
     NativeCrash, NativeEnvironmentNotice, NativeTurnCapture, TurnNumber, canonical_bytes, material_digest,
@@ -342,6 +342,7 @@ class NativeTurnControl:
     shutdown: bool = False
     fenced: bool = False
     retain_delegation: Callable[[NativeRelayAcceptance], Awaitable[None]] | None = None
+    retain_outcome: Callable[[NativeOutcome], Awaitable[None]] | None = None
     checkpoint_turn: NativeCheckpointTurn | None = None
     on_event: Callable[[dict], None] | None = None
     steering: SdkSteeringChannel | None = None
@@ -609,6 +610,18 @@ class NativeTurnRuntime:
         observed, _ = await self._cas(current, _changed(current.value, receipt=saved))
         if observed.value.receipt.delegation != accepted:
             raise Problem(503, "NATIVE_STATE_STORE_UNKNOWN", "the accepted delegation receipt is not confirmed")
+
+    async def _retain_outcome(self, original, outcome):
+        """What the running turn says of its work (ADR-0029), saved at once so a later failure keeps it; the last wins."""
+        for _ in range(UNKNOWN_MERGES):  # another write of this RID (a stop, an append) can win a round
+            current = await self._rid(original.value.receipt.request_id)
+            if current.value.run_token != original.value.run_token or current.value.receipt.status != "started":
+                raise Problem(409, "NATIVE_TURN_UNKNOWN", "the original outcome belongs to a fenced execution")
+            saved = _changed(current.value.receipt, outcome=outcome)
+            observed, _ = await self._cas(current, _changed(current.value, receipt=saved))
+            if observed.value.receipt.outcome == outcome:
+                return
+        raise Problem(503, "NATIVE_STATE_STORE_UNKNOWN", "the reported outcome is not confirmed")
 
     async def _enqueue_pending(self, ctx):
         while True:
@@ -1630,6 +1643,8 @@ class NativeTurnRuntime:
                 submit_digest=request.sha256, capture_digest=request.capture.sha256, status="accepted",
                 source=getattr(request, "source", None),
                 routine=getattr(request, "routine", None),
+                # However an unattended turn ends, its receipt then says whether it reported (ADR-0029).
+                outcome=NativeOutcome(status="unreported") if getattr(request, "routine", None) else None,
                 continuation=getattr(request, "continuation", None),
                 continuation_available=self.on_continuation is not None,
             )
@@ -2602,6 +2617,7 @@ class NativeTurnRuntime:
             control.adopted = original.value.adopted_from is not None
             control.checkpoint_turn = self._checkpoint_turn(original.value.receipt, meta)
             control.retain_delegation = lambda accepted, bound=original: self._retain_delegation(bound, accepted)
+            control.retain_outcome = lambda outcome, bound=original: self._retain_outcome(bound, outcome)
             watcher = asyncio.create_task(self._observe_control(signals, original, control))
             # Phases recorded inside the SDK turn (sdk_process_start) inherit this turn's timing ID; start_recall sets its own.
             with work_timing(timing_id(rid)), phase_timing("native_executor"):

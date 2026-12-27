@@ -59,7 +59,8 @@ def executor_content(action, followed=True):
     passes ``/pending`` always fits."""
     shown = json.dumps({"tool": action.tool, "target": action.target, "arguments": action.arguments},
                        ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    content = ("主人已在批准卡上允許下面這一個動作。先照這個工具、目標與參數呼叫一次（不要改參數），"
+    content = ("主人已在批准卡上允許下面這一個動作。先用不需要批准的唯讀工具確認它還需要、還適用；"
+               "是就照這個工具、目標與參數呼叫一次（不要改參數），不是就不要執行，並說明原因。"
                "再依結果接著處理這段對話；之後要批准的動作照常用工具提出。最後的回覆像傳簡訊給主人：結果怎樣、他要不要做什麼。"
                + ("這則告警有沒有解除由 FA 追蹤，結果會自動通知主人，不用你查。" if followed else "") + "\n" + shown)
     try:

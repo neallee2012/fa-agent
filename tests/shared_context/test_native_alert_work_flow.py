@@ -10,6 +10,8 @@ from shared_context.behavior_native_turn_wire import NativeReceipt
 from shared_context.errors import Problem
 from shared_context.native_alert_work import AGREE, GO_ON, ROUND_CONTENT, AlertWork
 from shared_context.native_hitl_wire import NativeHitlAnswer
+from shared_context.native_routine_wire import ALERT_DONE, NativeRoutineTurnSource
+from shared_context.native_teams_relay import TEXT
 from test_native_alert_cards import (
     HITL, STOP_VM, allow, carded, carry, decide, executor_rid, executor_turns, raise_card, state)
 from test_native_alert_generic_event import bind_senders, event, generic, send
@@ -223,11 +225,35 @@ def test_the_closing_message_names_what_ran_in_an_earlier_round(carded):
     ended(case, executor_rid(case, turn, card), "not_done")
     ticks(case, 1)
     [following] = rounds(case)
-    assert following.routine.trigger_data["work"]["cards"] == [{"tool": "execute_resource_action", "result": "executed"}]
+    assert following.routine.trigger_data["work"]["cards"] == [
+        {"tool": "execute_resource_action", "result": "executed", "ran": "yes"}]
+    executor = case.remote.records[executor_rid(case, turn, card)]
+    assert NativeRoutineTurnSource(
+        routine=executor.routine, request_id=executor.request_id, status="started").suffix.endswith(ALERT_DONE)
     ended(case, following.request_id, "done")
     answer(case, question(case, rid), AGREE)
     ticks(case)
     assert "處置：execute_resource_action" in texts(case)[-1]
+
+
+@pytest.mark.parametrize("allowed", [False, True])
+def test_a_proposed_fix_that_did_not_run_is_not_called_done(carded, allowed):
+    case = carded
+    binding_id = bind(case)["binding"]["binding_id"]
+    rid = post(case, binding_id, alert()).json()["request_id"]
+    card = raise_card(case, case.remote.records[rid], None, "call-1")
+    ended(case, rid, "done")
+    assert state(case, card) == "pending" and work_of(case, rid).asked is None
+    if allowed:  # and its turn could never be sent
+        allow(case, card)
+    at(case, 200)
+    ticks(case)
+    text = question(case, rid).question.command.question.question
+    assert "最後提出的動作沒有執行" in text and "請選「繼續查」，會再用最多 US$5。" in text and "做完了" not in text and rounds(case) == []
+    answer(case, question(case, rid), GO_ON)
+    ticks(case)
+    assert rounds(case)[-1].routine.trigger_data["work"]["cards"] == [
+        {"tool": "execute_resource_action", "result": "unrun" if allowed else "expired", "ran": "no"}]
 
 
 def test_every_card_refused_ends_it_unless_the_assistant_has_more_to_find(carded):
@@ -611,6 +637,69 @@ def test_an_alert_resolved_while_it_waited_says_so_to_its_own_turn(carded):
     case.remote.completed(rid)
     ticks(case)
     assert case.remote.records[waited].routine.trigger_data["resolvedDateTime"] == (START + timedelta(minutes=1)).isoformat()
+
+
+@pytest.mark.parametrize("receipt", [
+    {"status": "busy_refused", "failure_code": "NATIVE_TURN_BUSY"},
+    {"status": "unknown", "failure_code": "NATIVE_TURN_NOT_STARTED"}])
+def test_a_first_turn_that_never_ran_is_looked_into_again(carded, receipt):
+    """Hosted writes ``unreported`` as it accepts the turn, so its receipt carries an outcome though nothing ran."""
+    case = carded
+    rid = post(case, bind(case)["binding"]["binding_id"], alert()).json()["request_id"]
+    case.remote.records[rid] = NativeReceipt.model_validate({
+        **case.remote.records[rid].model_dump(), **receipt, "outcome": {"status": "unreported"}})
+    ticks(case)
+    assert "我會接著查。" in texts(case)[-1]
+    at(case, 10)  # a turn that failed waits a little before the next
+    ticks(case)
+    assert [turn.routine.alert.round for turn in rounds(case)] == [2] and work_of(case, rid).asked is None
+
+
+def test_a_full_conversation_asks_the_owner_instead_of_more_rounds_there(carded):
+    case = carded
+    rid = post(case, bind(case)["binding"]["binding_id"], alert()).json()["request_id"]
+    case.remote.records[rid] = NativeReceipt.model_validate({
+        **case.remote.records[rid].model_dump(), "status": "unknown", "failure_code": "NATIVE_STATE_FULL",
+        "outcome": {"status": "unreported"}})
+    ticks(case)
+    at(case, 120)
+    ticks(case)
+    assert TEXT["state_full"] in texts(case)[-1] and "我會接著查" not in texts(case)[-1]
+    view = question(case, rid)
+    asked = view.question.command.question
+    assert rounds(case) == [] and work_of(case, rid).ended is None and asked.choices == (AGREE,)
+    assert "這段對話存的內容滿了" in asked.question and "/foundry_new_preview" in asked.question
+    # It can wait for days, so an API rolled back to release 82 has to read the row: its fields only.
+    assert set(work_of(case, rid).turn.model_dump()) == {"request_id", "outcome", "cards", "failed", "cancelled"}
+    assert post(case, work_of(case, rid).binding_id, alert("alert-2")).json()["outcome"] == "joined"  # fired again
+    at(case, 240)
+    ticks(case)
+    assert rounds(case) == []
+    answer(case, view, AGREE)
+    ticks(case)
+    assert work_of(case, rid).ended == "agreed" and "還沒查完就停下" in texts(case)[-1]
+
+
+def test_an_action_allowed_in_a_full_conversation_opens_no_round_after_it(carded):
+    case = carded
+    rid = post(case, bind(case)["binding"]["binding_id"], alert()).json()["request_id"]
+    turn = case.remote.records[rid]
+    card = raise_card(case, turn, None, "call-1")
+    case.remote.records[rid] = NativeReceipt.model_validate({
+        **turn.model_dump(), "status": "unknown", "failure_code": "NATIVE_STATE_FULL",
+        "outcome": {"status": "unreported"}})
+    ticks(case)
+    assert work_of(case, rid).asked is None  # its approval card still waits
+    allow(case, card)
+    assert carry(case, turn, card, "exec-1").status_code == 200
+    ended(case, executor_rid(case, turn, card), "not_done", wait=30)
+    at(case, 10)
+    ticks(case)
+    assert work_of(case, rid).asked is None  # it asked for time to see whether the action worked
+    at(case, 40)
+    ticks(case)
+    asked = question(case, rid).question.command.question
+    assert rounds(case) == [] and asked.choices == (AGREE,) and "這段對話存的內容滿了" in asked.question
 
 
 def test_a_cancelled_round_ends_the_work_and_says_so(carded):

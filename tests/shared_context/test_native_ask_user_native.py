@@ -54,7 +54,9 @@ def test_chat_completions_lane(workspace, runtime_path, enabled):
     replies = [message for message in endpoint.requests[1]["messages"] if message["role"] == "tool"]
     if enabled:
         assert names == ["ask_user"]
-        assert wait.asked == [({**QUESTION, "allowFreeform": True}, {"session_id": "ask-user-chat"})]
+        [(asked, context)] = wait.asked
+        asked.pop("imageAttachmentConstraints", None)  # SDK 2.0 adds it; FA takes no image in an answer
+        assert (asked, context) == ({**QUESTION, "allowFreeform": True}, {"session_id": "ask-user-chat"})
         assert replies[0]["tool_call_id"] == "call-ask" and replies[0]["content"] == "User selected: blue"
     else:
         assert names == []

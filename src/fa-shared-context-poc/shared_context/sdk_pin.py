@@ -8,15 +8,16 @@ they were written with, and this build reads every release in ``KNOWN_RELEASES``
 """
 from typing import Literal, get_args
 
-SdkVersion = Literal["1.0.34"]
-RuntimeVersion = Literal["1.0.112"]
+SdkVersion = Literal["2.0.16"]
+RuntimeVersion = Literal["1.0.129"]
+SDK_DISTRIBUTION = "microsoft-copilot-sdk"  # "github-copilot-sdk" through 1.0.x; both install ``copilot``
 SDK_VERSION: SdkVersion = get_args(SdkVersion)[0]
 RUNTIME_VERSION: RuntimeVersion = get_args(RuntimeVersion)[0]
 RUNTIME_PATH = f"/opt/copilot/{RUNTIME_VERSION}/prebuilds/linux-x64/copilot-runtime"
 
 # Other (sdk, runtime) pairs this build reads; add one only with a test that this runtime resumes its saved state
-# (test_*_cross_version_native). The last is the next upgrade's, so this build still reads what it saved after a rollback.
-OLDER_RELEASES: tuple[tuple[str, str], ...] = (("1.0.13", "1.0.83"), ("1.0.26", "1.0.103"), ("2.0.16", "1.0.129"))
+# (test_*_cross_version_native).
+OLDER_RELEASES: tuple[tuple[str, str], ...] = (("1.0.13", "1.0.83"), ("1.0.26", "1.0.103"), ("1.0.34", "1.0.112"))
 KNOWN_RELEASES = ((SDK_VERSION, RUNTIME_VERSION), *OLDER_RELEASES)
 # Saved records validate against these, so a record written by a known earlier release still parses.
 KnownSdkVersion = Literal[tuple(sdk for sdk, _ in KNOWN_RELEASES)]

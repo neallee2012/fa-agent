@@ -120,7 +120,7 @@ def test_concurrent_sdk_requests_share_the_limit_before_awaiting_authority(adapt
         return sse(request, {"content": "OFFLINE"}, len(sent))
 
     async def sdk_send(*_args, **_kwargs):
-        gateway = adapter.factory.call_args.kwargs["request_handler"]
+        gateway = adapter.factory.call_args.kwargs["models"]["request_handler"]
         sessions = (adapter.session.session_id, "delegated-session", "compaction-session")
         results = await asyncio.gather(*(gateway.send_request(
             httpx.Request("POST", "https://offline.invalid/model/v1/chat/completions", json={
@@ -166,7 +166,7 @@ def test_repeated_sdk_model_request_never_uses_a_new_slot_to_resend(adapter, unk
         return sse(request, {"content": "OFFLINE"}, len(sent))
 
     async def sdk_send(*_args, **_kwargs):
-        gateway = adapter.factory.call_args.kwargs["request_handler"]
+        gateway = adapter.factory.call_args.kwargs["models"]["request_handler"]
         request = httpx.Request("POST", "https://offline.invalid/model/v1/chat/completions", json={
             "model": "gpt-4.1-mini", "messages": [{"role": "user", "content": "same original input"}],
         })

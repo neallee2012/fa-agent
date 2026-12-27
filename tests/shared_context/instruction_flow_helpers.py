@@ -56,9 +56,9 @@ def sdk_io(monkeypatch,after_response=None,archive_oversize=False,*,expected_too
             sid = args[0] if resume else options["session_id"]
             if resume:
                 assert options["continue_pending_work"] is False
-            assert {t.name for t in options["tools"]} == set(expected_tools)
+            assert {t.name for t in options["tools"]["definitions"]} == set(expected_tools)
             directory = Path(options["config_directory"]) / "session-state" / sid
-            fs=options["create_session_fs_handler"](SimpleNamespace(session_id=sid)) if "create_session_fs_handler" in options else None
+            fs=options["state"]["create_session_fs_provider"](SimpleNamespace(session_id=sid)) if "create_session_fs_provider" in options["state"] else None
             if resume:
                 raw=await fs.read_file("/session-state/events.jsonl") if fs is not None else (directory/"events.jsonl").read_text(encoding="utf-8")
                 events = [json.loads(line) for line in jsonl_lines(raw)]
@@ -88,7 +88,7 @@ def sdk_io(monkeypatch,after_response=None,archive_oversize=False,*,expected_too
                              "content":event["data"]["content"]}
                             for event in events if event["type"] in {"user.message","assistant.message"}]
                 messages.append({"role":"user","content":prompt})
-                response = await connection["request_handler"].send_request(
+                response = await connection["models"]["request_handler"].send_request(
                     httpx.Request("POST","https://context.invalid/model/v1/chat/completions",
                                   json={"model":options["model"],"messages":messages,"stream":True}),
                     SimpleNamespace(request_id=f"offline-{len(calls)}",session_id=sid))

@@ -14,6 +14,9 @@ import httpx
 import pytest
 
 from conftest import InMemoryRepository
+from shared_context import native_routines
+from shared_context.behavior_agent_template import TemplateSkill
+from shared_context.behavior_capabilities import CapabilityRef
 from shared_context.behavior_native_turn_wire import NativeReceipt
 from shared_context.behavior_team_registry import resolve_agent_scope
 from shared_context.native_hitl_wire import RESULT_NOTICE_ENV, NativeHitlTurn
@@ -35,7 +38,8 @@ from test_native_routine_api import routine_api
 RESULT = "昨晚有 2 個錯誤。\n先看排程。"
 SENT = "昨晚有 2 個錯誤。\n\n先看排程。"
 MESSAGE = "Read the original work."
-FAILED = ("助理中途停了，這次沒有做完，也不會自動補做。要補做，請在這裡寫出要做什麼；做到哪裡，請到工作台看。\n\n工作台："
+FAILED = ("助理中途停了，這次沒有做完，也不會自動補做。原因：系統沒有記到主因（細節在工作台那則訊息的「詳細」）。"
+          "要補做，請在這裡寫出要做什麼；做到哪裡，請到工作台看。\n\n工作台："
           + WORKBENCH)
 STATE_FULL = TEXT["state_full"] + "\n\n工作台：" + WORKBENCH
 BUSY = "助理當時正忙，這次沒有執行，也不會自動補做。要補做，請在這裡寫出要做什麼。\n\n工作台：" + WORKBENCH
@@ -214,6 +218,50 @@ def test_anything_less_than_done_with_nothing_new_is_sent(routines, outcome):
     assert len(case.calls) == 1 and SENT in texts(case)[0] and owed(case) == []
 
 
+@pytest.mark.parametrize(("outcome", "lead", "again"), [
+    ({"status": "not_done", "summary": "X 的查詢額度用完了，請到 https://x.example/billing 儲值。"},
+     "這次沒有做完。X 的查詢額度用完了，請到 https://x.example/billing 儲值。\n\n", True),
+    ({"status": "not_done", "summary": "先看排程。"}, "這次沒有做完。\n\n", True),  # the reply already says it
+    ({"status": "unreported"}, "助理沒有確認這次是不是都做完了。\n\n", False),
+    ({"status": "done", "summary": "查過了。"}, "", False)])
+def test_a_run_that_is_not_done_says_so_first_with_why_and_keeps_its_reply(routines, outcome, lead, again):
+    case = routines
+    due, rid = started(case)
+    ended(case, rid)
+    said(case, rid, **outcome)
+    later(case, minutes=1)
+    following = f"\n\n下次會在 {due + timedelta(days=1):%m-%d %H:%M} 執行。" if again else ""
+    assert texts(case) == [wording(due, lead + SENT + following)]
+
+
+@pytest.mark.parametrize("newer", ["capability", "skill", None])
+def test_a_run_that_is_not_done_says_when_the_assistant_has_newer_tools_or_skills(routines, monkeypatch, newer):
+    case = routines
+    due, rid = started(case)
+    used = case.remote.records[rid].capture.template
+    now = used if newer is None else used.model_copy(update={
+        "skills": (*used.skills, TemplateSkill(name="x-digest", version_id="c" * 32, sha256="a" * 64))}) if (
+        newer == "skill") else used.model_copy(update={"settings": used.settings.model_copy(update={
+            "capabilities": (*used.settings.capabilities, CapabilityRef(entry_id="x-search", entry_sha256="b" * 64))})})
+    monkeypatch.setattr(native_routines, "current_selection",
+                        lambda store, policy: SimpleNamespace(command=SimpleNamespace(template=now)))
+    ended(case, rid)
+    said(case, rid, status="not_done", summary="查不到 X。")
+    later(case, minutes=1)
+    [text] = texts(case)
+    assert ("助理後來加的，這次沒有用到" in text) is (newer is not None) and "下次會在" in text
+
+
+def test_a_run_that_is_not_done_names_no_next_run_once_its_routine_is_off(routines):
+    case = routines
+    due, rid = started(case)
+    publish(case, due.strftime("%H:%M"), "definition-2", expected_version_id="definition-1", enabled=False)
+    ended(case, rid)
+    said(case, rid, status="not_done", summary="查不到。")
+    later(case, minutes=1)
+    assert all("下次會在" not in text for text in texts(case))
+
+
 def test_a_turn_that_broke_after_saying_nothing_is_new_is_sent(routines):
     case = routines
     due, rid = started(case)
@@ -267,18 +315,22 @@ def test_a_result_the_card_path_already_sent_is_not_sent_again(routines):
     assert case.calls == [] and owed(case) == []
 
 
-def test_a_schedule_whose_card_hosted_reported_is_worded_as_a_schedule(routines):
+@pytest.mark.parametrize("undone", [False, True])
+def test_a_schedule_whose_card_hosted_reported_is_worded_as_a_schedule(routines, undone):
     """The card path (``deliver``) sends the same words as the clock."""
     case = routines
     due, rid = started(case)
     ended(case, rid)
+    if undone:
+        said(case, rid, status="not_done", summary="查不到。")
     record = case.remote.records[rid]
     events = case.clock.service.results
     _, attempt = case.notices.claim(rid, case.c.h.time, (case.agent_id, RELAY))
     _, owner = events.turns(case.agent_id)
     events.deliver(owner, NativeHitlTurn(agent_id=case.agent_id, conversation_id=record.conversation_id,
                                          request_id=rid), attempt)
-    assert texts(case) == [wording(due, SENT)]
+    assert texts(case) == [wording(due, SENT if not undone else
+                                   f"這次沒有做完。查不到。\n\n{SENT}\n\n下次會在 {due + timedelta(days=1):%m-%d %H:%M} 執行。")]
 
 
 def test_the_card_path_names_a_full_conversation(routines):

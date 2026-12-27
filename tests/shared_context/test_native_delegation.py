@@ -57,7 +57,7 @@ def test_original_native_rid_owns_real_sdk_child_result_and_metered_requests(
 
     class PrivateClient(CopilotClient):
         def __init__(self, *args, **kwargs):
-            kwargs["env"] = child_environment(tmp_path / "private")
+            kwargs["runtime"].env = child_environment(tmp_path / "private")
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(m2_copilot, "CopilotClient", PrivateClient)
@@ -166,7 +166,7 @@ def test_confirmed_child_is_not_replaced_by_a_second_task_call_in_the_same_nativ
 
     class PrivateClient(CopilotClient):
         def __init__(self, *args, **kwargs):
-            kwargs["env"] = child_environment(tmp_path / "private")
+            kwargs["runtime"].env = child_environment(tmp_path / "private")
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(m2_copilot, "CopilotClient", PrivateClient)
@@ -219,7 +219,7 @@ def test_native_cancel_preserves_child_stop_observations_and_unknown_usage_witho
 
     class PrivateClient(CopilotClient):
         def __init__(self, *args, **kwargs):
-            kwargs["env"] = child_environment(tmp_path / "private")
+            kwargs["runtime"].env = child_environment(tmp_path / "private")
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(m2_copilot, "CopilotClient", PrivateClient)
@@ -301,7 +301,7 @@ def test_refused_or_unknown_native_child_never_dispatches_another_sdk_child(
 
     class PrivateClient(CopilotClient):
         def __init__(self, *args, **kwargs):
-            kwargs["env"] = child_environment(tmp_path / "private")
+            kwargs["runtime"].env = child_environment(tmp_path / "private")
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(m2_copilot, "CopilotClient", PrivateClient)
@@ -358,7 +358,7 @@ def test_native_child_failure_is_not_a_successful_parent_result_and_usage_stays_
 
     class PrivateClient(CopilotClient):
         def __init__(self, *args, **kwargs):
-            kwargs["env"] = child_environment(tmp_path / "private")
+            kwargs["runtime"].env = child_environment(tmp_path / "private")
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(m2_copilot, "CopilotClient", PrivateClient)
@@ -419,7 +419,7 @@ def test_a_child_result_injected_for_another_parent_never_completes_this_parent(
 
     class PrivateClient(CopilotClient):
         def __init__(self, *args, **kwargs):
-            kwargs["env"] = child_environment(tmp_path / "private")
+            kwargs["runtime"].env = child_environment(tmp_path / "private")
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(m2_copilot, "CopilotClient", PrivateClient)
@@ -500,7 +500,7 @@ def parallel_executor(harness, monkeypatch, tmp_path, runtime_path, provider, br
 
     class PrivateClient(CopilotClient):
         def __init__(self, *args, **kwargs):
-            kwargs["env"] = child_environment(tmp_path / "private")
+            kwargs["runtime"].env = child_environment(tmp_path / "private")
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(m2_copilot, "CopilotClient", PrivateClient)

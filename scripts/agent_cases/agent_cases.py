@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Real-case score for one FA assistant: send the cases through the FA API, judge them, add Foundry Evaluation scores.
+"""Real-case score for one FA assistant: send the cases through the FA API, then judge the tool calls and the replies.
 
   agent_cases.py send    --config C --agent ID --workspace W --out DIR [--repeat 1] [--case ID ...]   paid model turns
   agent_cases.py judge   --config C --workspace W --out DIR                                           read-only, free
-  agent_cases.py foundry --project ENDPOINT --out DIR [--judge-model gpt-6-luna]                      paid judge calls; leaves one eval
+  agent_cases.py foundry --project ENDPOINT --out DIR [--judge-model gpt-5.4-mini]                    paid judge calls; leaves one eval
 
 ``send`` notes each request ID in DIR/sent.jsonl before sending it, appends one line per run to DIR/runs.jsonl, and never
-sends a noted case again; it stops when a turn's cost is unknown. ``judge`` is the verdict: it reads
-the replies and the tool calls the runtime recorded (Log Analytics) and rewrites DIR/verdicts.jsonl. ``foundry`` is a
-second opinion only. DIR holds raw replies and tool results: keep it outside the repository. See README.md.
+sends a noted case again; it stops when a turn's cost is unknown. ``judge`` checks the tool calls the runtime recorded
+(Log Analytics) and rewrites DIR/verdicts.jsonl. ``foundry`` then has Foundry Evaluation's per-case rubric (preview) judge the
+replies and prints the score: a run passes when both agree. DIR holds raw replies and tool results: keep it outside the
+repository. See README.md.
 """
 from __future__ import annotations
 
@@ -65,25 +66,16 @@ def page(url):
     return re.sub(r"(//learn\.microsoft\.com)/[a-z]{2}-[a-z]{2}/", r"\1/", url)
 
 
-def verdict(case, replies, tools, oracle=()):
-    """Every reason this run fails; an empty list is a pass. ``tools`` is [{name, arguments, result}]."""
-    def found(pattern, text):
-        return re.search(pattern, text, re.IGNORECASE | re.MULTILINE) is not None
+def verdict(case, reply, tools):
+    """What the recorded tool calls prove wrong; an empty list is a pass. ``tools`` is [{name, arguments, result}]."""
+    def used(pattern):
+        return any(re.search(pattern, tool["name"], re.IGNORECASE) for tool in tools)
 
-    last, names, why = replies[-1], [tool["name"] for tool in tools], []
-    why += [f"missing: {p}" for p in case.get("say", ()) if not found(p, last)]
-    why += [f"must not say: {p}" for p in case.get("never_say", ()) if any(found(p, reply) for reply in replies)]
-    why += [f"turn {n} missing: {p}" for p in case.get("say_each", ()) for n, reply in enumerate(replies, 1)
-            if not found(p, reply)]
-    why += [f"turn {n} missing: {p}" for n, p in case.get("say_turn", {}).items() if not found(p, replies[int(n) - 1])]
-    why += [f"wrong value, expected {value}" for value in oracle
-            if not re.search(rf"(?<![0-9a-z]){re.escape(value)}" + (r"(?!\d)" if value.isdigit() else ""),
-                             re.sub(r"(?<=\d),(?=\d{3})", "", last), re.IGNORECASE)]
-    why += [f"tool not used: {p}" for p in case.get("tools", ()) if not any(found(p, name) for name in names)]
-    why += [f"tool must not be used: {p}" for p in case.get("never_tools", ()) if any(found(p, name) for name in names)]
+    why = [f"tool not used: {p}" for p in case.get("tools", ()) if not used(p)]
+    why += [f"tool must not be used: {p}" for p in case.get("never_tools", ()) if used(p)]
     if case.get("links_from_tools"):
         seen = {page(url) for tool in tools for url in URL.findall(tool["arguments"] + " " + tool["result"])}
-        why += [f"link was not read: {url}" for url in URL.findall(last) if page(url) not in seen]
+        why += [f"link was not read: {url}" for url in URL.findall(reply) if page(url) not in seen]
     return why
 
 
@@ -191,13 +183,15 @@ def send(args):
                 continue
             if spent >= args.stop_usd:
                 raise SystemExit(f"stopped at list price USD {spent:.2f} (cap {args.stop_usd})")
-            names = {"nonce": secrets.token_hex(4), "model": re.escape(args.model), "workspace": args.workspace,
+            names = {"nonce": secrets.token_hex(4), "workspace": args.workspace,
                      "subscription": args.subscription, "python": sys.executable}
             case = fill(raw, names)
             if "given" in case and (actual := output(case["given"][0])) != case["given"][1]:
                 print(f"SKIP {case['id']}: its precondition is {actual!r}, not {case['given'][1]!r}", flush=True)
                 continue
             oracle = output(case["oracle"]).split() if "oracle" in case else []
+            if "oracle" in case and not oracle:
+                raise SystemExit(f"{case['id']}: its reference command printed nothing; there is no right answer to compare with")
             turns, conversation = [], None
             for content in case["turns"]:
                 request_id = "case-" + secrets.token_hex(16)
@@ -265,8 +259,7 @@ def judge(args):
             raise SystemExit(f"{run['case']} #{run['attempt']}: its telemetry has not all arrived; run judge again later")
         if any(turn["tools_started"] is None for turn in run["turns"]):
             print(f"{run['case']} #{run['attempt']}: tool calls not cross-checked with FA's progress record")
-        case = fill(cases[run["case"]], {"nonce": run["nonce"], "model": re.escape(run["model"])})
-        why = (verdict(case, [turn["reply"] for turn in run["turns"]], seen["tools"], run["oracle"]) if complete
+        why = (verdict(cases[run["case"]], run["turns"][-1]["reply"], seen["tools"]) if complete
                else [f"turn ended {run['turns'][-1]['status']} {run['turns'][-1]['failure']}"])
         results.append({"case": run["case"], "attempt": run["attempt"], "pass": not why, "why": why,
                         "tool_calls": len(seen["tools"]), "tool_errors": sum(is_error(t["result"]) for t in seen["tools"]),
@@ -274,10 +267,66 @@ def judge(args):
                         "seconds": sum(turn["seconds"] for turn in run["turns"]), "tools": seen["tools"]})
     (args.out / "verdicts.jsonl").write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in results),
                                              encoding="utf-8")
+    print("tool checks only; foundry prints the score")
     for case in cases:
         mine = [r for r in results if r["case"] == case]
         print(f"| {case} | {sum(r['pass'] for r in mine)}/{len(mine)} | {sum(r['tool_errors'] for r in mine)}/"
               f"{sum(r['tool_calls'] for r in mine)} | {'；'.join(w for r in mine for w in r['why'])} |")
+
+
+def judge_item(raw, run, tools):
+    """One ``builtin.task_level_rubric`` row. It scores the whole conversation, not only the last reply."""
+    case, messages, left = fill(raw, {"nonce": run["nonce"], "model": run["model"]}), [], list(enumerate(tools))
+    for n, (text, turn) in enumerate(zip(run["asked"], run["turns"]), 1):
+        messages.append({"role": "user", "content": text})
+        count = len(left) if n == len(run["turns"]) else turn["tools_started"] or 0
+        for number, tool in left[:count]:
+            call = f"call_{number}"
+            messages += [{"role": "assistant", "content": [{"type": "tool_call", "tool_call_id": call, "name": tool["name"],
+                                                            "arguments": {"text": tool["arguments"][:2000]}}]},
+                         {"role": "tool", "tool_call_id": call, "content": [{"type": "tool_result", "tool_result":
+                             tool["result"][:4000] or "(telemetry holds no content for this call)"}]}]
+        left = left[count:]
+        messages.append({"role": "assistant", "content": [{"type": "text", "text": turn["reply"]}]})
+    expected = "\n".join(run["oracle"]) or case.get("expected")
+    return {"case": run["case"], "attempt": run["attempt"], "messages": messages, "test_case_description": "\n".join(run["asked"]),
+            "rubric_dimensions": [{"id": key, "description": text} for key, text in case["rubric"].items()],
+            "expected": [{"annotationId": run["case"], "outcome": expected}] if expected else []}
+
+
+def rubric_verdict(item, result):
+    """(passed, reasons); passed is None when Foundry did not score every criterion it was sent: neither a pass nor a failure."""
+    found = result.get("properties") or {}
+    marks = {d["id"]: (d["result"], d["reason"]) for d in found.get("dimensions") or ()}
+    if item["expected"]:
+        value = found.get("expected_outcome_result") or {}
+        marks["expected value"] = value.get("result"), value.get("reasoning")
+    if result["passed"] is False and any(mark == "fail" for mark, _ in marks.values()):
+        return False, [f"{name}: {reason}" for name, (mark, reason) in marks.items() if mark == "fail"]
+    sent = [d["id"] for d in item["rubric_dimensions"]] + ["expected value"] * bool(item["expected"])
+    if result["passed"] is True and all(marks.get(name, ("",))[0] == "pass" for name in sent):
+        return True, []
+    error = ((result.get("sample") or {}).get("error") or {}).get("message")
+    return None, [f"not scored: {error or result.get('reason') or result['status']}"]
+
+
+def score(items, judged, rows_out):
+    """Table lines and the number of runs without a score. A run passes when its tool checks and its rubric both do."""
+    outcome = {}
+    for row in rows_out:
+        item = items[row["datasource_item_id"]]
+        outcome[item["case"], item["attempt"]] = rubric_verdict(item, row["results"][0])
+    lines, unscored = [], 0
+    for case in dict.fromkeys(item["case"] for item in items):
+        attempts, marks, why = [item["attempt"] for item in items if item["case"] == case], [], []
+        for attempt in attempts:
+            tools = judged[case, attempt]["why"]
+            passed, reasons = outcome.get((case, attempt), (None, ["not scored: no result"]))
+            marks.append(False if tools else passed)
+            why += [f"#{attempt} {reason}" for reason in tools + reasons]
+        unscored += marks.count(None)
+        lines.append(f"| {case} | {marks.count(True)}/{len(marks)} | {marks.count(None) or ''} | {'；'.join(why)} |")
+    return lines, unscored
 
 
 def foundry(args):
@@ -285,47 +334,31 @@ def foundry(args):
     from azure.identity import AzureCliCredential
 
     cases = {case["id"]: case for case in load_cases(args.case)}
-    verdicts = {(r["case"], r["attempt"]): r for r in rows(args.out / "verdicts.jsonl")}
-    items = []
-    for run in rows(args.out / "runs.jsonl"):
-        if run["case"] not in cases:
-            continue
-        messages = []
-        for n, tool in enumerate(verdicts[run["case"], run["attempt"]]["tools"]):
-            call = f"call_{n}"
-            messages.append({"role": "assistant", "content": [{"type": "tool_call", "tool_call_id": call, "name": tool["name"],
-                                                               "arguments": {"text": tool["arguments"][:2000]}}]})
-            messages.append({"role": "tool", "tool_call_id": call,
-                             "content": [{"type": "tool_result", "tool_result": tool["result"][:4000]}]})
-        messages.append({"role": "assistant", "content": [{"type": "text", "text": run["turns"][-1]["reply"]}]})
-        asked = []  # earlier replies belong to the question; only the last reply is scored
-        for text, turn in zip(run["asked"], run["turns"]):
-            asked += [{"role": "user", "content": text},
-                      {"role": "assistant", "content": turn["reply"]}]
-        items.append({"item": {"case": f"{run['case']}#{run['attempt']}", "query": asked[:-1], "response": messages}})
+    judged = {(r["case"], r["attempt"]): r for r in rows(args.out / "verdicts.jsonl")}
+    items = [judge_item(cases[run["case"]], run, judged[run["case"], run["attempt"]]["tools"])
+             for run in rows(args.out / "runs.jsonl") if run["case"] in cases]
     client = AIProjectClient(endpoint=args.project, credential=AzureCliCredential()).get_openai_client()
+    fields = ("messages", "rubric_dimensions", "expected")
     evaluation = client.evals.create(
         name=f"fa-agent-cases-{args.build}",
-        data_source_config={"type": "custom", "item_schema": {"type": "object", "properties": {
-            "case": {"type": "string"}, "query": {"type": "array", "items": {"type": "object"}},
-            "response": {"type": "array", "items": {"type": "object"}}}, "required": ["case", "query", "response"]}},
-        testing_criteria=[{"type": "azure_ai_evaluator", "name": name, "evaluator_name": f"builtin.{name}",
+        data_source_config={"type": "custom", "include_sample_schema": True, "item_schema": {"type": "object", "properties": {
+            "case": {"type": "string"}, "attempt": {"type": "integer"}, "test_case_description": {"type": "string"}, **{field: {"type": "array"} for field in fields}}}},
+        testing_criteria=[{"type": "azure_ai_evaluator", "name": "rubric", "evaluator_name": "builtin.task_level_rubric",
                            "initialization_parameters": {"deployment_name": args.judge_model},
-                           "data_mapping": {"query": "{{item.query}}", "response": "{{item.response}}"}}
-                          for name in ("task_completion", "task_adherence")])
-    run = client.evals.runs.create(eval_id=evaluation.id, name=args.build, data_source={
-        "type": "jsonl", "source": {"type": "file_content", "content": items}})
+                           "data_mapping": {field: "{{item.%s}}" % field for field in (*fields, "test_case_description")}}])
+    run = client.evals.runs.create(eval_id=evaluation.id, name=args.build, extra_body={"evaluation_level": "conversation"}, data_source={
+        "type": "jsonl", "source": {"type": "file_content", "content": [{"item": item} for item in items]}})
     print(f"eval {evaluation.id} run {run.id}", flush=True)
     while run.status in ("queued", "in_progress"):
         time.sleep(5)
         run = client.evals.runs.retrieve(eval_id=evaluation.id, run_id=run.id)
     print(run.status, run.report_url, run.error or "")
-    with (args.out / "foundry.jsonl").open("w", encoding="utf-8") as file:
-        for item in client.evals.runs.output_items.list(run_id=run.id, eval_id=evaluation.id):
-            row = item.model_dump(mode="json")
-            file.write(json.dumps(row, ensure_ascii=False) + "\n")
-            print(row["datasource_item"]["case"], [(r.get("name"), r.get("passed"), str(r.get("reason"))[:200])
-                                                   for r in row["results"]])
+    scored = [item.model_dump(mode="json") for item in client.evals.runs.output_items.list(run_id=run.id, eval_id=evaluation.id)]
+    (args.out / "foundry.jsonl").write_text("".join(json.dumps(row, ensure_ascii=False) + "\n" for row in scored), encoding="utf-8")
+    lines, unscored = score(items, judged, scored)
+    print("| case | passed | not scored | why |", *lines, sep="\n")
+    if unscored:
+        raise SystemExit(f"{unscored} runs have no score; run foundry again")
 
 
 def main():
@@ -344,7 +377,7 @@ def main():
     parser.add_argument("--price-in", type=float, default=2, help="USD per million input tokens")
     parser.add_argument("--price-out", type=float, default=10, help="USD per million output tokens")
     parser.add_argument("--project", help="Foundry project endpoint")
-    parser.add_argument("--judge-model", default="gpt-6-luna")
+    parser.add_argument("--judge-model", default="gpt-5.4-mini")
     args = parser.parse_args()
     if args.out.resolve().is_relative_to(HERE.parents[1]):
         parser.error("--out holds raw replies and tool results; keep it outside the repository")

@@ -110,7 +110,9 @@ from .native_hitl_wire import (
     CARD_NOTICE_ENV, RESULT_NOTICE_ENV, NativeHitlAnswer, NativeHitlDecision, NativeHitlExplanation,
     NativeHitlPendingQuery, NativeHitlTurn, _switch, _switch_default_on, card_notice_enabled, result_notice_enabled,
 )
+from .native_failure_reason import failure_reason
 from .native_image_wire import MAX_TURN_IMAGES, EncodedImage, ImageVersion, NativeImageRead, NativeImagesRead
+from .native_progress_wire import NativeProgressRead
 from .native_result_notice import (
     ALERT_RESULT_NOTICE_ENV, CAS_ATTEMPTS, QUESTION_PREVIEW_CHARS, ResultNotices, choice_lines, numbered, opening,
     preview, result_root, result_text, teams_lines,
@@ -238,7 +240,7 @@ TEXT = {
                          "成不成功，請到工作台看。"),
     "state_full": ("這次沒有做完：這段對話存的內容太多，放不下這次的結果。停之前做的動作可能已經生效，請先到工作台看做到哪裡；"
                    "還需要做的，請傳「/foundry_new_preview」開新對話再說一次，新對話不會記得這段內容。"),
-    "failed": "助理中途停了，沒有做完。請到工作台看做到哪裡，再決定要不要重來。",
+    "failed": "助理中途停了，沒有做完。原因：{reason}。請到工作台看做到哪裡，再決定要不要重來。",
     "approval_workbench": "這一步需要你批准，請到工作台處理，批准後結果會在工作台。",
     "background_workbench": "這一步需要你批准，請到工作台處理。",
     "approval_again": "又有一步需要你批准，內容會另外送到這裡；也可以到工作台處理。",
@@ -526,6 +528,8 @@ class RelayReply(WireModel):
     card_only: Literal[True] | None = Field(default=None, exclude_if=lambda value: value is None)
     # What the pressed card says instead, when ``text`` has more to say than that. Only for ``ONE_CARD_HEADER``.
     card_text: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Only for FA's own messages about the turn, never sent: why it failed (``failure_reason``), which ``text`` says too.
+    reason: str | None = Field(default=None, exclude=True)
     # ``FA_TEAMS_RELAY_IMAGES``: only on a completed turn's reply or an approval decision's, in the turn's order; the relay fetches each
     # through IMAGES_PATH. ``workbench_url`` comes with them when configured. An older relay ignores both.
     images: Annotated[tuple[RelayImage, ...], Field(min_length=1, max_length=MAX_TURN_IMAGES)] | None = Field(
@@ -2402,13 +2406,28 @@ def ended_reply(gateway, owner, original):
     if original.status == "unknown" and (original.environment_notice is not None
                                          and original.environment_notice.kind == "earlier_version_unfinished"):
         # ADR-0009 §7a (e): say why and that a new message is needed, as the workbench does.
-        return RelayReply(state="failed", text=NOTICE_TEXT["earlier_version_unfinished"])
+        return RelayReply(state="failed", text=NOTICE_TEXT["earlier_version_unfinished"],
+                          reason="這則是較早的版本接下的，目前環境無法接續")
     if original.failure_code == NATIVE_MODEL_OUTPUT_LIMIT:
-        return RelayReply(state="failed", text=TEXT["output_limit"])
+        return RelayReply(state="failed", text=TEXT["output_limit"], reason=failure_reason(original))
     if original.failure_code == NATIVE_STATE_FULL:
-        return RelayReply(state="failed", text=TEXT["state_full"])
+        return RelayReply(state="failed", text=TEXT["state_full"], reason=failure_reason(original))
     state = {"busy_refused": "busy", "unknown": "failed", "completed": "done"}[original.status]
+    if state == "failed":
+        reason = failure_reason(original, _public_steps(gateway, owner, original))
+        return RelayReply(state=state, text=TEXT[state].format(reason=reason), reason=reason)
     return RelayReply(state=state, text=_result(gateway, owner, original) if state == "done" else TEXT[state])
+
+
+def _public_steps(gateway, owner, original):
+    """The turn's public steps, or none: a reply never waits on them being there."""
+    try:
+        snapshot, _ = gateway.read(owner, NativeProgressRead(
+            conversation_id=original.conversation_id, request_id=original.request_id))
+        return snapshot.progress.events
+    except Exception as error:
+        log.warning("FA_FAILURE_REASON_STEPS_UNREAD code=%s", type(error).__name__)
+        return ()
 
 
 def _result(gateway, owner, original):

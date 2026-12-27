@@ -899,6 +899,28 @@ def test_each_terminal_tool_call_counts_once():
     assert finish(*script, terminal_tools=TERMINAL) == [None, message, after]
 
 
+def test_words_sent_with_a_tool_call_stay_when_the_next_call_comes_without_any():
+    digest, retry = said("digest", "a"), said("", "b")
+    script = (digest, started("a"), completed("a", success=False), retry, started("b"), completed("b"), IDLE)
+    assert finish(*script, terminal_tools=TERMINAL) == [None, digest]
+    on_the_way = (said("on the way", "r"), started("r", "read"), completed("r"), said("", "s"), started("s", "read"),
+                  completed("s"))
+    assert finish(*on_the_way, *script, terminal_tools=TERMINAL) == [None, digest]
+
+
+def test_a_round_that_ends_after_more_work_without_words_says_so():
+    words, silent = said("on the way"), said("\n", "c")
+    script = (words, started("r", "read"), completed("r"), silent, started(), completed(), IDLE)
+    assert finish(*script, terminal_tools=TERMINAL) == [None, words, silent]
+
+
+def test_only_the_round_asked_for_may_fail_without_losing_the_reply():
+    reply = said("reply")
+    assert finish(reply, asked(), ERROR, question=lambda: "next") == [reply]
+    with pytest.raises(RuntimeError):  # the owner's own message after the question still owes an answer
+        finish(reply, asked(), event(UserMessageData(content="owner")), ERROR, question=lambda: "next")
+
+
 @pytest.mark.parametrize("parent", [{"agent_id": None}, {"agent_id": "parent"}, {}])
 def test_a_parent_message_may_name_the_session_or_nobody(parent):
     message = said("words", **parent)

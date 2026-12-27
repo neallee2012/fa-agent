@@ -249,8 +249,10 @@ class AssistantModelBoundary:
                 return native_hitl_failure_feedback(code)
             if code in TOOLBOX_FAILURE_GUIDANCE and self.capability_results[name] is McpToolResult:
                 # A failed toolbox call that ran nothing, a read-only one, or a missing connection: the fixed text
-                # says what is safe; the tool's own detail (a consent link included) never reaches the model.
-                return f"Tool call failed [{code}]. {TOOLBOX_FAILURE_GUIDANCE[code]}"
+                # says what is safe. native_toolbox puts what the service answered after it (no secret or sign-in link);
+                # any other detail stays out.
+                guidance = TOOLBOX_FAILURE_GUIDANCE[code]
+                return f"Tool call failed [{code}]. {detail if (detail or '').startswith(guidance) else guidance}"
             guidance = CAPABILITY_TOOL_GUIDANCE.get(code)
             if (guidance is not None and name == "send_agent_message"
                     and code in {"NATIVE_RELAY_RECIPIENT_UNAVAILABLE", "NATIVE_RELAY_ALREADY_HANDED_OFF"}):

@@ -24,13 +24,13 @@ async def main():
         raise RuntimeError("Run the SDK build probe as UID10001.")
     with TemporaryDirectory(prefix="fa-m2-runtime-probe-") as temporary:
         client = CopilotClient(
-            connection=RuntimeConnection.for_stdio(
+            runtime=RuntimeConnection.for_spawned_stdio(
                 path=RUNTIME_PATH,
+                working_directory=temporary, base_directory=str(Path(temporary) / "sdk"),
+                env={"HOME": temporary, "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8",
+                     "COPILOT_SKIP_CLI_DOWNLOAD": "1"},
             ),
-            working_directory=temporary, base_directory=str(Path(temporary) / "sdk"),
-            env={"HOME": temporary, "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8",
-                 "COPILOT_SKIP_CLI_DOWNLOAD": "1"},
-            use_logged_in_user=False, mode="empty", request_handler=NoNetwork(),
+            github={"use_logged_in_user": False}, mode="empty", models={"request_handler": NoNetwork()},
         )
         try:
             await asyncio.wait_for(client.start(), timeout=30)

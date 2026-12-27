@@ -40,7 +40,7 @@ def line(event):
 
 
 class PinnedSdk:
-    """Pinned SDK 1.0.26 double: one session per client, SessionFs writes, then idle."""
+    """Pinned SDK double: one session per client, SessionFs writes, then idle."""
 
     def __init__(self, monkeypatch, *, during_send=None, on_disconnect=None):
         self.clients, self.sends, self.stopped, self.during_send = [], [], [], during_send
@@ -80,7 +80,7 @@ class PinnedSdk:
         return client
 
     async def session(self, client, sid, options, resume):
-        fs = options["create_session_fs_handler"](SimpleNamespace(session_id=sid))
+        fs = options["state"]["create_session_fs_provider"](SimpleNamespace(session_id=sid))
         if not resume:
             await fs.write_file(EVENTS, line({"type": "session.start", "data": {"sessionId": sid}}))
             await fs.write_file("/session-state/workspace.yaml", "id: " + sid + "\n")
@@ -236,10 +236,10 @@ def test_second_turn_hooks_and_ask_user_reach_that_turns_own_guards(local_env, m
     async def second_turn_calls(record):
         if len(sdk.sends) == 2:
             # The hooks and ask_user handler the SDK session got when the first turn created it.
-            hooks = record.options["hooks"]
+            hooks = record.options["hooks"]["handlers"]
             assert await hooks["on_pre_tool_use"]({"toolName": "read_context", "sessionId": record.sid},
                                                   {"session_id": record.sid}) is None
-            await record.options["on_user_input_request"](
+            await record.options["interaction"]["on_user_input_request"](
                 {"question": "Which?", "choices": [], "allowFreeform": True}, {"session_id": record.sid})
 
     sdk = PinnedSdk(monkeypatch, during_send=second_turn_calls)
@@ -349,7 +349,7 @@ def test_a_compaction_starting_after_the_release_check_stops_with_the_turn_still
     async def finish(options, fs):
         if late and "session.compaction_complete" not in fs.files["events.jsonl"]:
             # Its summary request needs this turn's model gateway, so the ordinary stop runs while it is bound.
-            bound.append(sdk.connections[-1]["request_handler"].resident.turn is not None)
+            bound.append(sdk.connections[-1]["models"]["request_handler"].resident.turn is not None)
             await fs.append_file(EVENTS, line(compaction("session.compaction_complete", fs.session_id, {
                 "success": True, "summaryContent": "OFFLINE summary"})))
 
@@ -437,7 +437,7 @@ def test_a_turn_that_asked_the_owner_keeps_the_sdk_and_the_next_question_reaches
 
     async def ask(record):
         # Each turn asks through the ask_user handler the SDK session got once, when the first turn created it.
-        await record.options["on_user_input_request"](
+        await record.options["interaction"]["on_user_input_request"](
             {"question": f"Q{len(sdk.sends)}", "choices": [], "allowFreeform": True}, {"session_id": record.sid})
 
     sdk = PinnedSdk(monkeypatch, during_send=ask)
@@ -447,7 +447,7 @@ def test_a_turn_that_asked_the_owner_keeps_the_sdk_and_the_next_question_reaches
         first = turn(h, "rid-1")
         # Between turns the kept session reaches no turn: a stray question gets an error, never an answer.
         with pytest.raises(RuntimeError):
-            client.portal.call(sdk.sends[0].options["on_user_input_request"],
+            client.portal.call(sdk.sends[0].options["interaction"]["on_user_input_request"],
                                {"question": "late", "choices": [], "allowFreeform": True},
                                {"session_id": sdk.sends[0].sid})
         second = turn(h, "rid-2", first.conversation_id)
@@ -506,7 +506,7 @@ def test_a_delegate_selected_turn_keeps_the_sdk_unless_it_called_task(
 
     async def task_started(record):
         if attempted and len(sdk.sends) == 1:
-            record.options["on_event"]({"type": "tool.execution_start", "data": {
+            record.options["events"]["on_event"]({"type": "tool.execution_start", "data": {
                 "toolName": "task", "toolCallId": "call-1", "arguments": {"prompt": "OFFLINE"}}})
 
     sdk = PinnedSdk(monkeypatch, during_send=task_started)
@@ -518,7 +518,7 @@ def test_a_delegate_selected_turn_keeps_the_sdk_unless_it_called_task(
         second = turn(h, "rid-2", first.conversation_id, selected=selected)
         assert text(h, second) == "OFFLINE answer 2"
     # The delegation child configuration really reached the SDK session.
-    assert sdk.sends[0].options.get("custom_agents")
+    assert sdk.sends[0].options["agents"]["definitions"]
     stopped = [r.getMessage() for r in caplog.records if r.getMessage().startswith("RESIDENT_SDK_STOPPED")]
     if attempted:
         assert stopped == ["RESIDENT_SDK_STOPPED reason=delegation"] and len(sdk.clients) == 2
@@ -537,7 +537,7 @@ def test_an_auto_compaction_still_open_at_idle_stops_the_sdk(local_env, monkeypa
         if len(sdk.sends) == 1:
             event = compaction("session.compaction_start", record.sid)
             await record.fs.append_file(EVENTS, line(event))
-            record.options["on_event"](event)
+            record.options["events"]["on_event"](event)
 
     async def finish(options, fs):
         # The runtime finishes its own compaction while the ordinary stop disconnects.

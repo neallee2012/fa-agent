@@ -33,12 +33,12 @@ def sdk_context_reads(monkeypatch):
 
             async def send(prompt, **send_options):
                 call_id = "context-read-" + str(len(results))
-                permission = options["on_permission_request"](SimpleNamespace(
+                permission = options["permissions"]["on_request"](SimpleNamespace(
                     kind="custom-tool", tool_name="read_context", tool_call_id=call_id,
                     args={}, managed_approval_required=False,
                 ), {"session_id": session.session_id})
                 assert type(permission).__name__ == "PermissionDecisionApproveOnce"
-                tool = next(value for value in options["tools"] if value.name == "read_context")
+                tool = next(value for value in options["tools"]["definitions"] if value.name == "read_context")
                 result = await tool.handler(SimpleNamespace(
                     session_id=session.session_id, tool_name="read_context", tool_call_id=call_id, arguments={},
                 ))

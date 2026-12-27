@@ -564,12 +564,12 @@ API、bridge、權限與請求內容都沒變。設定頁還是同一頁（`#set
     之後用鍵盤送的追問記在同一個 `conversation_id`、排在排程後面並完成。
 
 <a id="routine-earlier-runs"></a>
-- **沒開頁面時跑完的排程也看得到（2026-12-26，CODE/offline）**：以前在 Responses 對話裡，bridge 只讀最後一個回合和每份排程最近一次執行，
+- **沒開頁面時跑完的排程也看得到（2026-12-26，已隨第 82 版上 stage）**：以前在 Responses 對話裡，bridge 只讀最後一個回合和每份排程最近一次執行，
   中間幾次要到「平台對話歷史」才找得到。現在整段讀對話時，回合編號有缺就讀 Hosted 存的回合（`GET …/conversations/{id}/history`），
   把其中做完的排程回合補進來；沒有缺就不讀。每次最多往前看 20 個回合（`EARLIER_TURNS`），更早的仍要到「平台對話歷史」找。
   回合中途停了的那幾次不在 Hosted 存的回合裡，不會補上；它們照 ADR-0020 的條件送 Teams。補上的只供顯示，不算在等另一位助理回覆。
   回覆照舊捲到才載入。讀不到時保留已顯示的，畫面寫「較早的排程執行暫時讀不到，更新回覆時會再讀。」。
-- **沒有新消息的那一次（2026-12-26，CODE/offline，等 Hosted 會寫 `outcome` 才會出現）**：助理回報沒有新消息時不傳 Teams
+- **沒有新消息的那一次（2026-12-26，已隨第 82 版上 stage，等第 83 版的 Hosted 會寫 `outcome` 才會出現）**：助理回報沒有新消息時不傳 Teams
   （[ADR-0020](../../../docs/adr/0020-pending-card-notify.md#routine-result-notice)）。執行和回覆照常顯示在對話裡，回覆下面多一行
   「助理回報這次沒有新消息。」；它只說助理的回報，不說有沒有傳。bridge 只在排程回合的回條符合時才帶 `native_receipt.nothing_new`；告警與執行回合不帶。
 
@@ -2464,7 +2464,7 @@ Shared 的必要差異只有把 H2 私有 control receipt decoder 移到共用
 - **容器一直開不起來、進不去時**：暫時把 app 的啟動指令換成 `python -m http.server 8080 --directory /data`，讓容器活著，進去還原後再換回原本的指令和參數。這會改 stage 設定，要 Neal 另外同意。
 - **最後的備援**：平台會把每次覆寫前的內容保留 7 天（soft delete），但取回要先 undelete，沒有演練過。
 
-**驗過什麼**：`save`、`check`、`restore` 在 Azurite 用真的 SDK 跑過，包括工作台還握著 lease 時備份、紀錄檔弄壞後還原、還原後再啟動。貼上執行和 8080 的替代指令在本機的工作台映像試過。**沒驗過**：stage 上的 `az containerapp exec`、容器身分從 exec 登入、真 Azure 的 snapshot。第 1 步放在上版前，就是要先確認這三件事。
+**驗過什麼**：`save`、`check`、`restore` 在 Azurite 用真的 SDK 跑過，包括工作台還握著 lease 時備份、紀錄檔弄壞後還原、還原後再啟動。貼上執行和 8080 的替代指令在本機的工作台映像試過。**stage 驗過**（2026-12-26，[第 82 版](../../../docs/progress.md#release-82-1226)）：從 exec 進容器、用容器身分登入、真 Azure 的 `save` 和 `check`。**沒驗過**：在真 Azure 上 `restore`。
 
 ## 遠端模式（ADR-0008 §3，stage 已部署）
 
@@ -2944,6 +2944,7 @@ server回條才提供RID對應CID／原SID，client不先分配SDK conversation�
 stage A 新對話選 `gpt-6-luna`，Azure 在輸出前回 400 `unsupported_parameter`（`reasoning.effort`），回條已是 `NATIVE_MODEL_REFUSED`，
 畫面卻在回覆位置寫「原回合結果未知」、步驟面板標題寫「原回合結果未確認」。現在三處都改看這個 code：
 - 回覆位置與步驟面板說明：「模型服務拒絕了這次請求（gpt-6-luna：不支援 reasoning.effort），沒有執行任何動作。可以換模型再問一次；工作台不會自動重送。」
+  （2026-12-26 起這句由 bridge 用 `shared_context/native_failure_reason.py` 組成，和 Teams 相同；一般 unknown 回合也會在「結果還不確定」後面寫原因。）
   括號內的模型取自原回條，原因取自該回合公開步驟裡 Hosted 寫的固定摘要（`Model provider refused: status=… code=… param=…`）；讀不到步驟時只顯示模型名。
 - 步驟面板標題：「模型拒絕了這次請求」；該步驟本身也顯示同一個去敏原因。
 - 其他 unknown（已呼叫工具、已開始輸出、傳輸中斷、5xx）仍是原本的「結果未知」字樣，判斷不放寬。

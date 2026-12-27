@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
+from copilot.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
 
 from shared_context.m2_copilot import MODEL, ToolOutput, ToolSpec, _ModelGateway, run_copilot
 from sdk_session_stub import OFFLINE_SESSION_RPC
@@ -42,17 +42,18 @@ def test_sdk_prefix_and_session_contract_preserve_auth_discovery_and_tool_permis
         async def send_and_wait(self, prompt, timeout):
             options = self.options
             assert prompt == "Read current context using the permitted tool."
-            assert options["provider"]["base_url"] == f"https://context.invalid{prefix}/model/v1"
-            assert options["provider"]["model_id"] == MODEL
+            assert options["inference"]["providers"][0]["base_url"] == f"https://context.invalid{prefix}/model/v1"
+            assert options["model"] == MODEL and options["inference"]["default_provider"] == "fa"
             assert options["enable_config_discovery"] is False
-            assert options["enable_managed_settings"] is False
-            assert options["mcp_servers"] == {}
-            for field in ("custom_agents", "skill_directories", "plugin_directories", "instruction_directories"):
-                assert options[field] == []
-            assert options["excluded_tools"] is not None
-            assert len(options["tools"]) == 1 and options["tools"][0].name == "read_context"
-            assert options["tools"][0].skip_permission is False
-            permission = options["on_permission_request"]
+            assert options["github"] == {"capi": {"enabled": False}, "fetch_managed_settings": False}
+            assert options["mcp"]["servers"] == {}
+            assert options["agents"] == {"definitions": []}
+            for field in ("skills", "plugins", "instructions"):
+                assert options[field] == {"directories": []}
+            assert options["tools"]["excluded_tools"] is not None
+            assert len(options["tools"]["definitions"]) == 1 and options["tools"]["definitions"][0].name == "read_context"
+            assert options["tools"]["definitions"][0].skip_permission is False
+            permission = options["permissions"]["on_request"]
             request = SimpleNamespace(
                 kind="custom-tool", tool_name="read_context", tool_call_id="call-1",
                 managed_approval_required=False, args={},
@@ -65,20 +66,20 @@ def test_sdk_prefix_and_session_contract_preserve_auth_discovery_and_tool_permis
                 denied = SimpleNamespace(**{**vars(request), **changes})
                 assert isinstance(permission(denied, {"session_id": self.session_id}), PermissionDecisionReject)
             assert isinstance(permission(request, {"session_id": "foreign-session"}), PermissionDecisionReject)
-            result = await options["tools"][0].handler(SimpleNamespace(
+            result = await options["tools"]["definitions"][0].handler(SimpleNamespace(
                 session_id=self.session_id, tool_call_id="call-1", tool_name="read_context", arguments={},
             ))
             assert result.text_result_for_llm == "synthetic context"
-            token = await options["provider"]["bearer_token_provider"](None)
+            token = await options["inference"]["providers"][0]["bearer_token_provider"](None)
             assert token == "synthetic-api-token"
-            response = await self.client.kwargs["request_handler"].send_request(
+            response = await self.client.kwargs["models"]["request_handler"].send_request(
                 httpx.Request("POST", f"https://context.invalid{prefix}/model/v1/chat/completions",
                               headers={"Authorization": f"Bearer {token}"},
                               json={"model": MODEL, "messages": [{"role": "user", "content": prompt}]}),
                 SimpleNamespace(request_id="request-1", session_id=self.session_id),
             )
             assert response.status_code == 200
-            options["on_event"](USAGE)
+            options["events"]["on_event"](USAGE)
             return SimpleNamespace(data=SimpleNamespace(content="synthetic completion"))
 
         async def get_events(self):
@@ -90,8 +91,8 @@ def test_sdk_prefix_and_session_contract_preserve_auth_discovery_and_tool_permis
             clients.append(self)
 
         async def start(self):
-            assert self.kwargs["use_logged_in_user"] is False and self.kwargs["mode"] == "empty"
-            assert "GITHUB_TOKEN" not in self.kwargs["env"] and "CONTEXT_M4_RUN_ID" not in self.kwargs["env"]
+            assert self.kwargs["github"]["use_logged_in_user"] is False and self.kwargs["mode"] == "empty"
+            assert "GITHUB_TOKEN" not in self.kwargs["runtime"].env and "CONTEXT_M4_RUN_ID" not in self.kwargs["runtime"].env
 
         async def create_session(self, session_id, **options):
             self.created = session_id

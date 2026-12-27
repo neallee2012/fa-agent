@@ -196,10 +196,11 @@ def test_journal_entries_and_errors(sent, monkeypatch):
 
 def test_progress_snapshot(sent):
     s, n = sent, sent.n
-    n.progress_snapshots[s.rid] = SimpleNamespace(progress=Dump("progress"), recorded="r", finished=True,
+    steps = SimpleNamespace(events=(), model_dump=lambda mode: {"events": []})
+    n.progress_snapshots[s.rid] = SimpleNamespace(progress=steps, recorded="r", finished=True,
                                                   truncated=False, unconfirmed=True, byte_length=9)
     assert n.task_view(s.rid, s.thread)["progress"] == {
-        "data": {"state": "accepted", "progress": {"tag": "progress"}}, "recorded": "r", "finished": True,
+        "data": {"state": "accepted", "progress": {"events": []}}, "recorded": "r", "finished": True,
         "truncated": False, "unconfirmed": True, "byte_length": 9}
 
 

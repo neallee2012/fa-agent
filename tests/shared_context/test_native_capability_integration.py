@@ -123,8 +123,8 @@ def integrated(request, local_env, monkeypatch, tmp_path, runtime_path, signing_
 
     class PrivateClient(CopilotClient):
         def __init__(self, *args, **kwargs):
-            assert kwargs["use_logged_in_user"] is False and kwargs["mode"] == "empty"
-            kwargs["env"] = {**private_env, **kwargs["env"]}
+            assert kwargs["github"]["use_logged_in_user"] is False and kwargs["mode"] == "empty"
+            kwargs["runtime"].env = {**private_env, **kwargs["runtime"].env}
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(m2_copilot, "CopilotClient", PrivateClient)

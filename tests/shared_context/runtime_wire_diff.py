@@ -205,7 +205,7 @@ def record(runtime, out):
         head += "+dirty"
     result = {"meta": {
         "runtime": str(runtime), "runtime_sha256": hashlib.sha256(runtime.read_bytes()).hexdigest(),
-        "sdk": importlib.metadata.version("github-copilot-sdk"), "python": sys.executable, "fa_source": str(source),
+        "sdk": importlib.metadata.version(importlib.metadata.packages_distributions()["copilot"][0]), "python": sys.executable, "fa_source": str(source),
         "fa_head": head}, "cases": {}}
     for name, (wire, model) in CASES.items():
         result["cases"][name] = asyncio.run(_record_case(name, wire, model, runtime, work))

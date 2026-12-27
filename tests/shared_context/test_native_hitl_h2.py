@@ -16,7 +16,7 @@ import httpx
 import pytest
 from azure.ai.agentserver.core.storage import FoundryStoragePreconditionError
 from azure.core.exceptions import ResourceExistsError, ServiceRequestError
-from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
+from copilot.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
 
 from conftest import A, TENANT
 from shared_context import native_sdk
@@ -823,19 +823,19 @@ def test_real_sdk_permission_callback_awaits_hitl_and_keeps_managed_and_schema_r
     async def callback(options, sid):
         request = permission_request(case.packet)
         request.managed_approval_required = True
-        assert isinstance(options["on_permission_request"](request, {"session_id": sid}), PermissionDecisionReject)
+        assert isinstance(options["permissions"]["on_request"](request, {"session_id": sid}), PermissionDecisionReject)
         assert not case.sender.observed
         request.managed_approval_required = False
         request.args = {"unexpected": "field"}
-        assert isinstance(options["on_permission_request"](request, {"session_id": sid}), PermissionDecisionReject)
+        assert isinstance(options["permissions"]["on_request"](request, {"session_id": sid}), PermissionDecisionReject)
         assert not case.sender.observed
         request.args = case.packet["arguments"]
-        waiting = asyncio.create_task(options["on_permission_request"](request, {"session_id": sid}))
+        waiting = asyncio.create_task(options["permissions"]["on_request"](request, {"session_id": sid}))
         original = await pending_view(case)
         assert not waiting.done()
         human_decide(case, original)
         assert isinstance(await waiting, PermissionDecisionApproveOnce)
-        assert options["tools"][0].skip_permission is False
+        assert options["tools"]["definitions"][0].skip_permission is False
         await case.gate.close()
     async def no_tool(_):
         pytest.fail("permission-only SDK fixture must not execute a provider")
@@ -1118,7 +1118,7 @@ def test_the_sdk_is_told_a_never_settling_rules_change_ran_nothing_and_may_be_ca
 
     async def callback(options, sid):
         request = permission_request(case.packet)
-        told.append(await asyncio.wait_for(options["on_permission_request"](request, {"session_id": sid}), 10))
+        told.append(await asyncio.wait_for(options["permissions"]["on_request"](request, {"session_id": sid}), 10))
         await case.gate.close()
 
     async def no_tool(_):

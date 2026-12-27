@@ -194,7 +194,7 @@ def test_sdk_session_error_logs_one_exportable_redacted_line_and_keeps_the_outco
                  "url": "https://u.invalid/?k=URL-CANARY", "serviceRequestId": "SRID-CANARY"}})
 
     def failing(*args, **kwargs):
-        on_event = adapter.client.create_session.await_args.kwargs["on_event"]
+        on_event = adapter.client.create_session.await_args.kwargs["events"]["on_event"]
         # The SDK delivers events on its own task, which never saw this turn's timing ID.
         contextvars.Context().run(on_event, event)
         raise ValueError(CANARY)

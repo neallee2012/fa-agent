@@ -8,7 +8,7 @@ from unittest.mock import create_autospec
 import pytest
 from copilot import CopilotClient
 from copilot.client import GetStatusResponse
-from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
+from copilot.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
 from copilot.session import CopilotSession
 
 from shared_context import (
@@ -169,13 +169,13 @@ async def settled(value):
 
 def permission(request):
     async def scenario(options):
-        return await settled(options["on_permission_request"](request, {"session_id": SID}))
+        return await settled(options["permissions"]["on_request"](request, {"session_id": SID}))
     return scenario
 
 
 def invoked(call):
     async def scenario(options):
-        tool = next(item for item in options["tools"] if item.name == call.tool_name)
+        tool = next(item for item in options["tools"]["definitions"] if item.name == call.tool_name)
         return await tool.handler(call)
     return scenario
 
@@ -201,6 +201,15 @@ def test_mcp_call_that_is_no_longer_current_never_reaches_review(harness, failur
     assert_rejected(decision, NOT_CURRENT)
     assert hitl.asked == 0 and operations.direct == set()
     assert permission_data(hitl)[-1]["checks"]["work_current"] is False
+
+
+def test_a_tool_the_server_marks_read_only_runs_without_a_card(harness):
+    operations, hitl = Operations(), Hitl((False, "denied"))
+    decision, _ = harness.run(permission(mcp_request(read_only=True)), native_operations=operations, native_hitl=hitl)
+    assert isinstance(decision, PermissionDecisionApproveOnce)
+    assert hitl.asked == 0 and operations.direct == set()
+    outside, _ = harness.run(permission(mcp_request(read_only=True, tool_name="other")), native_hitl=hitl)
+    assert_rejected(outside, ALLOWLIST)
 
 
 def test_cached_mcp_operation_is_refused_with_its_saved_result(harness):
@@ -270,7 +279,7 @@ def test_mcp_call_failing_a_fixed_check_is_refused_with_its_own_feedback(harness
 
 def pre_tool(**changes):
     async def scenario(options):
-        return await options["hooks"]["on_pre_tool_use"](
+        return await options["hooks"]["handlers"]["on_pre_tool_use"](
             {"sessionId": SID, "toolName": "srv-shot", "toolCallId": "call-1", "toolArgs": {}, **changes},
             {"session_id": SID})
     return scenario
@@ -452,11 +461,11 @@ def test_latest_tool_image_reaches_the_image_callback(harness):
     images = []
 
     async def scenario(options):
-        options["on_event"]({
+        options["events"]["on_event"]({
             "type": "tool.execution_complete", "data": {"success": True, "result": {"binary_results_for_llm": [
                 {"mime_type": "image/png", "data": "first"}, {"mime_type": "image/jpeg", "data": "other"},
                 {"mime_type": "image/png", "data": "last"}]}}})
-        options["on_event"]({"type": "tool.execution_complete", "data": {"success": False, "result": {
+        options["events"]["on_event"]({"type": "tool.execution_complete", "data": {"success": False, "result": {
             "binary_results_for_llm": [{"mime_type": "image/png", "data": "failed"}]}}})
 
     harness.run(scenario, on_tool_image=images.append)
@@ -468,7 +477,7 @@ def test_unprojectable_event_is_kept_without_public_progress(harness, monkeypatc
         raise ValueError("private")
 
     async def scenario(options):
-        options["on_event"]({"type": "fixture.event"})
+        options["events"]["on_event"]({"type": "fixture.event"})
 
     monkeypatch.setattr(behavior_assistant_progress, "public_event", refuse)
     with caplog.at_level(logging.WARNING):
@@ -485,8 +494,8 @@ def test_failed_preview_stops_previews_and_not_the_turn(harness, monkeypatch, ca
         raise RuntimeError("private")
 
     async def scenario(options):
-        options["on_event"]({"type": "first"})
-        options["on_event"]({"type": "second"})
+        options["events"]["on_event"]({"type": "first"})
+        options["events"]["on_event"]({"type": "second"})
 
     monkeypatch.setattr(live_text.LiveText, "observe", fail)
     with caplog.at_level(logging.WARNING):
@@ -503,8 +512,8 @@ def test_token_is_learned_as_a_secret_and_redacted_from_later_events(harness):
         return "secret-token"
 
     async def scenario(options):
-        token = await options["provider"]["bearer_token_provider"](None)
-        options["on_event"]({"type": "fixture", "data": {"text": f"has {token}", "api_key": "x"}})
+        token = await options["inference"]["providers"][0]["bearer_token_provider"](None)
+        options["events"]["on_event"]({"type": "fixture", "data": {"text": f"has {token}", "api_key": "x"}})
         return token
 
     token, _ = harness.run(scenario, token_provider=provider, behavior_boundary=None, instruction=False,
@@ -517,7 +526,7 @@ def test_token_is_learned_as_a_secret_and_redacted_from_later_events(harness):
 def test_unusable_token_fails_without_its_value(harness, value):
     async def scenario(options):
         try:
-            await options["provider"]["bearer_token_provider"](None)
+            await options["inference"]["providers"][0]["bearer_token_provider"](None)
         except RuntimeError as error:
             return str(error)
 

@@ -13,7 +13,7 @@ from shared_context.m2_copilot import ToolFailure, ToolOutput
 from shared_context.native_hitl_runtime import NativeAutoReview, NativeHitlClient
 from shared_context.native_hitl_wire import hitl_key
 from shared_context.native_hitl_wire import NativeHitlClose, NativeHitlPendingQuery
-from copilot.generated.rpc import PermissionDecisionReject
+from copilot.rpc import PermissionDecisionReject
 from test_instruction_tool_feedback import run_callbacks
 from test_m3_auth import jwk_client, signing_key
 from test_native_hitl import change, hitl, post
@@ -143,7 +143,7 @@ def test_permission_feedback_distinguishes_owner_denial_from_system_end(
 
     async def callback(options, sid):
         from test_native_hitl_h2 import permission_request
-        waiting = asyncio.create_task(options["on_permission_request"](permission_request(case.packet), {"session_id": sid}))
+        waiting = asyncio.create_task(options["permissions"]["on_request"](permission_request(case.packet), {"session_id": sid}))
         original = await pending_view(case)
         if finish == "deny":
             human_decide(case, original, "deny")

@@ -802,11 +802,11 @@ H0 的基準檔是 `tests/shared_context/fixtures/native_v1_wire_h0.json`（2d-i
 **決定 6 不變**：支援集合仍只放目前的 profile。v2→v3 的三步照舊完成；`OLDER_RELEASES` 的 (1.0.13, 1.0.83) 照第 3 步的條件，等 3d-ii 前的對話遷移完或確認沒有才拿掉。
 
 <a id="m11-rules-removed"></a>
-**2026-12-26 的規則清單（第 82 版，CODE/offline，未部署）**
+**2026-12-26 的規則清單（已隨第 82 版上 stage）**
 
 - 刪掉：`release_older`（版本用數字比新舊）、閘門的 `release_older_than_row`、`older-sdk-release`、`compatibility_gate_override`（一次性放行）。前三個由「讀不讀得懂」取代；最後一個上線以來沒有用過，閘門只剩真的讀不懂或讀不到時才擋，緊急時用經審查的 `compatibility_gate_armed: false`。
 - 留下：profile 檢查（wire 與 state 形狀不同，不是 SDK 組合能表示的）；`definition_unread`／`rows_unread`（讀不到就不能說讀得懂）；Hosted 啟動自檢（API 靠宣告判斷，宣告錯了會讓對話讀不回來）；`compatibility_gate_armed`（新環境還沒有資料時只報告）。
-- 新組合要列進 `KNOWN_RELEASES`，仍要附「這個 runtime 接續它存的資料」的測試。(2.0.16, 1.0.129) 的證據是 `test_native_rollback_native.py`：2.0.16 真的存下的三段對話（自動壓縮兩種 provider、手動壓縮、截圖、批准或提問還沒回答），1.0.34 都接得上。未涵蓋：Linux image、Hosted State store、真模型。
+- 新組合要列進 `KNOWN_RELEASES`，仍要附「這個 runtime 接續它存的資料」的測試。(2.0.16, 1.0.129) 的證據是 `test_native_rollback_native.py`：2.0.16 真的存下的三段對話（自動壓縮兩種 provider、手動壓縮、截圖、批准或提問還沒回答），1.0.34 都接得上。dev 也用真模型和 Hosted 演練過，見 [progress](../progress.md#sdk2-upgrade-1226)。
 
 <a id="m11-first-bump"></a>
 **第一次一步升級要做的事（例如 1.0.28／1.0.105，最早第 45 版）**

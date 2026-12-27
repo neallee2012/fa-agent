@@ -218,8 +218,8 @@ def test_real_runner_usage_projection_is_separate_from_public_progress(tmp_path,
         "content": "SYSTEM_CANARY", "reasoning": "REASONING_CANARY", "token": "SECRET_CANARY"}}
 
     async def callback(options, _sid):
-        options["on_event"](event)
-        options["on_event"](event)
+        options["events"]["on_event"](event)
+        options["events"]["on_event"](event)
 
     async def no_tool(_):
         pytest.fail("metadata observation cannot invoke a tool")

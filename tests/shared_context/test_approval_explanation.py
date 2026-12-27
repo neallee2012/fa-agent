@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
+from copilot.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
 
 from shared_context.behavior_assistant_boundary import AssistantModelBoundary
 from shared_context.behavior_capabilities import McpToolResult
@@ -55,11 +55,11 @@ def in_a_turn(harness, case, spec, scenario):
     """Run ``scenario(schema, ask, run)`` in one SDK turn that offers ``spec``: its schema as the model gets it, the
     permission callback, and the tool call itself."""
     async def turn(options):
-        [tool] = options["tools"]
+        [tool] = options["tools"]["definitions"]
 
         async def ask(call_id, arguments):
             packet = {"tool_name": spec.name, "tool_call_id": call_id, "arguments": arguments}
-            return await options["on_permission_request"](permission_request(packet), {"session_id": SID})
+            return await options["permissions"]["on_request"](permission_request(packet), {"session_id": SID})
 
         async def run(call_id, arguments):
             return await tool.handler(SimpleNamespace(
@@ -289,7 +289,8 @@ def test_on_the_pinned_sdk_the_model_reads_why_its_call_came_back_and_the_tool_g
     assert {*ARGUMENTS, *EXPLANATION_FIELDS} == offered_web["parameters"]["properties"].keys()
     [sent_back], [_, answered] = ([item["output"] for item in request["input"] if item["type"] == "function_call_output"]
                                   for request in requests[1:])
-    assert NATIVE_HITL_FAILURE_GUIDANCE[EXPLANATION_MISSING] in sent_back
+    # Runtime 1.0.129 checks required arguments itself, before FA's gate: it names the two fields and quotes their schema.
+    assert "missing required arguments" in sent_back and all(name in sent_back for name in EXPLANATION_FIELDS)
     assert case.toolbox.calls == [{"name": "WebIQ___web", "arguments": ARGUMENTS}] and "refused" not in answered
 
 

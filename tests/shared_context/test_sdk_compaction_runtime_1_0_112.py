@@ -14,6 +14,7 @@ import sys
 import pytest
 
 from shared_context import sdk_pin
+from shared_context.behavior_sdk_compaction import UNDIAGNOSED_RUNTIMES
 from shared_context.behavior_sdk_files import SdkSessionFiles
 from shared_context.behavior_sdk_state import AUTO_PROFILE, DIAG_CODEC, CheckpointProfile, SdkState, local_platform
 from shared_context.errors import Problem
@@ -353,8 +354,9 @@ SdkState.model_validate_json(sys.stdin.read())
 
 @pytest.mark.parametrize("state", [
     lambda: diag_state("1.0.112", manual_files()),
-    lambda: SdkState(sdk_session_id=SID, files={"events.jsonl": jsonl(BASE + failed_pair()),
-                                                "workspace.yaml": "id: " + SID + "\ncwd: /\n"}),
+    lambda: SdkState(sdk_version="1.0.34", runtime_version="1.0.112", sdk_session_id=SID,
+                     files={"events.jsonl": jsonl(BASE + failed_pair()),
+                            "workspace.yaml": "id: " + SID + "\ncwd: /\n"}),
 ], ids=["manual-without-diagnostics", "failed-pair"])
 def test_a_build_that_only_knows_1_0_103_refuses_a_1_0_112_state_before_reading_its_events(state):
     saved = state()

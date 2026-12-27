@@ -103,8 +103,9 @@ def worst_agent_failed_pct(window):
 
 def crashes(app):
     # Seen without any visitor: a workbench that keeps dying is counted when nobody has it open. A release ends with 0.
+    # 30 minutes: with minutes between two restarts, a shorter window can drop below 3 and read as recovered.
     return f"""ContainerAppSystemLogs
-| where TimeGenerated > ago(15m) and ContainerAppName == '{app}' and Reason == 'ContainerTerminated'
+| where TimeGenerated > ago(30m) and ContainerAppName == '{app}' and Reason == 'ContainerTerminated'
 | where Log !has "exit code '0'"
 | summarize crashes = count()"""
 
@@ -154,7 +155,7 @@ def entities(profile):
                             query("http-write-failed-pct-15m",
                                   console_failed_pct(console, 5, " and Method !in ('GET', 'HEAD', 'OPTIONS')"),
                                   "GreaterThanOrEqual", 50, 5, "Percent"),
-                            query("crashes-15m", crashes(console), "GreaterThanOrEqual", 3, 1, "Count"))}),
+                            query("crashes-30m", crashes(console), "GreaterThanOrEqual", 3, 1, "Count"))}),
         "api": (f"API {api}", MODEL, "Standard",
                 {**container_app(f"{stage}/{APP}/{api}", True),
                  **logs(query("tracebacks-15m", api_tracebacks(api), "GreaterThanOrEqual", 5, 1, "Count"))}),

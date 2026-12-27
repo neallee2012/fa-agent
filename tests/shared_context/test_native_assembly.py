@@ -610,7 +610,7 @@ def test_real_runner_projects_assembly_before_its_existing_public_event_boundary
                                                 "private": "TOKEN_CANARY"}},
             {"type": "system.message", "data": {"content": "SYSTEM_CANARY"}},
         ):
-            options["on_event"](event)
+            options["events"]["on_event"](event)
 
     public = run_callbacks(tmp_path, monkeypatch, callback, unused,
                            native_assembly=collector, system_message="SYSTEM_CANARY")

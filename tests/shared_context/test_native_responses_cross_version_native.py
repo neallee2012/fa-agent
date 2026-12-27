@@ -3,7 +3,7 @@
 ``fixtures/native-responses-runtime-<runtime>/state`` is the local State store after one real turn:
 ``native_responses_checkpoint_local.py`` run in a tree of that build with its SDK and runtime. 1.0.83: e672599d (merge
 base) with SDK 1.0.13; its venv held this build's packages with only github-copilot-sdk at 1.0.13, which is that base's
-requirements-hosted.txt. 1.0.103: main b5392911 with SDK 1.0.26, its body labeled v3.
+requirements-hosted.txt. 1.0.103: main b5392911 with SDK 1.0.26, its body labeled v3. 1.0.112: main 4ee41e10 with SDK 1.0.34.
 """
 import asyncio
 import json
@@ -34,8 +34,9 @@ FOLLOW_UP = "MARK-QUESTION-2: which shipment code did I give you?"
 REPLY = "MARK-ANSWER-2: AZ-7731."
 
 
-# The body keeps the profile its conversation was stored under: v2 for 1.0.83 (3d-i), v3 for 1.0.103.
-@pytest.mark.parametrize("saved_by, stored_profile", [("1.0.83", NATIVE_V2_PROFILE), ("1.0.103", NATIVE_V3_PROFILE)])
+# The body keeps the profile its conversation was stored under: v2 for 1.0.83 (3d-i), v3 since 1.0.103.
+@pytest.mark.parametrize("saved_by, stored_profile", [
+    ("1.0.83", NATIVE_V2_PROFILE), ("1.0.103", NATIVE_V3_PROFILE), ("1.0.112", NATIVE_V3_PROFILE)])
 def test_a_responses_conversation_saved_by_an_older_runtime_continues_on_the_pinned_runtime(
         monkeypatch, runtime_path, saved_by, stored_profile):
     root = isolated(monkeypatch, "xv-" + saved_by)

@@ -54,10 +54,12 @@ from .native_capabilities import (
     guard_native_tool,
 )
 from .native_capability_tools import approved_skills_provider, mcp_api_provider
+from .native_outcome import REPORT_OUTCOME_TOOL, NativeOutcomeReporter, NativeOutcomeSaved
 from .native_sdk_profiles import NativeSdkStart, ORIGIN_ADDENDUM, check_start_capture, native_context
 from .native_assembly import NativeAssemblyCollector
 from .native_inference import NativeInferenceCollector
-from .sdk_pin import PINNED_RELEASE_TEXT, READS_ENV, READS_TEXT, RELEASE_ENV, SDK_VERSION, UNDECLARED_RELEASE
+from .sdk_pin import (PINNED_RELEASE_TEXT, READS_ENV, READS_TEXT, RELEASE_ENV, SDK_DISTRIBUTION, SDK_VERSION,
+                      UNDECLARED_RELEASE)
 
 _PROFILES = frozenset({
     "fa-instruction-v1", "fa-instruction-v2", "fa-instruction-v3", "fa-instruction-v4",
@@ -255,6 +257,20 @@ def turn_text(parts, handoffs=()):
             texts.append(part)
     texts = [*handoffs, *texts]
     return "\n\n".join(text for text in texts if text)
+
+
+def _reply_text(parts, peer_tools, reporter):
+    """The turn's words, then every reply its reports carried that is not in them. A report with neither, made without
+    words after its last work (``_TurnRounds.owes``: the last part is empty), ends with its summary, so the owner never
+    gets only what was said on the way."""
+    text = turn_text(parts, _handoffs(peer_tools))
+    if reporter is None or reporter.reported is None:
+        return text
+    said = reporter.replies
+    if not said and not (parts and (parts[-1] is None or parts[-1].strip()) and text.strip()):
+        said = [reporter.reported.summary]
+    missing = [item for item in said if item not in text]
+    return "\n\n".join(filter(None, (text.strip(), *missing))) if missing else text
 
 
 def compaction_notice(files, declared):
@@ -870,7 +886,7 @@ class NativeSdkExecutor:
         if (assembly.prefix_sha256, assembly.capability_catalog_version) != (
                 capture.template.role.prefix_sha256, capture.template.role.capability_catalog_version):
             raise Problem(409, "NATIVE_CAPTURE_CHANGED", "the captured prompt version differs from this runtime")
-        if importlib.metadata.version("github-copilot-sdk") != SDK_VERSION:
+        if importlib.metadata.version(SDK_DISTRIBUTION) != SDK_VERSION:
             raise Problem(409, "NATIVE_PROFILE_UNSUPPORTED", "the captured SDK version is required")
 
     def start_recall(self, receipt, *, first_turn):
@@ -1049,6 +1065,7 @@ class NativeSdkExecutor:
         routines = native_routines_enabled()
         routine_client = self._routine_client() if routines else None
         reminder_read = self._start_reminders(routine_client, receipt, stack, timed)
+        reporter = NativeOutcomeReporter(receipt, control) if routines else None
         with phase_timing("native_bind_capabilities", job_id=timed):
             bindings = await bind_capabilities(
                 context, self.capability_providers, stack, agent_messages=self.agent_tools is not None)
@@ -1057,6 +1074,8 @@ class NativeSdkExecutor:
         if routines:
             system_message += await self._routine_tools(
                 context, receipt, control, accounting, tools, capability_results, reminder_read, routine_client)
+            tools.append(guard_native_tool(context, reporter.tool()))
+            capability_results[REPORT_OUTCOME_TOOL] = NativeOutcomeSaved
         system_message = _bound_tools(bindings, tools, capability_results, accounting, system_message)
         # agent-role v2 puts the Team's role text after every FA section but a recovery's continuation, which follows it.
         if instruction.role_prompt is not None and instruction.prompt_profile in SHARED_ROLE_PROFILES:
@@ -1098,13 +1117,14 @@ class NativeSdkExecutor:
             session_files=files, model_capacity=instruction.model_capacity,
             attached_text=receipt.capture.attached_text, user_text_files=instruction.files,
             agent_source=receipt.source, on_tool_image=_image_sink(context, bindings),
-            on_reply=self._reply_preview(receipt, peer_tools, previews), **options,
+            on_reply=self._reply_preview(receipt, peer_tools, previews, reporter),
+            on_agent_stop=None if reporter is None else reporter.on_agent_stop, **options,
             native_assembly=accounting, resident=holder,
         ))
         abort = asyncio.create_task(watch.run())
         try:
             outcome = await _outcome(running, abort)
-            return await self._save_result(outcome, files, sender, peer_tools, accounting, holder)
+            return await self._save_result(outcome, files, sender, peer_tools, accounting, holder, reporter)
         except Exception as exc:
             code = native_failure_code(exc, sender, files)
             raise NativeSdkFailure(code, sender.usage(), delegation=_delegation(peer_tools),
@@ -1303,17 +1323,17 @@ class NativeSdkExecutor:
             accounting.text("routines", source.suffix,
                             source_sha256=receipt.routine.occurrence.definition_sha256)
 
-    def _reply_preview(self, receipt, peer_tools, previews):
+    def _reply_preview(self, receipt, peer_tools, previews, reporter):
         async def reply_preview(parts):
             # Option c: show the reply the turn is about to save while the SDK stops; completed still waits.
             if self.reader is not None:
                 from .native_progress import save_preview
-                previews.append(asyncio.create_task(save_preview(self.reader, receipt, turn_text(
-                    parts, _handoffs(peer_tools)))))
+                previews.append(asyncio.create_task(save_preview(self.reader, receipt, _reply_text(
+                    parts, peer_tools, reporter))))
 
         return reply_preview
 
-    async def _save_result(self, outcome, files, sender, peer_tools, accounting, holder):
+    async def _save_result(self, outcome, files, sender, peer_tools, accounting, holder, reporter):
         stop = AssistantSdkStop.model_validate(outcome["sdk_stop"])
         released = stop.release is not None
         try:
@@ -1322,7 +1342,7 @@ class NativeSdkExecutor:
                 state, release_files = outcome["release_state"]
             else:
                 state = files.snapshot()
-            text = turn_text(outcome.get("final_parts", [outcome["final_message"]]), _handoffs(peer_tools))
+            text = _reply_text(outcome.get("final_parts", [outcome["final_message"]]), peer_tools, reporter)
             if not text.strip():
                 # Kimi on dev (2026-11-29) ended a tool turn with reasoning only; saved as completed, the user saw nothing.
                 logging.getLogger(__name__).warning(

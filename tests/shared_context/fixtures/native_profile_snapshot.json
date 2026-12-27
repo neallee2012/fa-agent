@@ -295,6 +295,8 @@
   "native_memory_candidate.NativeCandidateArguments": "9d36bcb8174055aadb4faca1d258982c15f922985b6361578855b0545678009c",
   "native_memory_candidate.NativeCandidateRecord": "150e2995a982027f48d9bd1765fcd0e72c5ec7ffb911288acd09120385605e04",
   "native_open_rids._OpenRids": "1756b61ea1287f31f1d1c75ab651cd04d0d718e04354933f61f2a285e2981ce0",
+  "native_outcome.NativeOutcomeReport": "2616957f050b9b7da785f0256b8c505e7a9ecdfc703c2fd2b0729ef6d0cc7b00",
+  "native_outcome.NativeOutcomeSaved": "7e1ebd25c84122e8af681eba516c1ebb8d11d03caeceda7744571c2bb490096f",
   "native_progress_wire.NativeProgressRead": "d997b98a8ba313642dde1e341c59a69fa7354312cf133b17c7b6e7ab84035d80",
   "native_progress_wire.NativeProgressSnapshot": "8e5ed9273a3d3858b670e324f349d9cd4e7a5b406c6eb2eceb4799d5d409a0c7",
   "native_progress_wire.NativeTurnStatusRead": "0ef7c472a0ff51ee23410ff8c646634c962878f3296fb2c825d1f6f46cc6e04e",

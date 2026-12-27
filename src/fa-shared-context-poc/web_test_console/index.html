@@ -1084,24 +1084,14 @@ const publicFailureMessages=new Map([
 function publicFailureMessage(code){
   return publicFailureMessages.has(code)?`${publicFailureMessages.get(code)}（${code}）`:null;
 }
-// Hosted's fixed public summary of a provider HTTP 4xx: status, standard code and parameter path only.
-function providerRefusal(summary){
-  const match=/^Model provider refused: status=(4\d\d)(?: code=([A-Za-z0-9_.\-\[\]]{1,96}))?(?: param=([A-Za-z0-9_.\-\[\]]{1,96}))?$/
-    .exec(typeof summary==="string"?summary:"");
-  if(!match)return null;
-  const [,status,code,param]=match;
-  return code==="unsupported_parameter"&&param?`不支援 ${param}`:
-    code==="unsupported_value"&&param?`不支援 ${param} 的這個值`:
-    status==="429"?"目前限流":`HTTP ${status}`+(code||param?`，${[code,param].filter(Boolean).join("／")}`:"");
-}
+// ``failure_reason`` and a step's ``refusal`` are the bridge's words (native_failure_reason.py), which Teams uses too.
 function modelRefusalText(task){
   const value=task.native_receipt;
   if(value?.status!=="unknown"||value?.failure_code!=="NATIVE_MODEL_REFUSED")return null;
-  const reason=(task.progress?.data?.progress?.events||[]).filter(event=>event.kind==="error")
-    .map(event=>providerRefusal(event.summary)).filter(Boolean).at(-1);
-  const detail=[task.admission?.model,reason].filter(Boolean).join("：");
-  return `模型服務拒絕了這次請求${detail?`（${detail}）`:""}，沒有執行任何動作。可以換模型再問一次。`;
+  return `${value.failure_reason||"模型服務拒絕了這次請求"}，沒有執行任何動作。可以換模型再問一次。`;
 }
+const unknownResultText=task=>"這次回覆的結果還不確定。"+
+  (task.native_receipt?.failure_reason?`原因：${task.native_receipt.failure_reason}。`:"");
 function resultText(task,result){
   if(result.verified_bytes!==true)return "結果尚未通過核對，不能顯示為已確認的答案。";
   if(result.content_unavailable||typeof result.content!=="string")return "這份結果沒有可顯示的文字；請查看原始結果下載，不填造答案。";
@@ -7040,9 +7030,8 @@ function processingLine(event,events,active,now){
     label=`${event.status==="succeeded"?"完成":waits?"等你批准":event.status==="failed"?"沒有成功":"結果不確定"}：${name}`+
       (seconds!==null?`（${seconds} 秒）`:"");
   }else if(event.kind==="error"){
-    const refusal=providerRefusal(event.summary);
     label=approvalRequested(event)?"這一步要你批准，已送出批准卡。":errorHeadline(publicFailureMessages.get(event.summary)||"")||
-      (refusal?`模型服務拒絕了這次請求（${refusal}）`:"處理遇到問題。");
+      (event.refusal?`模型服務拒絕了這次請求（${event.refusal}）`:"處理遇到問題。");
   }
   else label=processingStages.get(event.summary)||processingSummary(event.summary)||"處理步驟";
   const reasoning=event.kind==="stage"&&typeof event.reasoning_summary==="string"&&event.reasoning_summary.length?
@@ -7961,7 +7950,7 @@ function renderConversation(tasks){
       state.authentication!=="AVAILABLE"?"連線後載入這則回覆。":
       (progress?.state||task.status?.data?.state)==="unknown"?
         (modelRefusalText(task)||(stoppedTurn(task)?STOPPED_TURN_TEXT:noReplyText(task)||
-          "這次回覆的結果還不確定。")):
+          unknownResultText(task))):
       (progress?.state||task.status?.data?.state)==="busy_refused"?"助理忙碌，這次未執行；可明確送出新的請求。":
       ["failed","cancelled"].includes(progress?.state||task.status?.data?.state)?"這次沒有完成回覆。可從訊息下方查看詳細狀態。":
       progress?.stream?.durable===false&&progress.stream.text?{stream:progress.stream.text}:

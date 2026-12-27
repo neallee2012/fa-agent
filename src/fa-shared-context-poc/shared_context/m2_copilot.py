@@ -34,25 +34,28 @@ from typing import Any
 from uuid import UUID
 
 import httpx
-from copilot import CopilotClient, CopilotRequestHandler, JsonRpcError, RuntimeConnection, ToolSet
-from copilot.client import ModelCapabilities, ModelInfo, ModelLimits, ModelSupports
-from copilot.generated.rpc import (
-    PermissionDecisionApproveOnce, PermissionDecisionReject, SessionUpdateOptionsParams, Verbosity,
+from copilot import (
+    CopilotClient, CopilotRequestHandler, JsonRpcError, Model, ModelCapabilities, ModelCapabilitiesLimits,
+    ModelCapabilitiesOverride, ModelCapabilitiesOverrideLimits, ModelCapabilitiesOverrideSupports,
+    ModelCapabilitiesSupports, RuntimeConnection, ToolSet,
 )
-from copilot.session import ModelCapabilitiesOverride, ModelLimitsOverride, ModelSupportsOverride
+from copilot.rpc import (
+    PermissionDecisionApproveOnce, PermissionDecisionReject, SessionUpdateInferenceOptions, SessionUpdateOptionsParams,
+)
 from copilot.session_events import (
     AssistantMessageData, SessionErrorData, SessionIdleData, SessionMode, SessionShutdownData,
-    ToolExecutionCompleteData, ToolExecutionStartData, UserMessageData,
+    ToolExecutionCompleteData, ToolExecutionStartData, UserMessageData, Verbosity,
 )
 from copilot.tools import Tool, ToolBinaryResult, ToolResult
 from jsonschema import Draft202012Validator
 
-from .sdk_pin import RUNTIME_PATH, RUNTIME_VERSION, SDK_VERSION
+from .sdk_pin import RUNTIME_PATH, RUNTIME_VERSION, SDK_DISTRIBUTION, SDK_VERSION
 
 
 MODEL = "gpt-4.1-mini"
 MAX_PROMPT_TOKENS = 32768
 MAX_OUTPUT_TOKENS = 1024
+MODEL_PROVIDER = "fa"  # saved in the conversation by SDK 2.0; changing it breaks resume
 # One model answer's most output tokens, reasoning included, whatever larger limit the model declares: an answer that
 # never ends otherwise runs for minutes (128,000 tokens, 9 minutes, 2026-12-25). The longest of about 5,200 measured
 # dev and stage calls was 13,304. An answer over it fails the turn (``NATIVE_MODEL_OUTPUT_LIMIT``), never cut short.
@@ -780,9 +783,12 @@ _RELAY_VM_CONTEXT = (
 class _TurnRounds:
     """The parent's messages so far, by round; only the parent's events belong here."""
 
-    def __init__(self, terminal_tools):
-        self.terminal_tools = terminal_tools
-        self.parts, self.final, self.last, self.started = [], None, None, {}
+    def __init__(self, terminal_tools, question=lambda: None):
+        # ``question()``: what ``on_agent_stop`` asked for one more round with; ``extra``: that round is the current one.
+        # ``owes``: a message or a tool result came after the model's last words, so a terminal call without words ends
+        # the round unanswered.
+        self.terminal_tools, self.question, self.extra, self.owes = terminal_tools, question, False, True
+        self.parts, self.final, self.last, self.kept, self.started = [], None, None, None, {}
 
     def result(self):
         return [*self.parts, *([] if (self.final or self.last) is None else [self.final or self.last])]
@@ -793,22 +799,37 @@ class _TurnRounds:
         self.final = self.last = None
 
     def _end_round_at_terminal_tool(self):
-        # The handoff text comes first; the model's own words in that round follow it, never lost.
+        # The handoff text comes first; the model's own words in that round follow it, never lost. An empty message is
+        # kept last only when the round ended unanswered (``owes``).
         self.parts.append(None)
         self.parts.extend(item for item in (self.final, None if self.last is self.final else self.last)
-                          if item is not None)
+                          if item is not None and ((item.data.content or "").strip() or self.owes))
         self.final = self.last = None
 
     def observe(self, value):
         data = value.data
         if isinstance(data, AssistantMessageData):
+            words = (data.content or "").strip()
+            # Words sent with a tool call stay while the next messages have none; newer words replace them.
+            if words and self.final is self.kept:
+                self.final = None
+            elif not words and self.final is None and self.last is not None and (self.last.data.content or "").strip():
+                self.final = self.kept = self.last
             self.last = value
             if not data.tool_requests:
                 self.final = value
+            if words:
+                self.owes = False
         elif isinstance(data, UserMessageData):
             self._start_round()
-        elif isinstance(data, ToolExecutionStartData) and data.tool_name in self.terminal_tools:
-            self.started[data.tool_call_id] = True
+            question = self.question()
+            self.extra = question is not None and question in (data.content or "")
+            self.owes = not self.extra
+        elif isinstance(data, ToolExecutionStartData):
+            if data.tool_name in self.terminal_tools:
+                self.started[data.tool_call_id] = True
+            else:
+                self.owes = True
         elif (isinstance(data, ToolExecutionCompleteData) and data.success
               and self.started.pop(data.tool_call_id, False)):
             self._end_round_at_terminal_tool()
@@ -821,6 +842,9 @@ def _settle_turn(data, done, rounds, steered):
             done.set_exception(SdkUserCancelled("Original SDK turn was cancelled"))
         elif not steered:
             done.set_result(rounds.result())
+    elif isinstance(data, SessionErrorData) and rounds.extra and any(item is not None for item in rounds.result()):
+        # Only the extra round failed: the turn's own reply was complete before it was asked for more.
+        done.set_result(rounds.result())
     elif isinstance(data, (SessionErrorData, SessionShutdownData)):
         done.set_exception(RuntimeError("SDK session failed or disconnected before its turn completed"))
 
@@ -837,14 +861,15 @@ async def _process_exit(process):
         await asyncio.sleep(0.2)
 
 
-async def _send_until_idle(session, prompt, owned_process, *, steering=None, terminal_tools=frozenset(), **send_options):
+async def _send_until_idle(session, prompt, owned_process, *, steering=None, terminal_tools=frozenset(),
+                           question=lambda: None, **send_options):
     """SDK events finish the turn; process death is an error, not a work deadline.
 
     Returns each round's final parent message in order. An append the SDK takes during the turn starts a new
     round at its user message; a successful terminal tool ends its round with a ``None`` marker (the caller's
     handoff text) followed by the model's own words in that round, so no round's answer is replaced by it."""
     done = asyncio.get_running_loop().create_future()
-    rounds = _TurnRounds(terminal_tools)
+    rounds = _TurnRounds(terminal_tools, question)
 
     def event(value):
         if done.done():
@@ -930,6 +955,7 @@ class _TurnRequest:
     on_tool_image: Callable[[str], None] | None
     resident: ResidentHolder | None
     on_reply: Callable[[list], Awaitable[None]] | None
+    on_agent_stop: Callable[[dict, dict], Awaitable[dict | None]] | None
 
     @property
     def vision_granted(self):
@@ -982,7 +1008,7 @@ def _require_model_authority(turn):
     if turn.behavior_boundary is not None:
         from .behavior_assistant_boundary import AssistantModelBoundary
         if (not isinstance(turn.behavior_boundary, AssistantModelBoundary)
-                or importlib.metadata.version("github-copilot-sdk") != SDK_VERSION):
+                or importlib.metadata.version(SDK_DISTRIBUTION) != SDK_VERSION):
             raise ValueError(f"The assistant profile requires its typed boundary and SDK {SDK_VERSION}")
     if turn.instruction and turn.behavior_boundary is None:
         raise ValueError("Free instructions require their original authority-backed model transport")
@@ -1438,6 +1464,7 @@ class _TurnHandlers:
         self.events, self.secrets = [], set()
         self.public_sequence, self.public_tools = 0, {}
         self.mcp_calls, self.page_images = {}, set()
+        self.stop_question = None  # what ``on_agent_stop`` asked the agent for one more round with
         session = turn.capability_session
         # Captured Hosted MCP tools are SDK tools too; their calls appear in public progress like custom tools.
         self.public_names = set(prepared.specs) | (set() if session is None else
@@ -1615,8 +1642,9 @@ class _TurnHandlers:
     def mcp_refusal(self, data):
         """Why this MCP call may not run, or None once room for its result is reserved.
 
-        Asked in the pre-tool hook, not in ``permission``: the runtime asks no permission for a tool its server
+        Asked in the pre-tool hook, not in ``permission``: runtime 1.0.112 asked no permission for a tool its server
         marks ``readOnlyHint``, as Playwright marks its screenshot, snapshot and wait_for (stage 2026-12-26).
+        Runtime 1.0.129 asks for those too, after this hook.
         Screenshots and browser results stay in the SDK history; near the state bound they are refused before they
         run, so the turn can still answer and be saved instead of failing on the SDK write."""
         turn, name = self.turn, data.get("toolName")
@@ -1701,6 +1729,10 @@ class _TurnHandlers:
         if not (checks["session_matches"] and checks["has_tool_call_id"]
                 and not checks["managed_approval_required"] and checks["allowlisted"]):
             return self._mcp_decision(request, checks, False, MCP_FEEDBACK)
+        if getattr(request, "read_only", False) is True:
+            # SDK 2.0 also asks for tools a server marks ``readOnlyHint``; 1.0 never did. They change nothing, so they
+            # still run without an operation record or an approval card; ``mcp_refusal`` limits what they may return.
+            return self._mcp_decision(request, checks, True, None)
         return self._current_mcp_decision(request, invocation, checks)
 
     def _is_registered_call(self, request, invocation):
@@ -1842,8 +1874,15 @@ def _runtime_env(prepared):
 
 def _turn_hooks(turn, prepared, handlers):
     hooks = {}
+    if turn.on_agent_stop is not None:
+        async def agent_stop(data, context):
+            answer = await turn.on_agent_stop(data, context)
+            handlers.stop_question = handlers.stop_question if answer is None else answer["reason"]
+            return answer
+
+        hooks["on_agent_stop"] = agent_stop
     if prepared.delegation_enabled:
-        hooks = {"on_pre_tool_use": turn.delegation_runtime.pre_tool, "on_post_tool_use": turn.delegation_runtime.post_tool}
+        hooks |= {"on_pre_tool_use": turn.delegation_runtime.pre_tool, "on_post_tool_use": turn.delegation_runtime.post_tool}
     operations = turn.native_operations
     if operations is not None:
         original_pre = hooks.get("on_pre_tool_use")
@@ -1967,12 +2006,13 @@ def _model_gateway(turn, prepared, http, handlers):
 
 def _listed_models(turn, prepared):
     capacity = prepared.capacity_values
-    limits = (ModelLimits(max_prompt_tokens=capacity.get("max_prompt_tokens"),
-                          max_context_window_tokens=capacity.get("max_context_window_tokens"))
-              if turn.instruction else ModelLimits(max_prompt_tokens=MAX_PROMPT_TOKENS,
-                                                   max_context_window_tokens=MAX_PROMPT_TOKENS + 1024))
-    supports = ModelSupports(vision=not turn.instruction or turn.vision_granted)
-    return [ModelInfo(turn.model, turn.model, ModelCapabilities(supports, limits))]
+    limits = (ModelCapabilitiesLimits(max_prompt_tokens=capacity.get("max_prompt_tokens"),
+                                      max_context_window_tokens=capacity.get("max_context_window_tokens"))
+              if turn.instruction else ModelCapabilitiesLimits(max_prompt_tokens=MAX_PROMPT_TOKENS,
+                                                               max_context_window_tokens=MAX_PROMPT_TOKENS + 1024))
+    supports = ModelCapabilitiesSupports(vision=not turn.instruction or turn.vision_granted)
+    return [Model(id=turn.model, name=turn.model,
+                  capabilities=ModelCapabilities(supports=supports, limits=limits))]
 
 
 def _new_client(turn, prepared, env, request_handler, telemetry):
@@ -1981,69 +2021,75 @@ def _new_client(turn, prepared, env, request_handler, telemetry):
         from .behavior_sdk_files import SESSION_FS
         session_fs = {"session_fs": SESSION_FS}
     return CopilotClient(
-        connection=RuntimeConnection.for_stdio(path=str(prepared.runtime)),
-        working_directory=str(prepared.working_directory), env=env, base_directory=str(prepared.state_dir),
-        use_logged_in_user=False, mode="empty", log_level="error", request_handler=request_handler,
-        on_list_models=lambda: _listed_models(turn, prepared),
-        **session_fs, **({} if telemetry is None else {"telemetry": telemetry.config}),
+        # A child process, not the SDK 2.0 in-process default: FA waits for this exact process and records its pid.
+        runtime=RuntimeConnection.for_spawned_stdio(
+            path=str(prepared.runtime), env=env, working_directory=str(prepared.working_directory),
+            base_directory=str(prepared.state_dir)),
+        github={"use_logged_in_user": False}, mode="empty",
+        observability={"log_level": "error", **({} if telemetry is None else {"telemetry": telemetry.config})},
+        models={"request_handler": request_handler, "on_list_models": lambda: _listed_models(turn, prepared)},
+        **session_fs,
     )
 
 
 def _base_session_options(turn, prepared, wiring):
     """Everything closed: no MCP, no builtins, no discovery; the steps below open only what this turn captured."""
     boundary = turn.behavior_boundary
+    limits = {"max_prompt_tokens": MAX_PROMPT_TOKENS, "max_output_tokens": MAX_OUTPUT_TOKENS,
+              "max_context_window_tokens": MAX_PROMPT_TOKENS + 1024}
     return dict(
-        model=turn.model, tools=wiring.tools, available_tools=wiring.allowed,
-        excluded_tools=ToolSet().add_builtin("*").add_mcp("*"),
-        on_permission_request=wiring.sdk.permission, on_event=wiring.sdk.emit,
+        model=turn.model,
+        tools={"definitions": wiring.tools, "available_tools": wiring.allowed,
+               "excluded_tools": ToolSet().add_builtin("*").add_mcp("*")},
+        permissions={"on_request": wiring.sdk.permission},
+        events={"on_event": wiring.sdk.emit, "streaming": True},
         system_message={"mode": "replace", "content": turn.system_message},
-        provider={
-            "type": "openai", "wire_api": prepared.wire_api, "transport": "http",
-            "base_url": str(prepared.endpoint).removesuffix(prepared.model_path),
-            "model_id": turn.model, "wire_model": turn.model,
-            "bearer_token_provider": (
-                (lambda _: "fa-runtime-no-credential") if boundary is not None else wiring.handlers.get_token
-            ),
-            "max_output_tokens": MAX_OUTPUT_TOKENS,
-            "max_prompt_tokens": MAX_PROMPT_TOKENS,
+        inference={
+            "default_provider": MODEL_PROVIDER,  # so the bare model id below is enough
+            "providers": [{
+                "name": MODEL_PROVIDER, "type": "openai", "wire_api": prepared.wire_api, "transport": "http",
+                "base_url": str(prepared.endpoint).removesuffix(prepared.model_path),
+                "bearer_token_provider": (
+                    (lambda _: "fa-runtime-no-credential") if boundary is not None else wiring.handlers.get_token
+                ),
+            }],
+            # The runtime sends an output limit only from a model definition, not from session capabilities. A saved
+            # conversation needs the definition again on resume.
+            "models": [{
+                "provider": MODEL_PROVIDER, "id": turn.model, **limits,
+                "capabilities": ModelCapabilitiesOverride(
+                    supports=ModelCapabilitiesOverrideSupports(vision=True),
+                    limits=ModelCapabilitiesOverrideLimits(**limits)),
+            }],
         },
-        model_capabilities=ModelCapabilitiesOverride(
-            supports=ModelSupportsOverride(vision=True),
-            limits=ModelLimitsOverride(
-                max_prompt_tokens=MAX_PROMPT_TOKENS,
-                max_output_tokens=MAX_OUTPUT_TOKENS,
-                max_context_window_tokens=MAX_PROMPT_TOKENS + 1024,
-            ),
-        ),
+        # A provider alone no longer turns GitHub's own models off.
+        github={"capi": {"enabled": False}, "fetch_managed_settings": False},
         working_directory=str(prepared.working_directory), config_directory=str(prepared.config_dir),
-        enable_config_discovery=False, streaming=True, mcp_servers={},
-        custom_agents=[], skill_directories=[], plugin_directories=[],
-        instruction_directories=[], enable_managed_settings=False,
+        enable_config_discovery=False, mcp={"servers": {}},
+        agents={"definitions": []}, skills={"directories": []}, plugins={"directories": []},
+        instructions={"directories": []},
     )
 
 
 def _set_instruction_limits(options, turn, prepared):
-    options.pop("model_capabilities")
-    options["provider"].pop("max_output_tokens")
-    options["provider"].pop("max_prompt_tokens")
+    inference = options["inference"]
+    model = inference["models"][0] = {"provider": MODEL_PROVIDER, "id": turn.model}
     overrides = {}
     if turn.model_capacity is not None:
-        overrides["limits"] = ModelLimitsOverride(**prepared.capacity_values)
-        for name in ("max_prompt_tokens", "max_output_tokens"):
-            if name in prepared.capacity_values:
-                options["provider"][name] = prepared.capacity_values[name]
+        model.update(prepared.capacity_values)
+        overrides["limits"] = ModelCapabilitiesOverrideLimits(**prepared.capacity_values)
     supports = {}
     if turn.vision_granted:
         # Without this session override the pinned runtime drops tool images for BYOK models.
         supports["vision"] = True
     if turn.reasoning_summary is not None:
-        options["reasoning_summary"] = turn.reasoning_summary
-        options["reasoning_effort"] = "low"
+        inference["reasoning_summary"] = turn.reasoning_summary
+        inference["reasoning_effort"] = "low"
         supports["reasoning_effort"] = True
     if supports:
-        overrides["supports"] = ModelSupportsOverride(**supports)
+        overrides["supports"] = ModelCapabilitiesOverrideSupports(**supports)
     if overrides:
-        options["model_capabilities"] = ModelCapabilitiesOverride(**overrides)
+        model["capabilities"] = ModelCapabilitiesOverride(**overrides)
 
 
 def _log_mcp_desktop(servers):
@@ -2080,38 +2126,41 @@ def _mcp_servers(turn, prepared):
 def _open_capabilities(options, turn, prepared):
     session = turn.capability_session
     if session.mcp_servers:
-        options["mcp_servers"] = _mcp_servers(turn, prepared)
-        options["excluded_tools"] = ToolSet().add_builtin("*")
         # Organization servers never receive host-acquired OAuth tokens.
-        options["on_mcp_auth_request"] = lambda request, context: {"kind": "cancelled"}
+        options["mcp"] = {"servers": _mcp_servers(turn, prepared),
+                          "on_auth_request": lambda request, context: {"kind": "cancelled"}}
+        options["tools"]["excluded_tools"] = ToolSet().add_builtin("*")
     if session.custom_agents:
-        options["custom_agents"] = copy.deepcopy(list(session.custom_agents))
+        options["agents"]["definitions"] = copy.deepcopy(list(session.custom_agents))
     if prepared.delegation_enabled:
-        options["excluded_tools"] = ToolSet() if session.mcp_servers else ToolSet().add_mcp("*")
-        options["custom_agents"][0]["model"] = turn.model
+        options["tools"]["excluded_tools"] = ToolSet() if session.mcp_servers else ToolSet().add_mcp("*")
+        options["agents"]["definitions"][0]["model"] = turn.model
 
 
 def _bind_turn_callbacks(options, turn, prepared, wiring):
     live, hitl, files = wiring.live, turn.native_hitl, turn.session_files
     if hitl is not None:
         # B1 PA-11: the SDK's own ask_user waits in this turn; available_tools stays the builtin allowlist.
-        options["excluded_tools"] = [item for item in options["excluded_tools"] if item != "builtin:*"]
-        options["on_user_input_request"] = hitl.user_input if live is None else live.user_input
+        tools = options["tools"]
+        tools["excluded_tools"] = [item for item in tools["excluded_tools"] if item != "builtin:*"]
+        options["interaction"] = {"on_user_input_request": hitl.user_input if live is None else live.user_input}
     if wiring.hooks:
-        options["hooks"] = wiring.hooks if live is None else {name: live.hook(name) for name in wiring.hooks}
+        options["hooks"] = {
+            "handlers": wiring.hooks if live is None else {name: live.hook(name) for name in wiring.hooks}}
+    state = options["state"] = {}
     if files is not None:
         from .behavior_sdk_files import LARGE_TOOL_OUTPUT_BYTES, SESSION_FS
         options["working_directory"] = SESSION_FS["initial_working_directory"]
-        options["create_session_fs_handler"] = lambda _: files
-        options["large_output"] = {"max_size_bytes": LARGE_TOOL_OUTPUT_BYTES}
+        state["create_session_fs_provider"] = lambda _: files
+        options["tools"]["large_output"] = {"max_size_bytes": LARGE_TOOL_OUTPUT_BYTES}
     if prepared.compact_task is not None:
         # The pinned runtime omits checkpoint files when disabled.
         # Unexpected automatic starts are fenced by the model gateway.
-        options["infinite_sessions"] = {"enabled": True}
+        state["infinite_sessions"] = {"enabled": True}
         if files is not None and files.automatic:
             # Only auto accepts the runtime's own compaction; sent on create and resume alike.
             from .behavior_native_turn_wire import native_compaction_threshold
-            options["infinite_sessions"]["background_compaction_threshold"] = native_compaction_threshold()
+            state["infinite_sessions"]["background_compaction_threshold"] = native_compaction_threshold()
 
 
 def _session_options(turn, prepared, wiring):
@@ -2210,7 +2259,8 @@ class _SdkRun:
         # -32602 (invalid params); no tried model refused low or medium.
         try:
             applied = (await self.session.rpc.options.update(
-                SessionUpdateOptionsParams(verbosity=Verbosity.MEDIUM))).success
+                SessionUpdateOptionsParams(
+                    inference=SessionUpdateInferenceOptions(verbosity=Verbosity.MEDIUM)))).success
         except JsonRpcError as error:
             if error.code != -32602:
                 raise
@@ -2237,13 +2287,15 @@ class _SdkRun:
         """Each round's final message. The model and tool loop up to idle; each model request has its own phases."""
         turn, prompt, send_options = self.turn, self.prepared.prompt, self.prepared.attachment_options
         terminal = frozenset(spec.name for spec in turn.tools if spec.is_terminal)
+        handlers = self.wiring.handlers
         if turn.steering is not None:
             sending = _send_until_idle(self.session, prompt, self.process, steering=turn.steering,
-                                       terminal_tools=terminal, **send_options)
+                                       terminal_tools=terminal, question=lambda: handlers.stop_question, **send_options)
             return (await sending if turn.timeout_seconds is None else
                     await asyncio.wait_for(sending, timeout=turn.timeout_seconds))
         if turn.timeout_seconds is None:
-            return await _send_until_idle(self.session, prompt, self.process, terminal_tools=terminal, **send_options)
+            return await _send_until_idle(self.session, prompt, self.process, terminal_tools=terminal,
+                                          question=lambda: handlers.stop_question, **send_options)
         final = await self.session.send_and_wait(prompt, timeout=turn.timeout_seconds, **send_options)
         return [] if final is None else [final]
 
@@ -2567,6 +2619,7 @@ async def run_copilot(
     on_tool_image: Callable[[str], None] | None = None,
     resident: ResidentHolder | None = None,
     on_reply: Callable[[list], Awaitable[None]] | None = None,
+    on_agent_stop: Callable[[dict, dict], Awaitable[dict | None]] | None = None,
 ) -> dict:
     """Run one bounded turn, stop the owned runtime, retain conversation on disk.
 
@@ -2578,5 +2631,6 @@ async def run_copilot(
     ``on_event`` is synchronous; token providers can be synchronous or async.
     ``on_reply`` receives ``final_parts`` once, after the last round and before the runtime stops; it is
     display-only, and its failure is recorded as an event without changing the turn's result.
+    ``on_agent_stop`` is the SDK's hook of that name: it may ask the agent for one more round before the turn ends.
     """
     return await _run_turn(_TurnRequest(**locals()))

@@ -149,6 +149,12 @@ class NativeRoutineOrigin(WireModel):
             raise ValueError("a routine must keep its original conversation, occurrence and content")
 
 
+# ADR-0029 §1: when an alert's turn, or the turn of an action one of them proposed, reports done.
+ALERT_DONE = (
+    "This work is done only when the root cause is known, naming who or what caused it when the records you read do, "
+    "and you have proposed how to fix or prevent it. An approval card you raised is that proposal: report done even while "
+    "it waits for the owner. While the root cause is unknown, report not_done whatever you proposed. Only its source "
+    "says whether it is resolved.")
 # ADR-0028 step 4: the platform's few rules; how to diagnose is the Team's skills, what to change the owner's binding.
 ALERT_EVENT_RULES = (
     "The owner bound these events to you earlier; this event is not a new message from them. Report in this "
@@ -158,7 +164,7 @@ ALERT_EVENT_RULES = (
     "calling its tool, never in text; say plainly what the owner has to change themselves. A change that needs the "
     "owner raises an approval card when you call its tool; after NATIVE_HITL_APPROVAL_REQUESTED, do not call it "
     "again or try another change in this turn. A chat message is never approval of a change. Never repeat an "
-    "unknown effect. The incident closes only when its source reports it resolved; never call it resolved yourself.")
+    "unknown effect. " + ALERT_DONE)
 
 
 class NativeRoutineTurnSource(WireModel):
@@ -178,13 +184,15 @@ class NativeRoutineTurnSource(WireModel):
                 + self.model_dump_json(exclude={"authorization": True, "routine": {
                     "authorization": True, "trigger_data": True, "alert": True}})
                 + "\nThe owner allowed one action on an approval card; the message above names its exact tool, target "
-                "and arguments. First call that tool once with exactly those arguments; until then any other call that "
-                "needs approval is refused. Then continue the work in this conversation from its result. A further "
+                "and arguments. Things may have changed since: first confirm with read-only tools that need no approval "
+                "that the action is still needed and still applies. If it is, call that tool once with exactly those "
+                "arguments; until then any other call that needs approval is refused. If it is not, do not run it. "
+                "Then continue the work in this conversation from there. A further "
                 "change your tools can make is proposed only by calling its tool, never in text: one that needs the "
                 "owner raises a new approval card; after NATIVE_HITL_APPROVAL_REQUESTED, do not call it again or try "
                 "another change in this turn. A chat message is never approval of a change. If you do not make that "
-                "exact call, say in your reply that the approved action was not executed (已批准、未執行). Never repeat "
-                "an unknown effect.")
+                "exact call, say in your reply that the approved action was not executed (已批准、未執行) and why. Never repeat "
+                "an unknown effect." + (" " + ALERT_DONE if self.routine.alert is not None else ""))
         if self.routine.alert is not None:
             event = self.model_dump_json(exclude={"authorization": True, "routine": {"authorization": True}})
             return "\n\n## Alert event\n" + event + "\n" + ALERT_EVENT_RULES

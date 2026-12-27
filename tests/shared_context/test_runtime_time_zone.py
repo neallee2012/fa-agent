@@ -34,7 +34,7 @@ def test_runtime_process_receives_only_the_accepted_time_zone(monkeypatch, tmp_p
 
     class FakeClient:
         def __init__(self, **kwargs):
-            captured.append(kwargs["env"])
+            captured.append(kwargs["runtime"].env)
             raise _Captured()
 
     monkeypatch.setattr("shared_context.m2_copilot.CopilotClient", FakeClient)

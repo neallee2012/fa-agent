@@ -8,7 +8,7 @@ import pytest
 from copilot import CopilotRequestHandler
 
 from shared_context.behavior_skill_prompt import SKILL_CAPABILITIES
-from shared_context.sdk_pin import SDK_VERSION
+from shared_context.sdk_pin import SDK_DISTRIBUTION, SDK_VERSION
 from instruction_flow_helpers import instruction_models
 from test_m3_auth import jwk_client, signing_key
 from skill_isolation_native_helpers import child_environment, digest, CANARY_NAME, require, CANARY_MARKER
@@ -25,7 +25,7 @@ FA_PROVIDER_URL = "https://provider.invalid/openai/v1/chat/completions"
 
 class IsolationObservation:
     def __init__(self, root, *, denied_skill_probe=False):
-        self.sdk_version = metadata.version("github-copilot-sdk")
+        self.sdk_version = metadata.version(SDK_DISTRIBUTION)
         require(self.sdk_version == SDK_VERSION, "SDK_VERSION_DIFFERS")
         self.root, self.env = root, child_environment(root)
         self.phase = "witness"
@@ -46,14 +46,14 @@ class IsolationObservation:
 
     def policy(self, options):
         return {
-            "available": options["available_tools"].to_list(),
-            "excluded": options["excluded_tools"].to_list(),
-            "tools": [tool.name for tool in options["tools"]],
+            "available": options["tools"]["available_tools"].to_list(),
+            "excluded": options["tools"]["excluded_tools"].to_list(),
+            "tools": [tool.name for tool in options["tools"]["definitions"]],
             "discovery": options["enable_config_discovery"],
-            "managed": options["enable_managed_settings"],
-            "mcp": options["mcp_servers"], "agents": options["custom_agents"],
-            "skills": options["skill_directories"], "plugins": options["plugin_directories"],
-            "instructions": options["instruction_directories"],
+            "managed": options["github"]["fetch_managed_settings"],
+            "mcp": options["mcp"]["servers"], "agents": options["agents"]["definitions"],
+            "skills": options["skills"]["directories"], "plugins": options["plugins"]["directories"],
+            "instructions": options["instructions"]["directories"],
             "system_sha256": digest(options["system_message"]),
         }
 

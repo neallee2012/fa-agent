@@ -9,7 +9,7 @@ from unittest.mock import create_autospec
 import pytest
 from copilot import CopilotClient
 from copilot.client import GetStatusResponse
-from copilot.generated.rpc import PermissionDecisionReject
+from copilot.rpc import PermissionDecisionReject
 from copilot.session import CopilotSession
 from copilot.session_events import AssistantMessageData, SessionIdleData
 
@@ -119,38 +119,40 @@ def test_a_plain_turn_gets_the_fixed_prompt_limits_and_no_extras(sdk):
     options = sdk.options()
     assert options["session_id"] == SID and options["model"] == MODEL
     assert options["system_message"]["mode"] == "replace"
-    assert list(options["available_tools"]) == ["custom:lookup"]
-    assert list(options["excluded_tools"]) == ["builtin:*", "mcp:*"]
-    assert options["tools"][0].name == "lookup" and options["tools"][0].skip_permission is False
-    provider = options["provider"]
-    assert (provider["max_output_tokens"], provider["max_prompt_tokens"]) == (MAX_OUTPUT_TOKENS, MAX_PROMPT_TOKENS)
+    assert list(options["tools"]["available_tools"]) == ["custom:lookup"]
+    assert list(options["tools"]["excluded_tools"]) == ["builtin:*", "mcp:*"]
+    assert options["tools"]["definitions"][0].name == "lookup" and options["tools"]["definitions"][0].skip_permission is False
+    provider = options["inference"]["providers"][0]
+    assert options["inference"]["default_provider"] == provider["name"]
+    assert options["github"]["capi"] == {"enabled": False}
     assert provider["base_url"] == "https://offline.invalid/model/v1"
-    assert provider["wire_api"] == "completions" and provider["wire_model"] == MODEL
-    assert options["model_capabilities"].supports.vision is True
-    assert options["model_capabilities"].limits.max_context_window_tokens == MAX_PROMPT_TOKENS + 1024
+    assert provider["wire_api"] == "completions"
+    assert options["inference"]["models"][0]["capabilities"].supports.vision is True
+    limits = options["inference"]["models"][0]["capabilities"].limits
+    assert (limits.max_output_tokens, limits.max_prompt_tokens) == (MAX_OUTPUT_TOKENS, MAX_PROMPT_TOKENS)
+    assert options["inference"]["models"][0]["max_output_tokens"] == MAX_OUTPUT_TOKENS  # the one the model is sent
+    assert limits.max_context_window_tokens == MAX_PROMPT_TOKENS + 1024
     assert options["working_directory"] == str(sdk.work.resolve())
     assert options["config_directory"] == str(sdk.state_dir.resolve() / "config")
-    assert options["mcp_servers"] == {} and options["custom_agents"] == []
-    for absent in ("hooks", "on_user_input_request", "create_session_fs_handler", "infinite_sessions",
-                   "on_mcp_auth_request", "reasoning_summary"):
-        assert absent not in options
+    assert options["mcp"]["servers"] == {} and options["agents"]["definitions"] == []
+    assert options["state"] == {} and "reasoning_summary" not in options["inference"]
+    assert "on_auth_request" not in options["mcp"] and "large_output" not in options["tools"]
+    assert "hooks" not in options and "interaction" not in options
 
 
 def test_the_plain_provider_token_is_the_turns_own_token(sdk):
     sdk.run(token_provider=lambda: "rotated")
-    assert asyncio.run(sdk.options()["provider"]["bearer_token_provider"](None)) == "rotated"
+    assert asyncio.run(sdk.options()["inference"]["providers"][0]["bearer_token_provider"](None)) == "rotated"
 
 
 def test_an_assistant_provider_never_holds_a_credential(sdk):
     sdk.run(**sdk.instruction())
-    assert sdk.options()["provider"]["bearer_token_provider"](None) == "fa-runtime-no-credential"
+    assert sdk.options()["inference"]["providers"][0]["bearer_token_provider"](None) == "fa-runtime-no-credential"
 
 
 def test_an_instruction_leaves_limits_to_its_snapshot(sdk):
     sdk.run(**sdk.instruction())
-    options = sdk.options()
-    assert "model_capabilities" not in options
-    assert "max_output_tokens" not in options["provider"] and "max_prompt_tokens" not in options["provider"]
+    assert sdk.options()["inference"]["models"] == [{"provider": "fa", "id": MODEL}]
 
 
 def test_an_instruction_capacity_snapshot_sets_the_limits(sdk):
@@ -158,10 +160,12 @@ def test_an_instruction_capacity_snapshot_sets_the_limits(sdk):
         context_window_tokens=2000, max_prompt_tokens=1000, max_output_tokens=100))
     sdk.run(**sdk.instruction(model_capacity=snapshot))
     options = sdk.options()
-    assert (options["provider"]["max_prompt_tokens"], options["provider"]["max_output_tokens"]) == (1000, 100)
-    assert options["model_capabilities"].limits.max_context_window_tokens == 2000
-    assert options["model_capabilities"].supports is None
-    listed = sdk.factory.call_args.kwargs["on_list_models"]()[0]
+    limits = options["inference"]["models"][0]["capabilities"].limits
+    assert (limits.max_prompt_tokens, limits.max_output_tokens) == (1000, 100)
+    assert options["inference"]["models"][0]["max_output_tokens"] == 100
+    assert limits.max_context_window_tokens == 2000
+    assert options["inference"]["models"][0]["capabilities"].supports is None
+    listed = sdk.factory.call_args.kwargs["models"]["on_list_models"]()[0]
     assert listed.capabilities.limits.max_prompt_tokens == 1000
     assert listed.capabilities.limits.max_context_window_tokens == 2000
 
@@ -169,18 +173,18 @@ def test_an_instruction_capacity_snapshot_sets_the_limits(sdk):
 def test_a_reasoning_summary_turn_asks_for_low_effort_on_responses(sdk):
     sdk.run(**sdk.instruction(model_provider="openai-responses", reasoning_summary="detailed"))
     options = sdk.options()
-    assert options["reasoning_summary"] == "detailed" and options["reasoning_effort"] == "low"
-    assert options["model_capabilities"].supports.reasoning_effort is True
-    assert options["provider"]["wire_api"] == "responses"
-    assert options["provider"]["base_url"] == "https://offline.invalid/model/v1"
+    assert options["inference"]["reasoning_summary"] == "detailed" and options["inference"]["reasoning_effort"] == "low"
+    assert options["inference"]["models"][0]["capabilities"].supports.reasoning_effort is True
+    assert options["inference"]["providers"][0]["wire_api"] == "responses"
+    assert options["inference"]["providers"][0]["base_url"] == "https://offline.invalid/model/v1"
 
 
 def test_only_a_vision_grant_tells_the_model_about_images(sdk):
     sdk.run(**sdk.instruction(capability_session=capabilities(vision=True)))
-    assert sdk.options()["model_capabilities"].supports.vision is True
-    assert sdk.factory.call_args.kwargs["on_list_models"]()[0].capabilities.supports.vision is True
+    assert sdk.options()["inference"]["models"][0]["capabilities"].supports.vision is True
+    assert sdk.factory.call_args.kwargs["models"]["on_list_models"]()[0].capabilities.supports.vision is True
     sdk.run(**sdk.instruction())
-    assert sdk.factory.call_args.kwargs["on_list_models"]()[0].capabilities.supports.vision is False
+    assert sdk.factory.call_args.kwargs["models"]["on_list_models"]()[0].capabilities.supports.vision is False
 
 
 def test_mcp_servers_get_their_own_home_and_the_catalog_env_wins(sdk, tmp_path, caplog):
@@ -190,7 +194,7 @@ def test_mcp_servers_get_their_own_home_and_the_catalog_env_wins(sdk, tmp_path, 
         sdk.run(**sdk.instruction(capability_session=grant, capability_current=current_work,
                                   mcp_temp_directory=tmp_path / "t", mcp_display_env={"DISPLAY": ":1"}))
     options = sdk.options()
-    server = options["mcp_servers"]["playwright"]
+    server = options["mcp"]["servers"]["playwright"]
     home = sdk.state_dir.resolve() / "mcp-home" / "playwright"
     assert home.is_dir()
     assert server["env"] == {
@@ -198,33 +202,33 @@ def test_mcp_servers_get_their_own_home_and_the_catalog_env_wins(sdk, tmp_path, 
         "TMPDIR": str(tmp_path / "t"), "TMP": str(tmp_path / "t"), "TEMP": "/catalog-temp"}
     assert server["args"] == []
     assert catalog["playwright"]["args"] == ["--headless"] and "HOME" not in catalog["playwright"]["env"]
-    assert list(options["excluded_tools"]) == ["builtin:*"]
-    assert list(options["available_tools"]) == ["custom:lookup", "mcp:playwright-shot"]
-    assert options["on_mcp_auth_request"](None, None) == {"kind": "cancelled"}
+    assert list(options["tools"]["excluded_tools"]) == ["builtin:*"]
+    assert list(options["tools"]["available_tools"]) == ["custom:lookup", "mcp:playwright-shot"]
+    assert options["mcp"]["on_auth_request"](None, None) == {"kind": "cancelled"}
     assert '"headed": true' in caplog.text and '"browser": "launched"' in caplog.text
 
 
 def test_custom_agents_are_copied_for_the_session(sdk):
     agents = ({"name": "helper"},)
     sdk.run(**sdk.instruction(capability_session=capabilities(custom_agents=agents)))
-    assert sdk.options()["custom_agents"] == [{"name": "helper"}]
-    assert sdk.options()["custom_agents"][0] is not agents[0]
+    assert sdk.options()["agents"]["definitions"] == [{"name": "helper"}]
+    assert sdk.options()["agents"]["definitions"][0] is not agents[0]
 
 
 def test_a_human_review_turn_opens_only_ask_user_among_builtins(sdk):
     hitl = Hitl()
     sdk.run(**sdk.instruction(native_hitl=hitl))
     options = sdk.options()
-    assert list(options["available_tools"]) == ["custom:lookup", "builtin:ask_user"]
-    assert options["excluded_tools"] == ["mcp:*"]
-    assert options["on_user_input_request"] == hitl.user_input
+    assert list(options["tools"]["available_tools"]) == ["custom:lookup", "builtin:ask_user"]
+    assert options["tools"]["excluded_tools"] == ["mcp:*"]
+    assert options["interaction"]["on_user_input_request"] == hitl.user_input
 
 
 def test_operations_guard_the_pre_tool_hook(sdk):
     operations = Operations()
     sdk.run(**sdk.instruction(native_operations=operations))
     assert operations.sdk_session_id == SID
-    hooks = sdk.options()["hooks"]
+    hooks = sdk.options()["hooks"]["handlers"]
     assert list(hooks) == ["on_pre_tool_use"]
     assert asyncio.run(hooks["on_pre_tool_use"]({"a": 1}, None)) == {"seen": {"a": 1}}
 
@@ -234,16 +238,16 @@ def test_session_files_replace_the_disk_for_the_session_and_the_client(sdk):
     sdk.run(**sdk.instruction(session_files=files))
     options = sdk.options()
     assert options["working_directory"] == SESSION_FS["initial_working_directory"]
-    assert options["create_session_fs_handler"](None) is files
+    assert options["state"]["create_session_fs_provider"](None) is files
     assert sdk.factory.call_args.kwargs["session_fs"] == SESSION_FS
-    assert "infinite_sessions" not in options
+    assert "infinite_sessions" not in options["state"]
 
 
 def test_a_whole_team_tool_result_stays_in_the_conversation_instead_of_a_file(sdk):
     # stage 2026-12-02: each ~35K-char X page went to a file and was read back in 4-5 model calls, each resending
     # the whole conversation, until the turn hit the token rate limit.
     sdk.run(**sdk.instruction(session_files=session_files()))
-    assert sdk.options()["large_output"]["max_size_bytes"] >= MAX_TOOL_RESULT_CHARS
+    assert sdk.options()["tools"]["large_output"]["max_size_bytes"] >= MAX_TOOL_RESULT_CHARS
 
 
 def test_the_client_runs_the_pinned_runtime_alone_in_the_turns_directories(sdk, monkeypatch):
@@ -252,16 +256,17 @@ def test_the_client_runs_the_pinned_runtime_alone_in_the_turns_directories(sdk, 
     sdk.run()
     client = sdk.factory.call_args.kwargs
     state = sdk.state_dir.resolve()
-    assert client["env"]["HOME"] == "/fixture-home" and "PRIVATE_VALUE" not in client["env"]
-    assert client["env"]["COPILOT_SKIP_CLI_DOWNLOAD"] == "1"
-    assert client["env"]["XDG_CONFIG_HOME"] == str(state / "config")
+    runtime = client["runtime"]
+    assert runtime.env["HOME"] == "/fixture-home" and "PRIVATE_VALUE" not in runtime.env
+    assert runtime.env["COPILOT_SKIP_CLI_DOWNLOAD"] == "1"
+    assert runtime.env["XDG_CONFIG_HOME"] == str(state / "config")
     for name in ("TMPDIR", "TMP", "TEMP"):
-        assert client["env"][name] == str(state / "runtime-work")
+        assert runtime.env[name] == str(state / "runtime-work")
     assert (state / "config").is_dir() and (state / "runtime-work").is_dir()
-    assert client["working_directory"] == str(sdk.work.resolve()) and client["base_directory"] == str(state)
-    assert client["use_logged_in_user"] is False and client["mode"] == "empty"
+    assert runtime.working_directory == str(sdk.work.resolve()) and runtime.base_directory == str(state)
+    assert client["github"]["use_logged_in_user"] is False and client["mode"] == "empty"
     assert "session_fs" not in client
-    assert client["on_list_models"]()[0].capabilities.limits.max_prompt_tokens == MAX_PROMPT_TOKENS
+    assert client["models"]["on_list_models"]()[0].capabilities.limits.max_prompt_tokens == MAX_PROMPT_TOKENS
 
 
 def test_a_resumed_turn_continues_no_pending_work(sdk):
@@ -400,7 +405,7 @@ def test_a_snapshot_that_cannot_publish_stops_the_sdk_with_the_turn_still_bound(
     files.snapshot.side_effect = Problem(409, "REFUSED", "refused")
 
     def stop():
-        running.options()["on_event"]({"type": "late.runtime.event"})
+        running.options()["events"]["on_event"]({"type": "late.runtime.event"})
         running.process.returncode = 0
 
     running.client.stop.side_effect = stop
@@ -696,9 +701,9 @@ def test_a_delegating_turn_finishes_its_children_after_the_sdk_stops(running):
     outcome = running.run(**delegated(running, runtime))
     assert running.timeline == ["stop", "forward final=True", "finish"]
     assert outcome["sdk_stop"]["exit_code"] == 0
-    assert running.options()["custom_agents"][0]["model"] == MODEL
-    assert list(running.options()["excluded_tools"]) == ["mcp:*"]
-    assert set(running.options()["hooks"]) == {"on_pre_tool_use", "on_post_tool_use"}
+    assert running.options()["agents"]["definitions"][0]["model"] == MODEL
+    assert list(running.options()["tools"]["excluded_tools"]) == ["mcp:*"]
+    assert set(running.options()["hooks"]["handlers"]) == {"on_pre_tool_use", "on_post_tool_use"}
     runtime.require_complete.assert_awaited_once_with()
 
 
@@ -726,16 +731,16 @@ def test_a_compacting_task_turns_on_infinite_sessions(sdk):
     profile = object()
     task = SimpleNamespace(instruction=SimpleNamespace(checkpoint_profile=profile))
     sdk.run(**sdk.instruction(session_files=session_files(checkpoint_profile=profile), checkpoint_task=task))
-    assert sdk.options()["infinite_sessions"] == {"enabled": True}
+    assert sdk.options()["state"]["infinite_sessions"] == {"enabled": True}
 
 
 def infinite_sessions(automatic):
     # The native auto lane's checkpoint turn is built by native_sdk; test_native_auto_compaction runs it for real.
-    options = {}
+    options = {"tools": {}}
     m2_copilot._bind_turn_callbacks(
         options, SimpleNamespace(native_hitl=None, session_files=session_files(automatic=automatic)),
         SimpleNamespace(compact_task=object()), SimpleNamespace(live=None, hooks=None))
-    return options["infinite_sessions"]
+    return options["state"]["infinite_sessions"]
 
 
 @pytest.mark.parametrize("percent,threshold", [(None, 0.65), ("80", 0.8), ("1", 0.01), ("94", 0.94)])
@@ -768,9 +773,9 @@ def test_the_next_turn_reaches_a_kept_sdk_through_its_own_handlers(running):
     running.client.create_session.assert_awaited_once()
     assert running.client.create_session.await_args.kwargs["session_id"] == SID
     running.client.start.assert_awaited_once_with()
-    registered["on_event"]({"type": "after.release"})
+    registered["events"]["on_event"]({"type": "after.release"})
     assert running.events == first_events and later == []
-    assert isinstance(registered["on_permission_request"](None, {}), PermissionDecisionReject)
+    assert isinstance(registered["permissions"]["on_request"](None, {}), PermissionDecisionReject)
 
 
 def test_a_bound_kept_sdk_forwards_its_events_to_the_turn_running_now(running):
@@ -780,7 +785,7 @@ def test_a_bound_kept_sdk_forwards_its_events_to_the_turn_running_now(running):
     original = running.session.send.side_effect
 
     async def send(prompt, **kwargs):
-        registered["on_event"]({"type": "second.turn"})
+        registered["events"]["on_event"]({"type": "second.turn"})
         return await original(prompt, **kwargs)
 
     running.session.send.side_effect = send

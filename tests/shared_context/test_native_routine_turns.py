@@ -11,7 +11,7 @@ from datetime import timedelta
 import pytest
 
 from shared_context.behavior_native_turn_wire import (
-    NativeAgentCommand, NativeHistory, NativeReceivedPage, NativeReceivedRead, NativeRoutineSubmit,
+    NativeAgentCommand, NativeHistory, NativeOutcome, NativeReceivedPage, NativeReceivedRead, NativeRoutineSubmit,
 )
 from shared_context.errors import Problem
 from test_native_routine_wire import routine_origin
@@ -69,6 +69,29 @@ def test_scheduled_input_resumes_the_original_conversation_without_becoming_huma
     again = harness.invoke(request)
     assert again.json()["result"] == scheduled.result.model_dump(mode="json")
     assert [call[0] for call in harness.sdk.calls] == ["human-first", request.command.request_id]
+
+
+def test_an_unattended_turn_says_it_has_not_reported_until_it_does(harness, monkeypatch):
+    """ADR-0029: every ending of a scheduled turn carries an outcome, a person's turn never does; the last report wins."""
+    monkeypatch.setenv("FA_NATIVE_ROUTINES_ENABLED", "1")
+    monkeypatch.setenv("FA_NATIVE_HITL_ENABLED", "1")
+    assert harness.invoke(submit("human-first")).status_code == 202
+    first = harness.wait("human-first", "completed")
+    assert first.outcome is None
+    executor, request = harness.runtime.executor, routine_request(first.conversation_id)
+
+    async def reports_twice(receipt, scope, previous, control):
+        assert receipt.outcome == NativeOutcome(status="unreported")
+        await control.retain_outcome(NativeOutcome(status="not_done", summary="還在查"))
+        await control.retain_outcome(NativeOutcome(status="done", summary="查完了"))
+        if receipt.request_id == request.command.request_id:
+            raise RuntimeError("OFFLINE the reply is lost after the report")
+        return await executor(receipt, scope, previous, control)
+
+    harness.runtime.executor = reports_twice
+    assert harness.invoke(request).status_code == 202
+    ended = harness.wait(request.command.request_id, "unknown")
+    assert ended.outcome == NativeOutcome(status="done", summary="查完了") and not ended.nothing_new
 
 
 def test_routine_text_is_not_recalled_or_saved_as_the_humans_private_memory(harness, monkeypatch):

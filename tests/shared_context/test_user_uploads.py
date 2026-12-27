@@ -811,14 +811,14 @@ def test_a_pdf_page_reaches_the_model_as_an_image_but_is_never_a_screenshot_to_d
         return m2_copilot.ToolOutput("page", png_base64=PNG)
 
     async def scenario(options):
-        tool = next(item for item in options["tools"] if item.name == "read_user_file")
+        tool = next(item for item in options["tools"]["definitions"] if item.name == "read_user_file")
         result = await tool.handler(invocation("read_user_file", {}))
         # Told apart by the image, not the call id: a delegated child's event may carry another id.
         for call, data in (("child-page", PNG), ("shot-1", "shot-1")):
-            options["on_event"]({"type": "tool.execution_complete", "data": {
+            options["events"]["on_event"]({"type": "tool.execution_complete", "data": {
                 "success": True, "tool_call_id": call,
                 "result": {"binary_results_for_llm": [{"mime_type": "image/png", "data": data}]}}})
-        return result, options.get("model_capabilities")
+        return result, options["inference"]["models"][0].get("capabilities")
 
     tools = [m2_copilot.ToolSpec("read_user_file", "Fixture", {"type": "object"}, read)]
     (result, capabilities), _ = harness.run(scenario, tools=tools, capability_session=None, pdf_page_images=True,

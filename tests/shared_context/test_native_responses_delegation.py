@@ -11,7 +11,7 @@ from shared_context import m2_copilot
 from shared_context.behavior_native_turn_wire import NATIVE_REQUEST, NativeReceipt, NativeResult
 from shared_context.native_delegation import NativeDelegationReply
 from shared_context.native_sdk import NativeSdkExecutor, native_capability_providers
-from shared_context.sdk_pin import SDK_VERSION
+from shared_context.sdk_pin import SDK_DISTRIBUTION, SDK_VERSION
 from sdk_checkpoint_local import sse
 from test_m2_copilot import runtime_path
 from test_native_delegation import TASK, delegate_request
@@ -25,7 +25,7 @@ def test_responses_parent_keeps_its_original_sdk_child_across_reentry_and_follow
 ):
     import _socket
 
-    assert version("github-copilot-sdk") == SDK_VERSION
+    assert version(SDK_DISTRIBUTION) == SDK_VERSION
 
     def loopback_only(sock, address):
         assert isinstance(address, tuple) and address[0] in {"127.0.0.1", "::1"}
@@ -33,7 +33,7 @@ def test_responses_parent_keeps_its_original_sdk_child_across_reentry_and_follow
 
     class PrivateClient(CopilotClient):
         def __init__(self, *args, **kwargs):
-            kwargs["env"] = child_environment(tmp_path / "private")
+            kwargs["runtime"].env = child_environment(tmp_path / "private")
             super().__init__(*args, **kwargs)
 
     monkeypatch.setattr(socket.socket, "connect", loopback_only)

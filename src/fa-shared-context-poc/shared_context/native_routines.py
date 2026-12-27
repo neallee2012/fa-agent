@@ -16,6 +16,7 @@ from .behavior_native_turn_wire import (
     NativeAgentCommand, NativeConversationRead, NativeRead, NativeRoutineSubmit, material_digest,
 )
 from .behavior_operations import control_key
+from .behavior_profile_selection import current_selection
 from .behavior_routine_wire import _occurrence, latest_occurrence
 from .behavior_store import ControlChanges, ControlRequest, ControlWrite
 from .behavior_team_registry import IdentityRegistration, identity_key
@@ -26,7 +27,7 @@ from .native_routine_auth import (
     NativeRoutineApiClock, routine_clock_enabled,
 )
 from .native_routine_wire import (
-    NativeOnceSchedule, NativeReminderQuery, NativeRoutineChange, NativeRoutineCheck, NativeRoutineCurrent, NativeRoutineDefinition, NativeRoutineDispatch, NativeRoutineDue, NativeRoutineDuePage, NativeRoutineIssue, NativeRoutineList, NativeRoutineTrigger, NativeRoutineView, NativeWorkReminder, NativeWorkReminders, native_routine_request_id, native_routines_enabled, routine_origin_for, store_stable,
+    NativeOnceSchedule, NativeReminderQuery, NativeRoutineChange, NativeRoutineCheck, NativeRoutineCurrent, NativeRoutineDefinition, NativeRoutineDispatch, NativeRoutineDue, NativeRoutineDuePage, NativeRoutineIssue, NativeRoutineList, NativeRoutineTrigger, NativeRoutineView, NativeWorkReminder, NativeWorkReminders, native_routine_request_id, native_routines_enabled, next_daily_run, routine_origin_for, store_stable,
 )
 
 FINAL = frozenset({"completed", "unknown", "busy_refused"})
@@ -884,6 +885,22 @@ class NativeRoutineService:
         else:
             self._owed[receipt.request_id] = (run.control, receipt)
         return self._dispatch(receipt)
+
+    def outlook(self, ended, occurrence):
+        """What the owner needs after a run that is not done: when it runs next (not for a one-time routine), and whether
+        the assistant got tools or skills the run did not have. Nothing when the routine is off or cannot be read."""
+        try:
+            control = self.owner.for_agent(ended.agent_id).runtime.work_policy
+            current = self._current_definition(control, ended.agent_id, occurrence.routine_id)
+            selected = current_selection(control.store, control.policy)
+        except Problem:
+            return {}
+        if not current.enabled or isinstance(current.schedule, NativeOnceSchedule):
+            return {}
+        now, used = (None if selected is None else selected.command.template), ended.capture.template
+        return {"again": next_daily_run(current.schedule, control.runtime._now()),
+                "older": now is not None and not (set(now.settings.capabilities) <= set(used.settings.capabilities)
+                                                  and set(now.skills) <= set(used.skills))}
 
     def send_owed(self, note, clock=monotonic):
         """The clock's last step (ADR-0020): settle each ended run that owes Teams nothing, and send the results owed

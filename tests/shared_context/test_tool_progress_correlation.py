@@ -199,7 +199,7 @@ def test_sdk_emitter_uses_the_actual_registered_tools_and_preserves_public_pairs
             complete("PRIVATE_NOT_CONFIGURED"),
             complete("PRIVATE_CONFIGURED", False),
         ):
-            options["on_event"](event)
+            options["events"]["on_event"](event)
 
     events = run_callbacks(tmp_path, monkeypatch, callback, unused)
     projected = [aw.PublicProgressEvent.model_validate_json(json.dumps(event["public_progress"]))

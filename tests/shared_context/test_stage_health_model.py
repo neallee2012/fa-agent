@@ -75,7 +75,7 @@ def test_the_workbench_is_judged_by_its_share_of_failed_requests(script):
 
 def test_a_workbench_that_keeps_crashing_counts_without_visitors(script):
     crashes = script.desired(STAGE)[1]["console"]["signalGroups"]["azureLogAnalytics"]["signals"][-1]
-    assert crashes["name"] == "crashes-15m"
+    assert crashes["name"] == "crashes-30m" and "ago(30m)" in crashes["queryText"]
     assert crashes["queryText"].startswith("ContainerAppSystemLogs\n")
     assert f"ContainerAppName == '{STAGE['console_app']}'" in crashes["queryText"]
     assert "Log !has \"exit code '0'\"" in crashes["queryText"]  # a release stops the old container with 0
@@ -85,7 +85,7 @@ def test_a_workbench_that_keeps_crashing_counts_without_visitors(script):
 def test_one_failing_agent_is_not_hidden_by_the_busy_one(script):
     hosted, = script.desired(STAGE)[1]["hosted"]["signalGroups"]["azureLogAnalytics"]["signals"]
     assert "agent !startswith 'fa-teams-relay'" in hosted["queryText"]
-    assert "by agent\n| summarize failed_pct = coalesce(max(" in hosted["queryText"]
+    assert "by agent\n| summarize failed_pct = coalesce(max(iff(total < 5, 0.0," in hosted["queryText"]
 
 
 def test_a_non_stage_profile_is_refused(script):

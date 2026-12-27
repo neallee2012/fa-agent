@@ -170,10 +170,17 @@ def test_public_pretool_message_is_an_excerpt_in_the_existing_stage_shape_not_an
     {"phase": "analysis"},
     {"content": ""},
     {"content": {"text": "PRIVATE_NON_TEXT"}},
-    {"parent_tool_call_id": "PRIVATE_CHILD_ID"},
 ])
-def test_final_unknown_private_phase_or_child_messages_are_not_intermediate_notes(changes):
+def test_final_unknown_or_private_phase_messages_are_not_intermediate_notes(changes):
     assert public_event(assistant_message(**changes), 1, {}, allowed_tools=("read_context",)) is None
+
+
+def test_a_child_agents_message_is_not_an_intermediate_note():
+    """SDK 2.0 names the child only in the envelope's agent_id."""
+    child = {**assistant_message(), "agent_id": "PRIVATE_CHILD_ID"}
+    seen = [public_event(value, 1, {}, allowed_tools=("read_context",), sdk_session_id="parent")
+            for value in (child, {**child, "agent_id": "parent"})]
+    assert seen[0] is None and seen[1] is not None
 
 
 @pytest.mark.parametrize("kind", ["assistant.reasoning", "assistant.reasoning_delta", "assistant.message_delta",
@@ -269,7 +276,7 @@ def test_fixed_sdk_public_event_types_flow_through_the_existing_emitter(tmp_path
             tool_name="read_skill", tool_call_id="PRIVATE_CALL_ID",
             arguments={"name": "formal-report", "api_key": "PRIVATE_KEY"})
         for kind, data in (("assistant.message", message), ("tool.execution_start", started)):
-            options["on_event"](_json_value({"type": kind, "timestamp": AT, "data": data}))
+            options["events"]["on_event"](_json_value({"type": kind, "timestamp": AT, "data": data}))
 
     events = run_callbacks(tmp_path, monkeypatch, callback, unused, tool_name="read_skill",
                            parameters=aw.SkillName.model_json_schema())
@@ -290,7 +297,7 @@ def test_queued_peer_notice_uses_the_existing_public_emitter_without_claiming_de
         raise ToolFailure("OFFLINE receiver still waiting")
 
     async def callback(options, sid):
-        reply = await options["tools"][0].handler(invocation(sid, {}, "send_agent_message"))
+        reply = await options["tools"]["definitions"][0].handler(invocation(sid, {}, "send_agent_message"))
         assert reply.result_type == "failure"
 
     events = run_callbacks(tmp_path, monkeypatch, callback, handler, tool_name="send_agent_message")

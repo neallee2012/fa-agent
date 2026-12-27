@@ -19,13 +19,13 @@ COMPACTION_EVENTS = ("session.compaction_start", "session.compaction_complete")
 # Runtime 1.0.112's generated SessionCompactionSummarizedData: a background summarizer settled; the matching complete
 # follows and stays authoritative. Ephemeral, so never in events.jsonl; only these runtimes may send it.
 SUMMARIZED = "session.compaction_summarized"
-SUMMARIZED_RUNTIMES = frozenset({"1.0.112"})
+SUMMARIZED_RUNTIMES = frozenset({"1.0.112", "1.0.129"})
 # Runtimes that write no model.* diagnostics for a manual compaction; its complete event names its one direct request.
 # The turn that compacts needs the running runtime here; a saved state needs a writer no older than the first of them.
-UNDIAGNOSED_RUNTIMES = frozenset({"1.0.112"})
+UNDIAGNOSED_RUNTIMES = frozenset({"1.0.112", "1.0.129"})
 # Runtimes seen to fail a turn-blocking compaction whose summarizer prompt itself overflows, then truncate instead;
 # that pair replaces no history. Gates the runtime that writes the pair; one the predecessor holds passed it then.
-FAILED_PAIR_RUNTIMES = frozenset({"1.0.112"})
+FAILED_PAIR_RUNTIMES = frozenset({"1.0.112", "1.0.129"})
 # Triggers the auto profile never accepts as the runtime's own threshold compaction. ``model_switch`` comes only from the
 # experimental ``session.model.switchTo`` preflight, which FA never calls; CTX-03 does not enable model-switch compaction.
 NOT_AUTOMATIC_TRIGGERS = ("", "manual", "model_switch")

@@ -27,7 +27,7 @@ def test_reviewed_reader_feedback_uses_only_fixed_code_and_guidance(tmp_path, mo
         raise ToolFailure("PRIVATE_HANDLER_MESSAGE", public_code=code)
 
     async def callback(options, sid):
-        result = await options["tools"][0].handler(invocation(sid, {"turn_number": 1}, "read_user_turn"))
+        result = await options["tools"]["definitions"][0].handler(invocation(sid, {"turn_number": 1}, "read_user_turn"))
         assert result.result_type == "failure"
         assert result.error == result.text_result_for_llm
         messages.append(result.error)
@@ -54,7 +54,7 @@ def test_unknown_integrity_or_uncertain_reader_failure_stays_opaque(tmp_path, mo
         raise ToolFailure("PRIVATE_DETAILS_WITH_USER_TURN_SCOPE_DENIED", public_code=code)
 
     async def callback(options, sid):
-        result = await options["tools"][0].handler(invocation(sid, {"turn_number": 1}, "read_user_turn"))
+        result = await options["tools"]["definitions"][0].handler(invocation(sid, {"turn_number": 1}, "read_user_turn"))
         feedback.append(result.error)
 
     events = run_callbacks(tmp_path, monkeypatch, callback, handler,
@@ -71,7 +71,7 @@ def test_reader_codes_cannot_reclassify_other_tools(tmp_path, monkeypatch, tool)
         raise ToolFailure("PRIVATE_WRONG_TOOL", public_code="USER_TURN_SCOPE_DENIED")
 
     async def callback(options, sid):
-        result = await options["tools"][0].handler(invocation(sid, {}, tool))
+        result = await options["tools"]["definitions"][0].handler(invocation(sid, {}, tool))
         feedback.append(result.error)
 
     events = run_callbacks(tmp_path, monkeypatch, callback, handler, tool_name=tool)
@@ -97,7 +97,7 @@ def test_request_arguments_cannot_choose_public_failure_code(tmp_path, monkeypat
         pytest.fail("schema-spoofed request must not execute")
 
     async def callback(options, sid):
-        result = await options["tools"][0].handler(invocation(
+        result = await options["tools"]["definitions"][0].handler(invocation(
             sid, {"turn_number": 1, "public_code": "USER_TURN_SCOPE_DENIED"}, "read_user_turn",
         ))
         feedback.append(result.error)

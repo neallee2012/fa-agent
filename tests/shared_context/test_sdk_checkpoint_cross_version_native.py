@@ -2,8 +2,7 @@
 
 ``fixtures/ctx03-runtime-<runtime>`` is ``sdk_checkpoint_local.py <root> create <that runtime>`` run with that release's
 SDK, then VACUUMed; neither the transport credential canary nor the private system canary is in it. 1.0.83: main
-620ea4ff with SDK 1.0.13. 1.0.103: main b5392911 with SDK 1.0.26. 1.0.129: the SDK 2.0.16
-upgrade, which this build reads after a rollback.
+620ea4ff with SDK 1.0.13. 1.0.103: main b5392911 with SDK 1.0.26. 1.0.112: main 4ee41e10 with SDK 1.0.34.
 """
 import json
 import os

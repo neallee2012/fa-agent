@@ -89,13 +89,13 @@ def test_selected_native_child_reads_only_its_parents_original_user_file(
 
     class PrivateClient(CopilotClient):
         def __init__(self, *args, **kwargs):
-            kwargs["env"] = child_environment(tmp_path / "private")
+            kwargs["runtime"].env = child_environment(tmp_path / "private")
             super().__init__(*args, **kwargs)
 
         def record_hooks(self, options):
             if "hooks" not in options:
                 return options
-            original = options["hooks"]["on_pre_tool_use"]
+            original = options["hooks"]["handlers"]["on_pre_tool_use"]
 
             async def pre(data, invocation):
                 if data.get("toolName") == "read_user_file":
@@ -104,7 +104,7 @@ def test_selected_native_child_reads_only_its_parents_original_user_file(
                         data = {**data, "sessionId": "another-child"}
                 return await original(data, invocation)
 
-            return {**options, "hooks": {**options["hooks"], "on_pre_tool_use": pre}}
+            return {**options, "hooks": {"handlers": {**options["hooks"]["handlers"], "on_pre_tool_use": pre}}}
 
         async def create_session(self, **options):
             return await super().create_session(**self.record_hooks(options))

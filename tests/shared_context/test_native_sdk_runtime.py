@@ -18,7 +18,7 @@ from shared_context.behavior_native_turn_wire import NATIVE_STATE_PROFILE, Nativ
 from shared_context.native_checkpoint import open_durable_store, verify_checkpoint, conversation_store_name
 from shared_context.native_sdk import NativeSdkExecutor
 from shared_context.native_turns import NativeTurnRuntime
-from shared_context.sdk_pin import RUNTIME_VERSION
+from shared_context.sdk_pin import RUNTIME_VERSION, SDK_DISTRIBUTION
 from test_m2_copilot import runtime_path
 from test_native_turn_wire import agent_receive, capture, submit
 from test_native_turns import IDENTITY
@@ -190,7 +190,7 @@ def test_pinned_sdk_executes_one_native_completions_turn_and_saves_original_resu
     assert stops[0].runtime_version == RUNTIME_VERSION and stops[0].release == "fa-resident-worker-poc-v1"
     assert stops[0].exit_code is None
     proof = {
-        "sdk": importlib.metadata.version("github-copilot-sdk"), "runtime": stops[0].runtime_version,
+        "sdk": importlib.metadata.version(SDK_DISTRIBUTION), "runtime": stops[0].runtime_version,
         "sdk_stop": stops[0].model_dump(mode="json"), "status": receipt.status, "model_requests": len(requests),
         "result_digest": receipt.result.result_digest, "checkpoint_sha256": receipt.result.checkpoint_sha256,
         "usage": receipt.usage.model_dump(mode="json"), "cloud_model_or_storage": False,

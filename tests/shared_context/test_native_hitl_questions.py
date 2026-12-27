@@ -346,8 +346,8 @@ def _lane_sdk(monkeypatch, asked):
             session.on.side_effect = lambda handler: handlers.append(handler) or (lambda: handlers.remove(handler))
 
             async def send(prompt, **kwargs):
-                record = {"available": list(options["available_tools"]), "excluded": list(options["excluded_tools"]),
-                          "handler": options.get("on_user_input_request")}
+                record = {"available": list(options["tools"]["available_tools"]), "excluded": list(options["tools"]["excluded_tools"]),
+                          "handler": options.get("interaction", {}).get("on_user_input_request")}
                 asked.append(record)
                 text = "OFFLINE no question"
                 if record["handler"] is not None:
@@ -356,7 +356,7 @@ def _lane_sdk(monkeypatch, asked):
                         {"session_id": sid})
                     record["reply"] = reply
                     text = "OFFLINE used " + reply["answer"]
-                fs = options["create_session_fs_handler"](SimpleNamespace(session_id=sid))
+                fs = options["state"]["create_session_fs_provider"](SimpleNamespace(session_id=sid))
                 await fs.write_file("/session-state/events.jsonl", json.dumps(
                     {"type": "session.start", "data": {"sessionId": sid}}) + "\n")
                 await fs.write_file("/session-state/workspace.yaml", "id: " + sid + "\n")
