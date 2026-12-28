@@ -27,7 +27,6 @@ API_SETTINGS = {
     "FA_ALERT_RESULT_NOTICE": "1",
     # At least the longest FA_HOSTED_IDLE_TIMEOUT_SECONDS (3600); ci_deploy.api_alert_retry_cap checks it.
     "FA_ALERT_RETRY_BACKOFF_MAX_SECONDS": "3900",
-    "FA_ALERT_VERIFY_WINDOW_MINUTES": "30",
     "FA_NATIVE_HITL_DETACHED_EXECUTOR": "1",
 }
 

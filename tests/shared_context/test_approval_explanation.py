@@ -22,10 +22,7 @@ from shared_context.native_hitl_wire import (
     EXPLANATION_FIELDS, EXPLANATION_MISSING, NATIVE_HITL_FAILURE_GUIDANCE, NativeHitlExplanation, NativeHitlReadback,
 )
 from shared_context.native_operations import NativeOperationGuard
-from shared_context.native_result_event import RelayDone, RelayResult
 from shared_context.native_routine_proposal_tool import propose_routine_tool
-from shared_context.native_teams_relay import relay_step
-from relay_source import relay_source
 from responses_bytes_helpers import response_bytes
 from test_m2_copilot import runtime_path, workspace  # fixtures
 from test_m3_auth import jwk_client, signing_key  # fixtures
@@ -394,12 +391,3 @@ def test_the_owners_decision_covers_the_explanation_and_a_card_without_one_keeps
     assert (pending.command, pending.sha256) == (command, card["pending_digest"])
     plain = pending.model_copy(update={"command": command.model_copy(update={"explanation": None})})
     assert plain.sha256 != pending.sha256 and "explanation" not in plain.model_dump_json()
-
-
-@pytest.mark.parametrize("explanation,shown", [(None, ("", "")), (WRITTEN, tuple(WRITTEN.values()))])
-def test_a_close_outs_step_carries_what_its_card_said(hitl, explanation, shown):
-    command = proposal(hitl).model_copy(
-        update={"explanation": None if explanation is None else NativeHitlExplanation(**explanation)})
-    body = RelayResult(reference=REFERENCE, text="狀態：已解決", steps=(relay_step(command, RelayDone),))
-    [step] = relay_source().NOTICE.validate_json(body.model_dump_json()).steps
-    assert (step.shown().purpose, step.shown().reason) == shown

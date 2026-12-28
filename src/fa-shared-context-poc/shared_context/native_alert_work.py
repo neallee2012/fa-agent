@@ -1,7 +1,7 @@
 """ADR-0029: an alert is one piece of work that goes on until its owner agrees to stop.
 
-A work starts when the alert's first turn ends with an ``outcome``; a turn without one ran on a Hosted that reports
-none, and keeps the watch of ADR-0023. Its turns are rounds: the alert turn, each turn the API clock opens to go on, and
+A work starts when the alert's first turn ends; a turn without an ``outcome`` counts as ``unreported``. Its turns are
+rounds: the alert turn, each turn the API clock opens to go on, and
 each executor turn of a card the owner allowed. ``next_step`` alone decides what comes next, from the records;
 ``AlertWorkService`` reads them and carries it out, once a minute.
 """
@@ -19,14 +19,17 @@ from .behavior_native_turn_wire import (
 from .behavior_store import ControlChanges, ControlRequest
 from .behavior_wire import Digest, Identifier, WireModel
 from .errors import Problem
-from .native_alert_watch import ACTED, LINES, TAIPEI, alert_facts, busy_left, card_action, rule_of
+from .native_alert_watch import ACTED, LINES, action_name, alert_facts, busy_left, card_action, rule_of, taipei
 from .native_continuation_wire import MAX_AUTOMATIC_CONTINUATIONS
 from .native_hitl_wire import NativeHitlTurn
+from .native_result_notice import ALERT_OPENING, MESSAGE_BYTES, _cut
 from .native_routine_wire import native_alert_request_id
 
 BUDGET_ENV = "FA_ALERT_WORK_BUDGET_USD"
 # A round costs at least this share of the budget, so rounds that fail free, went unmeasured or stay cheap end too.
 ROUND_SHARE = 5
+# What the closing message says of the results; the rest of it, the actions' names above all, needs the other half.
+RESULTS_BYTES = MESSAGE_BYTES // 2
 # Open alerts of one work kept by ID: as many as fit its row.
 ALERTS_KEPT = 40
 # The clock reads every open work of a binding each minute, and their list is one row. With this many, an alert's turn
@@ -228,18 +231,13 @@ class WorkChain:
         return bool(self.acted) and self.acted[-1][1]
 
 
-def _when(at):
-    """A wait lasts up to a day and a card longer, so the date is always there."""
-    return "台北時間 " + at.astimezone(TAIPEI).strftime("%m-%d %H:%M")
-
-
 def going_on(last, cards, now):
     """The last line of the alert's first reply when FA goes on by itself; "" when the owner is asked next."""
     turn = work_turn(last.request_id, last, cards)
     if cards or turn.cancelled or last.failure_code == NATIVE_STATE_FULL:
         return ""
     if turn.outcome.wait_minutes:
-        return f"我會在{_when(now + timedelta(minutes=turn.outcome.wait_minutes))} 左右再看一次。"
+        return f"我會在{taipei(now + timedelta(minutes=turn.outcome.wait_minutes))} 左右再看一次。"
     return "" if turn.outcome.status == "done" else "我會接著查。"
 
 
@@ -258,7 +256,7 @@ class AlertWorkService:
 
     @property
     def on(self):
-        return self.alerts.verify is not None and self.alerts.hitl() is not None
+        return self.alerts.result_notice is not None and self.alerts.hitl() is not None
 
     def key(self, work_id):
         return self.alerts.key("work", work_id)
@@ -555,12 +553,13 @@ class AlertWorkService:
 
     # --- the owner ---
 
-    def _summary(self, work, chain):
-        """What the assistant said as that turn ended. The owner is asked without it once it stays unreadable."""
+    def _summary(self, work, rid, wait=0):
+        """What the assistant said as turn ``rid`` ended, ``wait`` minutes before its work goes on. The owner hears
+        without it once it stays unreadable."""
         try:
-            return self.alerts.result_notice.summary(work.agent_id, chain.turn.request_id)
+            return self.alerts.result_notice.summary(work.agent_id, rid)
         except Problem as error:
-            due = work.seen_at + timedelta(minutes=0 if work.ended else chain.turn.outcome.wait_minutes or 0)
+            due = work.seen_at + timedelta(minutes=wait)
             if self.alerts._now() < due + timedelta(seconds=self.alerts.settings.retry_cap_seconds):
                 raise
             _LOG.warning("FA_ALERT_WORK_SUMMARY_UNREAD work=%s code=%s", work.work_id[:8], _code(error))
@@ -580,8 +579,8 @@ class AlertWorkService:
                if full else "")
         text = LINES.join(filter(None, (
             self.alerts.result_notice.work_heading(work.essentials)[:300], why + "要結案嗎？",
-            f"告警已在{_when(work.resolved_at)} 解除。" if work.resolved_at is not None else "",
-            self._summary(work, chain))))
+            f"告警已在{taipei(work.resolved_at)} 解除。" if work.resolved_at is not None else "",
+            self._summary(work, chain.turn.request_id, chain.turn.outcome.wait_minutes or 0))))
         asked = self.alerts.hitl().ask_owner(
             NativeHitlTurn(agent_id=work.agent_id, conversation_id=work.conversation_id, request_id=work.work_id),
             material_digest({"work": work.work_id, "round": work.rounds}), text,
@@ -616,9 +615,9 @@ class AlertWorkService:
         card = work.asked or (waiting[0] if waiting else None)
         since = work.asked_at or work.seen_at
         if work.resolved_at is not None and work.resolved_at != work.told_resolved:
-            said, told = f"這則告警在{_when(work.resolved_at)} 解除了。", {"told_resolved": work.resolved_at}
+            said, told = f"這則告警在{taipei(work.resolved_at)} 解除了。", {"told_resolved": work.resolved_at}
         elif card and card != work.told_refired and work.refired_at is not None and work.refired_at > since:
-            said, told = f"這則告警在{_when(work.refired_at)} 又觸發了。", {"told_refired": card}
+            said, told = f"這則告警在{taipei(work.refired_at)} 又觸發了。", {"told_refired": card}
         else:
             return
         after = ("要不要結案，還在等你決定。" if work.asked is not None else
@@ -652,22 +651,29 @@ class AlertWorkService:
             return work.ended
         chain, executor = self._chain(work.turn), self.alerts._executor()
         # One still running when the binding is disabled may change something yet: named, as not known.
-        acted = [(pid, executor.fate(pid) != "executed") for pid in dict.fromkeys((
-            *work.acted, *(pid for pid, _ in chain.acted), *(pid for pid, fate in chain.fates.items() if fate == "running")))]
+        # The newest first, so what a long message leaves to the workbench is the oldest.
+        acted = [(pid, executor.fate(pid) != "executed") for pid in reversed(dict.fromkeys((
+            *work.acted, *(pid for pid, _ in chain.acted), *(pid for pid, fate in chain.fates.items() if fate == "running"))))]
         unsure = chain.busy or any(unsure for _, unsure in acted)
         said = {
             "resolved": "狀態：已解決", "agreed": "狀態：你同意結案" + (
                 "" if chain.turn.outcome.status == "done" else "，還沒查完就停下"),
             "denied": "狀態：你拒絕了建議的動作，到此結案",
             "stopped": "狀態：已停止（" + ("你取消了這一輪" if chain.turn.cancelled else "告警綁定已停用") + "）"}[work.ended]
-        acts = self._actions(acted)
+        acts, last = self._actions(acted), chain.turn.request_id
+        turns = {executor.rid(pid): f"「{action_name(self.alerts.hitl().card_command(pid).action)}」的結果：" + LINES
+                 for pid, _ in acted if executor.done(pid) is not None}
+        if acts and not chain.busy or work.ended == "resolved":
+            turns = {last: "", **turns}
+        results = LINES.join(whose + (self._summary(work, rid) or "助理沒有說結果，請到工作台看這段對話。")
+                             for rid, whose in turns.items()).rstrip()
+        told = _cut(results, RESULTS_BYTES)
         text = LINES.join(filter(None, (
-            said, f"解除：{_when(work.resolved_at)}" if work.resolved_at is not None else "解除：還沒收到告警解除的通知",
+            said, f"解除：{taipei(work.resolved_at)}" if work.resolved_at is not None else "解除：還沒收到告警解除的通知",
             # FA records that the call went out, never whether the change worked: the assistant's words say that.
-            "處置：" + ("批准後送出 " + acts if acts else "無（沒有執行需要你批准的動作）"),
+            "處置：" + ("批准後送出" + ("（新的在前）" if len(acted) > 1 else " ") + acts if acts else "無（沒有執行需要你批准的動作）"),
             "有批准的動作不確定有沒有做成，請到工作台確認。" if unsure else "",
-            (self._summary(work, chain) or "助理沒有說結果，請到工作台看這段對話。")
-            if acts and not chain.busy or work.ended == "resolved" else "",
+            told, ALERT_OPENING if told != results else "",
             "" if work.ended == "resolved" or self._full(work) else "要我繼續處理，直接在這裡告訴我。")))
         if self.alerts.result_notice.work_message(work, "end", text, about=work.work_id):
             self._drop(work)

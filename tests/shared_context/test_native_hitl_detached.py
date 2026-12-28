@@ -19,7 +19,7 @@ from test_native_hitl import decision, error, fail_apply, hitl, post, proposal, 
 from test_native_hitl_allowed import collect as allowed
 from test_native_hitl_attention import attention, collect  # fixture
 
-CARD = timedelta(minutes=30)
+CARD = timedelta(days=1)
 
 
 def detached(c, rid="alert-one", call_id="call-one", **arguments):
@@ -268,7 +268,7 @@ def test_the_card_lifetime_is_its_own_setting(hitl):
     app = FastAPI()
     install_native_hitl_routes(app, hitl.composition, environ={ENABLED_ENV: "1", DETACHED_MINUTES_ENV: "45"})
     assert app.state.native_hitl.wait_seconds == {"background": 600, "interactive": 86400, "detached": 2700}
-    assert hitl_settings({ENABLED_ENV: "1"})[3] == 1800
+    assert hitl_settings({ENABLED_ENV: "1"})[3] == 86400
     assert hitl_settings({ENABLED_ENV: "1", DETACHED_MINUTES_ENV: "45"})[3] == 2700
     assert hitl_settings({ENABLED_ENV: "1", DETACHED_MINUTES_ENV: "100000"})[3] == 6_000_000  # the relay's bound
     for value in ("0", "-1", "1.5", "100001", "35791395"):

@@ -28,7 +28,7 @@ READY = {"FA_ENABLE_SRE": "1", "FA_CONNECTOR_ARM_CLIENT_ID": ARM, "FA_ALERT_AUDI
          "FA_ALERT_AZNS_OID": AZNS_OID}
 ALERT_API = {"FA_ALERT_INGRESS": "1", "FA_ALERT_AUDIENCE": AUDIENCE, "FA_ALERT_AZNS_OID": AZNS_OID,
              "FA_ALERT_RESULT_NOTICE": "1", "FA_ALERT_RETRY_BACKOFF_MAX_SECONDS": "3900",
-             "FA_ALERT_VERIFY_WINDOW_MINUTES": "30", "FA_NATIVE_HITL_DETACHED_EXECUTOR": "1"}
+             "FA_NATIVE_HITL_DETACHED_EXECUTOR": "1"}
 
 
 @pytest.fixture(scope="module")
@@ -159,13 +159,12 @@ def test_teams_and_sre_together_keep_both_groups_of_settings(sre):
 
 def test_the_api_accepts_the_settings(sre):
     sys.path.insert(0, str(ROOT / "src" / "fa-shared-context-poc"))
-    from shared_context.native_alert_watch import alert_verify_settings
     from shared_context.native_alerts import alert_ingress_settings
     from shared_context.native_detached_executor import executor_enabled
     environment = sys.modules["profile"].build(values(**READY))["api_environment"]
     settings = alert_ingress_settings(environment)
     assert (settings.audience, settings.azns_oid, settings.retry_cap_seconds) == (AUDIENCE, AZNS_OID, 3900)
-    assert alert_verify_settings(environment).window_minutes == 30 and executor_enabled(environment)
+    assert executor_enabled(environment)
 
 
 @pytest.mark.parametrize("change,name", [({"FA_CONNECTOR_ARM_CLIENT_ID": ""}, "FA_CONNECTOR_ARM_CLIENT_ID"),

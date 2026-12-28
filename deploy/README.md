@@ -109,7 +109,7 @@ python -X utf8 deploy/stage/ci_deploy.py --config $cfg follow $api $hosted
   - 各 Agent 的 connector 關閉設定（`team_connector_narrowing.py`）
   - Teams 聊天和 FA 對話的對照
 - <a id="dev-webiq-env-removal"></a>**2026-10-22 起的一次性步驟（WebIQ 只剩 toolbox）**：`dev.json` 不再有
-  `FA_CAPABILITY_SECRET_WEBIQ_API_KEY`，但 live 的 `ca-fa-behavior-poc` 還掛著它，`ci_deploy` 沒有「退場 ENV」的機制。
+  `FA_CAPABILITY_SECRET_WEBIQ_API_KEY`，但 live 的 `ca-fa-behavior-poc` 還掛著它，`ci_deploy` 不會自己拿掉它（2026-12-27 起，沒有程式再讀、值也不用保留的名稱可以列進 `RETIRED_ENV`）。
   2026-10-22 起 `guard` 就會停在 `deployed ENV ['FA_CAPABILITY_SECRET_WEBIQ_API_KEY'] is not in the deployment profile`
   （在 `build`／`sync` 之前，什麼都沒發布；之前要到 `api` 才停，`sync` 已經發布 Hosted 新版本，留下半套）。
   **下一次 dev 部署之前**（每一步都要批准）：

@@ -5672,7 +5672,8 @@ function hitlCanDecide(value,target=null){
 }
 function hitlTime(value){return new Date(value).toLocaleString("zh-TW",{timeZone:"Asia/Taipei",hour12:false})+"（台灣時間）"}
 function hitlShortTime(value){
-  return new Date(value).toLocaleTimeString("zh-TW",{timeZone:"Asia/Taipei",hour12:false,hour:"2-digit",minute:"2-digit"});
+  return new Date(value).toLocaleString("zh-TW",{timeZone:"Asia/Taipei",hour12:false,month:"2-digit",day:"2-digit",
+    hour:"2-digit",minute:"2-digit"});
 }
 // With any arguments, these programs can run any other command, so their name alone is not a scope.
 // Matched after dropping the folder, case, a Windows extension and a version suffix (python3.12.exe -> python).

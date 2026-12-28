@@ -18,6 +18,17 @@ spec = importlib.util.spec_from_file_location("fa_teams_relay_main_notify", SOUR
 relay_main = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(relay_main)
 
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """Card deadlines read ``UNTIL`` with their minutes left; the real one is in ``test_a_card_says_the_day...``."""
+    real = relay_main.until
+    monkeypatch.setattr(relay_main, "until", UNTIL.format)
+    return real
+
+
+UNTIL = "台北時間 12-28 09:0{}"
+
 CLIENT_ID = "0e0e0e0e-0000-4000-8000-0000000000cc"
 CALLER = "0e0e0e0e-0000-4000-8000-0000000000ee"
 OTHER = "0e0e0e0e-0000-4000-8000-0000000000ff"
@@ -199,10 +210,10 @@ def test_the_card_notice_is_the_relays_fixed_template(relay):
     assert shown(chat.teams.sent[0]) == (
         "助理有 4 步在等你批准。\n\n"
         f"1. {UNSAID}\n工具：shell\n目標：/srv/fa/files\n參數\ncommand：rm 舊檔.txt\n"
-        "約剩 9 分鐘。請按下面的「允許」或「拒絕」；按鈕沒出現時，請到工作台處理。\n\n"
+        "台北時間 12-28 09:09 前有效。請按下面的「允許」或「拒絕」；按鈕沒出現時，請到工作台處理。\n\n"
         f"2. 目的：{WHY['purpose']}\n原因：{WHY['reason']}\n"
         "工具：mcp_github_create_issue\n目標：github:fa/ops\n參數\nlabels[0]：ops\ntitle：週報\n"
-        "約剩 8 分鐘。請按下面的「允許」或「拒絕」；按鈕沒出現時，請到工作台處理。\n\n"
+        "台北時間 12-28 09:08 前有效。請按下面的「允許」或「拒絕」；按鈕沒出現時，請到工作台處理。\n\n"
         "另外 2 步放不進這則訊息，請到工作台處理。\n\n"
         "也可以到工作台處理：https://workbench.example.test/")
 
@@ -432,7 +443,7 @@ def test_each_card_gets_its_own_button_message_after_the_full_text(relay, mode, 
         assert [(action["title"], action["data"]) for action in content["actions"]] == [
             (title, {**data, relay_main.SHOWN_KEY: {"subject": name}}) for title, data in pressed]
         assert [text for *_, text in runs(content)] == [
-            f"{index}. 工具：{card['tool']}（約剩 {card['minutes_left']} 分鐘）"]
+            f"{index}. 工具：{card['tool']}（{UNTIL.format(card['minutes_left'])} 前有效）"]
         # Nothing in the text gives the code, so neither does the pressed card.
         press = relay_main.button(SimpleNamespace(type="message", name=None, text=None, value=content["actions"][0]["data"]))
         assert [texts(card.content)[0] for card in (press.working(), press.again(mode), press.done("allowed"))] == [
@@ -462,7 +473,7 @@ def test_a_tool_name_can_neither_add_markdown_nor_fake_a_line_on_the_card(relay)
     assert chat.invoke({**NOTICE, "cards": [card]}).json() == {"state": "sent"}
     content = adaptive(chat.teams.sent[1])
     assert {(block, run) for block, run, _ in runs(content)} == {("RichTextBlock", "TextRun")}
-    assert runs(content)[0][2] == "1. 工具：[看這裡](https://evil.example.test/)**急**\\u000a2. 工具：safe\\u202e（約剩 9 分鐘）"
+    assert runs(content)[0][2] == "1. 工具：[看這裡](https://evil.example.test/)**急**\\u000a2. 工具：safe\\u202e（台北時間 12-28 09:09 前有效）"
 
 
 @pytest.mark.usefixtures("text_form")
@@ -548,7 +559,7 @@ def test_a_line_or_paragraph_separator_in_a_tool_name_is_escaped(relay):
     assert chat.invoke({**NOTICE, "cards": [card]}).json() == {"state": "sent"}
     text, buttons = chat.teams.sent
     assert "shell\\u20282. 工具：safe\\u2029" in text.text and "\u2028" not in text.text
-    assert runs(adaptive(buttons))[0][2] == "1. 工具：shell\\u20282. 工具：safe\\u2029（約剩 9 分鐘）"
+    assert runs(adaptive(buttons))[0][2] == "1. 工具：shell\\u20282. 工具：safe\\u2029（台北時間 12-28 09:09 前有效）"
 
 
 # Neal 2026-12-24: a card that fits goes as one message, the step in full with its buttons, and no text.
@@ -575,7 +586,7 @@ def test_a_card_is_one_message_with_every_argument_on_its_own_line_and_the_exact
     assert chat.invoke({**NOTICE, "cards": [ARM]}).json() == {"state": "sent"}
     [message] = chat.teams.sent
     content = adaptive(message)
-    assert message.text is None and message.summary == "助理想執行 1 個動作，等你批准（約剩 9 分鐘）"
+    assert message.text is None and message.summary == "助理想執行 1 個動作，等你批准（台北時間 12-28 09:09 前有效）"
     assert texts(content) == [
         message.summary, UNSAID, "工具：" + ARM["tool"], "目標：/srv/fa/files", "參數（request）", "actionName：start", "force：true",
         "resourceSegments[0].resourceName：vm-1", "resourceSegments[0].resourceType：virtualMachines",
@@ -627,8 +638,8 @@ def test_several_cards_are_numbered_and_the_last_one_counts_the_rest(relay):
     body = changed({**NOTICE, "cards": [CARD, OTHER_CARD], "more": 2}, ["workbench_url"], DROP)
     assert chat.invoke(body).json() == {"state": "sent"}
     first, second = [texts(adaptive(message)) for message in chat.teams.sent]
-    assert first[0] == "助理想執行 2 個動作，等你批准：第 1 個（約剩 9 分鐘）"
-    assert second[0] == "助理想執行 2 個動作，等你批准：第 2 個（約剩 8 分鐘）"
+    assert first[0] == "助理想執行 2 個動作，等你批准：第 1 個（台北時間 12-28 09:09 前有效）"
+    assert second[0] == "助理想執行 2 個動作，等你批准：第 2 個（台北時間 12-28 09:08 前有效）"
     assert first[-1] == "也可以到工作台處理。"
     assert second[-2:] == ["也可以到工作台處理。", "另外 2 步放不進這則訊息，請到工作台處理。"]
 
@@ -875,3 +886,13 @@ def test_a_result_with_steps_too_long_for_any_form_is_refused_before_anything_is
     chat = relay()
     assert chat.invoke({**CLOSED, "text": "字" * 12_001}).status_code == 422
     assert chat.teams.continuations == []
+
+
+def test_a_card_says_the_day_and_the_time_it_ends(clock):
+    from datetime import datetime, timedelta, timezone
+
+    def ends():
+        at = datetime.now(timezone(timedelta(hours=8))) + timedelta(days=1)
+        return "台北時間 " + at.strftime("%m-%d %H:%M")
+    before, said = ends(), clock(1440)
+    assert said in {before, ends()}

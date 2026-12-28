@@ -165,7 +165,7 @@ def hitl_settings(environ=None):
     environ = os.environ if environ is None else environ
     enabled = environ.get(ENABLED_ENV, "")
     if enabled in {"", "0"}:
-        return False, 600, 86400, 1800
+        return False, 600, 86400, 86400
     if enabled != "1":
         raise ValueError("FA_NATIVE_HITL_ENABLED must be absent, 0 or 1")
 
@@ -175,7 +175,7 @@ def hitl_settings(environ=None):
             raise ValueError(name + " must be a positive integer")
         return int(value)
     return (True, number(TTL_ENV, "600"), number(INTERACTIVE_TTL_ENV, "86400"),
-            60 * number(DETACHED_MINUTES_ENV, "30", 100_000))  # the Teams relay shows at most 100,000 minutes left
+            60 * number(DETACHED_MINUTES_ENV, "1440", 100_000))  # the Teams relay shows at most 100,000 minutes left
 
 
 # ADR-0020: the Hosted turn waiting on a background approval card reports it after 60 s; the API's own route is in

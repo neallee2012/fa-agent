@@ -16,6 +16,7 @@ The result text never goes into a log line or into a row.
 import hashlib
 import logging
 import os
+import threading
 from datetime import datetime, timedelta, timezone
 from typing import Literal
 
@@ -32,7 +33,7 @@ from .behavior_native_turn_wire import NATIVE_MODEL_OUTPUT_LIMIT, NativeRead, co
 from .behavior_team_registry import resolve_agent_scope
 from .behavior_wire import WireModel
 from .errors import Problem
-from .native_alert_watch import LINES, alert_facts, alert_verify_settings
+from .native_alert_watch import LINES, alert_facts
 from .native_card_notice import RELAY_BUDGET, CardNotices, NotifyRelayClient, owner_reference, workbench_url
 from .native_continuation_wire import MAX_AUTOMATIC_CONTINUATIONS
 from .native_hitl_wire import (
@@ -41,22 +42,23 @@ from .native_hitl_wire import (
 )
 from .native_hitl_attention import turn_ahead
 from .native_result_notice import (
-    ALERT_RESULT_NOTICE_ENV, ALERT_WORKBENCH, EXECUTOR_HEADING, ResultNotices, alert_text, close_out_message,
-    facts_text, refused_message, result_root, result_text, routine_text, undone_first, work_heading,
+    ALERT_RESULT_NOTICE_ENV, ALERT_WORKBENCH, EXECUTOR_HEADING, ResultNotices, alert_text, facts_text,
+    refused_message, result_root, result_text, routine_text, undone_first, work_heading,
 )
 from .native_teams_reach import NOTIFY_RELAYS_ENV, TeamsReach, notify_relays, reach_key
 from .native_responses_wire import NATIVE_RESPONSES_PROFILE
 from .native_teams_relay import (
-    CHAT_PARTITION, TERMINAL, TEXT, Chat, RelayStep, ended_reply, follow_chat, relay_step, teams_relay_agents,
+    CHAT_PARTITION, TERMINAL, TEXT, Chat, ended_reply, follow_chat, teams_relay_agents,
 )
 
 # A workbench "allow by rule" is the owner's allow too.
 ALLOWED = frozenset({"allow_once", "allow_rule"})
-# How long an ended routine run waits while nothing works on it: its continuation never starts, or a read keeps failing.
+# How long an ended turn waits while nothing works on it: its continuation never starts, or a read keeps failing.
 # Hosted retries that handoff for about 1.9 h (``NativeTurnRuntime._notification_retry``), then only after a VM restart.
 HANDOFF_LIMIT = timedelta(hours=3)
-# Checks further apart than this start that wait again: nobody looked in between. A slow tick takes about two minutes.
-CHECK_GAP = timedelta(minutes=5)
+# Checks further apart than this start that wait again: nobody looked in between. An alert whose reads fail is checked
+# as rarely as its retry cap (stage: 65 minutes). shortcut: a cap over two hours never reaches the limit; none is set.
+CHECK_GAP = timedelta(hours=2)
 log = logging.getLogger(__name__)
 
 
@@ -66,21 +68,12 @@ class ResultNoticeReply(WireModel):
         default=None, exclude_if=lambda value: value is None)
 
 
-class RelayDone(RelayStep):
-    """An action a result says was carried out, or may have been (``uncertain``)."""
-
-    uncertain: bool = Field(default=False, exclude_if=lambda value: not value)
-
-
 class RelayResult(WireModel):
-    """The ``invocations`` body: the API's words for the result, which the relay sends as they are, then ``steps`` (an
-    alert's close-out), which it shows as an approval card does, under the text's last paragraph as their heading."""
+    """The ``invocations`` body: the API's words for the result, which the relay sends as they are."""
 
     kind: Literal["result"] = "result"
     reference: dict[str, JsonValue]
     text: str
-    steps: tuple[RelayDone, ...] | None = Field(default=None, exclude_if=lambda value: value is None)
-    workbench_url: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def _partition(principal):
@@ -94,7 +87,7 @@ def _same_agent(notice, turn):
 
 
 def message_id(kind, *parts):
-    """The ``ResultNotice`` RID of an alert message that is no turn's result (``facts``, ``close``): ``<kind>-`` + hex,
+    """The ``ResultNotice`` RID of an alert message that is no turn's result (``facts``, ``work``): ``<kind>-`` + hex,
     an ``Identifier`` no turn RID (64 hex, or ``resume-``/``tr-`` + hex) ever equals."""
     return kind + "-" + hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:63 - len(kind)]
 
@@ -134,9 +127,10 @@ class ResultEvents:
         # The alert routes are installed before the HITL service, so the alert path looks it up when it reads cards.
         self.hitl_of = hitl_of or (lambda: None)
         self.relays, self.sender, self.workbench = relays or {}, sender, workbench
-        # Routine run -> (since when nothing has worked on it, last checked) (``HANDOFF_LIMIT``).
+        # Ended turn -> (since when nothing has worked on it, last checked) (``HANDOFF_LIMIT``).
         # shortcut: in memory, so an API restart starts the wait again; persist it if restarts come closer than the limit.
         self._stuck = {}
+        self._stuck_lock = threading.Lock()  # the routine clock and the executor's own thread both ask
         # ``NativeRoutineService.outlook`` where the routine clock runs: what ``routine_text`` adds to a run not done.
         self.outlook = lambda ended, occurrence: {}
 
@@ -266,16 +260,9 @@ class ResultEvents:
                                      reference["conversation"]["id"])
             follow_chat(chat, receipt.conversation_id, self.clock().timestamp())
 
-    def reaches(self, agent_id):
-        """Whether ``_send_text`` has somewhere to send: the Agent's notify relay and the owner's chat with it."""
-        relay = self.relays.get(agent_id)
-        return relay is not None and owner_reference(
-            self.hitl_of(), self.records, self.turns(agent_id)[1], relay, agent_id) is not None
-
     def _send_text(self, rid, agent_id, compose, label, about=None):
-        """``compose(gateway, owner)``'s message to the owner's chat once under its own ``ResultNotice`` row ``rid``: the
-        ``RelayResult`` fields, then those an older relay takes when it refuses them. Claimed, leased and settled as
-        ``_send`` does, with no ended turn to read; composed only while the row is not
+        """``compose(gateway, owner)``'s text to the owner's chat once under its own ``ResultNotice`` row ``rid``.
+        Claimed, leased and settled as ``_send`` does, with no ended turn to read; composed only while the row is not
         settled; once sent, the chat follows turn ``about``. True once nothing more is owed (sent, given up, or no notify relay
         for the Agent); False leaves it to the next call. Never raises."""
         relay = self.relays.get(agent_id)
@@ -292,10 +279,10 @@ class ResultEvents:
             if existing is not None and existing.state in {"sent", "gave_up"}:
                 return True
             # Composed before the claim: reads it makes never spend the lease the send needs (``RELAY_BUDGET``).
-            forms = compose(gateway, owner)
+            text = compose(gateway, owner)
             notice, attempt = notices.claim(rid, self.clock(), (agent_id, relay.relay_oid))
             if attempt:
-                self._wake(notices, partition, gateway, owner, rid, attempt, forms, label, about)
+                self._wake(notices, partition, gateway, owner, rid, attempt, text, label, about)
                 notice, _ = notices.load(rid)
             return notice.state in {"sent", "gave_up"}
         except Problem as error:
@@ -304,8 +291,8 @@ class ResultEvents:
             log.warning("%s_UNSETTLED code=%s", label, type(error).__name__)
         return False
 
-    def _wake(self, notices, partition, gateway, owner, rid, attempt, forms, label, about):
-        """Claim ``attempt``'s send of ``forms``: settled on the relay's answer as in ``_send``."""
+    def _wake(self, notices, partition, gateway, owner, rid, attempt, text, label, about):
+        """Claim ``attempt``'s send of ``text``: settled on the relay's answer as in ``_send``."""
         notice = notices.current(rid, attempt, self.clock(), RELAY_BUDGET)
         if notice is None:
             log.warning("%s_LEASE_SPENT attempt=%d", label, attempt)
@@ -320,10 +307,8 @@ class ResultEvents:
         if notices.current(rid, attempt, self.clock(), RELAY_BUDGET) is None:
             log.warning("%s_LEASE_SPENT attempt=%d", label, attempt)
             return
-        body, *words = (RelayResult(reference=reference, **form) for form in forms)
-        older = {"older": lambda: words[0] if notices.current(
-            rid, attempt, self.clock(), RELAY_BUDGET) is not None else None} if words else {}
-        state = self.sender.send(relay.invocations_url, body, token, label=label + "_RELAY", **older)
+        state = self.sender.send(relay.invocations_url, RelayResult(reference=reference, text=text), token,
+                                 label=label + "_RELAY")
         log.warning("%s_WOKE agent_id=%s attempt=%d state=%s", label, notice.agent_id, attempt, state)
         if state == "sent":
             if notices.settle(rid, attempt, self.clock(), shape="full") and about is not None:
@@ -339,9 +324,9 @@ class ResultEvents:
     def facts(self, intent, agent_id, original):
         """ADR-0023 「告警事實訊息」: what fired, sent once per alert before its turn's result; True once settled.
         ``original``: the alert turn's receipt as sent."""
-        return self._send_text(message_id("facts", intent.request_id), agent_id, lambda gateway, owner: [{
-            "text": self._facts(gateway, owner, alert_facts(intent.trigger_data), original,
-                                intent.trigger_data.get("unopened_since_last_turn"))}], "FA_ALERT_FACTS")
+        return self._send_text(message_id("facts", intent.request_id), agent_id, lambda gateway, owner: self._facts(
+            gateway, owner, alert_facts(intent.trigger_data), original,
+            intent.trigger_data.get("unopened_since_last_turn")), "FA_ALERT_FACTS")
 
     def _facts(self, gateway, owner, essentials, original, waiting):
         """The facts text, naming the open card (question, approval or Connect) of another live turn in the same Hosted
@@ -361,36 +346,46 @@ class ResultEvents:
         """ADR-0028: an alert refused before its first send, in a way every resend would meet, ends and says so once;
         True once settled."""
         return self._send_text(message_id("refused", intent.request_id), agent_id,
-                               lambda *_: [{"text": refused_message(alert_facts(intent.trigger_data),
-                                                                    self.workbench)}], "FA_ALERT_REFUSED")
+                               lambda *_: refused_message(alert_facts(intent.trigger_data), self.workbench),
+                               "FA_ALERT_REFUSED")
 
-    def close_out(self, watch, agent_id, ran):
-        """ADR-0023 「結案通知」 of a watch no turn's result closed, once per watch and closing state. ``ran()``: its
-        cards that ran or may have (``NativeAlertService._ran``), each shown in full. Without them (none ran, a card that
-        cannot be read, an older relay) the message says ``watch.action``."""
+    def _overdue(self, rid):
+        """Whether the ended turn ``rid`` has waited ``HANDOFF_LIMIT`` with nothing working on it. A turn no longer asked
+        about is forgotten."""
+        now = self.clock()
+        with self._stuck_lock:
+            self._stuck = {key: at for key, at in self._stuck.items() if now - at[1] <= CHECK_GAP}
+            since = self._stuck.get(rid, (now, now))[0]
+            self._stuck[rid] = (since, now)
+        return now - since >= HANDOFF_LIMIT
 
-        def forms(*_):
-            try:
-                steps = tuple(relay_step(command, RelayDone, uncertain=unsure) for command, unsure in ran())
-            except Exception as error:  # the words beat losing the close-out to one unreadable card
-                code = error.body["error"]["code"] if isinstance(error, Problem) else type(error).__name__
-                log.warning("FA_ALERT_CLOSE_OUT_STEPS_UNREAD code=%s", code)
-                steps = ()
-            words = {"text": close_out_message(watch, self.workbench)}
-            return [{"text": close_out_message(watch, self.workbench, stepped=True), "steps": steps,
-                     "workbench_url": self.workbench}, words] if steps else [words]
-
-        return self._send_text(message_id("close", watch.fix_rid, watch.state), agent_id, forms, "FA_ALERT_CLOSE_OUT",
-                               watch.fix_rid)
+    def _last(self, gateway, owner, receipt):
+        """The ended turn ``receipt``'s last receipt, its own or a continuation's; None while a continuation owns it. One
+        that never starts, or cannot be read, for ``HANDOFF_LIMIT`` leaves the root's own ``unknown`` as the end."""
+        overdue = self._overdue(receipt.request_id)
+        try:
+            last = _outcome(gateway, owner, receipt)
+        except Exception:
+            if not overdue:
+                raise
+            last = None
+        if last is not None and last.status not in TERMINAL:
+            with self._stuck_lock:
+                self._stuck[receipt.request_id] = (self.clock(),) * 2
+            return None
+        if last is None and overdue:
+            log.warning("FA_TURN_HANDOFF_LOST rid=%s", receipt.request_id[:8])
+            return receipt
+        return last
 
     def executor_result(self, rid, agent_id, ran=False):
         """ADR-0028 step 2 (Neal 2026-12-11): the reply of an allowed detached card's executor turn ``rid`` to the
-        owner's chat once, under that turn's own row. A turn not ended yet, or a send not settled, is left to the next
-        call. ``ran``: its card's fate is ``executed``. Never raises."""
+        owner's chat once, under that turn's own row. True once nothing more is owed; a turn not ended yet, or a send
+        not settled, is left to the next call. ``ran``: its card's fate is ``executed``. Never raises."""
         label = "FA_DETACHED_RESULT"
         relay = self.relays.get(agent_id)
         if relay is None:
-            return
+            return True
         try:
             gateway, owner = self.turns(agent_id)
             partition = _partition(owner)
@@ -398,18 +393,18 @@ class ResultEvents:
             existing, _ = notices.load(rid)
             if existing is not None and existing.agent_id != agent_id:
                 log.warning("%s_SCOPE agent_id=%s", label, agent_id)
-                return
+                return True
             if existing is not None and existing.state in {"sent", "gave_up"}:
-                return
+                return True
             try:
                 receipt, _ = gateway.read(owner, NativeRead(request_id=rid))
             except Problem as error:
                 if error.body["error"]["code"] != "NATIVE_RID_MISSING":
                     raise
-                return
-            last = _outcome(gateway, owner, receipt) if receipt.status in TERMINAL else None
-            if last is None or last.status not in TERMINAL:
-                return
+                return False
+            last = self._last(gateway, owner, receipt) if receipt.status in TERMINAL else None
+            if last is None:
+                return False
             _, attempt = notices.claim(rid, self.clock(), (agent_id, relay.relay_oid))
             if attempt:
                 turn = NativeHitlTurn(agent_id=agent_id, conversation_id=last.conversation_id,
@@ -422,15 +417,15 @@ class ResultEvents:
             log.warning("%s_UNSETTLED code=%s", label, error.body["error"]["code"])
         except Exception as error:  # the type only: an error's text could quote the reply
             log.warning("%s_UNSETTLED code=%s", label, type(error).__name__)
+        return False
 
     def _give_up(self, notices, root, attempt, reason, label="FA_RESULT_NOTICE"):
         if notices.settle(root, attempt, self.clock(), reason=reason):
             log.warning("%s_GAVE_UP attempt=%d reason=%s", label, attempt, reason)
 
     def last(self, receipt):
-        """The ended turn ``receipt``'s last receipt, its own or a continuation's; None while a continuation owns it."""
-        last = _outcome(*self.turns(receipt.agent_id), receipt)
-        return last if last is not None and last.status in TERMINAL else None
+        """``_last`` with the Agent's own gateway."""
+        return self._last(*self.turns(receipt.agent_id), receipt)
 
     def summary(self, agent_id, rid):
         """What turn ``rid`` said of its work as it ended (ADR-0029); "" when it did not."""
@@ -451,7 +446,7 @@ class ResultEvents:
         turn whose conversation the chat then follows."""
         said = LINES.join(filter(None, (work_heading(work.essentials), text,
                                         ALERT_WORKBENCH + self.workbench if self.workbench else "")))
-        return self._send_text(message_id("work", work.work_id, name), work.agent_id, lambda *_: [{"text": said}],
+        return self._send_text(message_id("work", work.work_id, name), work.agent_id, lambda *_: said,
                                "FA_ALERT_WORK", about)
 
     def cards(self, receipt):
@@ -489,44 +484,21 @@ class ResultEvents:
             return False
 
     def routine_ended(self, receipt, *, send=True):
-        """A scheduled turn has a final receipt: ``_root_ended``. Its wait ends: after ``HANDOFF_LIMIT`` with nothing
-        running the root's own ``unknown`` is the result, and a run whose row still cannot be read is done unsent.
-        A run with nothing new and no approval card sends nothing: its reply stays in its conversation."""
-        rid, label, now = receipt.request_id, "FA_ROUTINE_RESULT_NOTICE", self.clock()
-        since, checked = self._stuck.get(rid, (now, now))
-        if now - checked > CHECK_GAP:
-            since = now
-        self._stuck[rid] = (since, now)
-        overdue = now - since >= HANDOFF_LIMIT
-
-        def outcome(gateway, owner, receipt):
-            try:
-                last = _outcome(gateway, owner, receipt)
-            except Exception:
-                if not overdue:
-                    raise
-                last = None
-            if last is None and overdue:
-                log.warning("%s_HANDOFF_LOST rid=%s", label, rid[:8])
-                return receipt
-            if last is not None and last.status not in TERMINAL:
-                self._stuck[rid] = (now, now)
-            return last
-
+        """A scheduled turn has a final receipt: ``_root_ended``. After ``HANDOFF_LIMIT`` a run whose row still cannot be
+        read is done unsent. A run with nothing new and no approval card sends nothing: its reply stays in its
+        conversation."""
+        rid, label = receipt.request_id, "FA_ROUTINE_RESULT_NOTICE"
+        overdue = self._overdue(rid)
         try:
-            done = self._root_ended(rid, receipt, lambda ended, reply: self._routine_text(
-                receipt.routine.occurrence, receipt.command.content, ended, reply), label, send=send,
-                outcome=outcome, unsent=self._quiet)
+            return self._root_ended(rid, receipt, lambda ended, reply: self._routine_text(
+                receipt.routine.occurrence, receipt.command.content, ended, reply), label, send=send, unsent=self._quiet)
         except Exception as error:
             if not overdue:
                 raise
             log.warning("%s_DROPPED rid=%s code=%s", label, rid[:8], type(error).__name__)
-            done = True
-        if done:
-            self._stuck.pop(rid, None)
-        return done
+            return True
 
-    def _root_ended(self, rid, receipt, compose, label, *, send=True, outcome=_outcome, unsent=lambda ended: False):
+    def _root_ended(self, rid, receipt, compose, label, *, send=True, unsent=lambda ended: False):
         """The root turn ``rid`` of a clock-driven event has a final receipt: True once nothing more is owed to Teams
         (no notify relay, or the turn's row is ``sent`` or ``gave_up``); False asks for the clock's next tick.
         ``send=False`` only reads the row. A card of the same turn shares it. A root Hosted handed to a continuation is
@@ -545,8 +517,8 @@ class ResultEvents:
             return True
         if not send:
             return existing is not None and existing.state in {"sent", "gave_up"}
-        last = outcome(gateway, owner, receipt)
-        if last is None or last.status not in TERMINAL:
+        last = self._last(gateway, owner, receipt)
+        if last is None:
             return False
         if existing is None and unsent(last):
             log.warning("%s_UNSENT rid=%s reason=nothing_new", label, rid[:8])
@@ -579,10 +551,7 @@ def install_alert_result_notice(service, app, composition, *, environ=None, reco
     """``FA_ALERT_RESULT_NOTICE=1`` (default off, API only): an alert turn's end sends its result to the owner's Teams
     chat through the Agent's notify relay. Off, or no notify relay registered, ``service.result_notice`` stays None."""
     environ = os.environ if environ is None else environ
-    verify = alert_verify_settings(environ)
     if not _switch(ALERT_RESULT_NOTICE_ENV, environ):
-        if verify is not None:
-            raise ValueError("FA_ALERT_VERIFY_WINDOW_MINUTES requires " + ALERT_RESULT_NOTICE_ENV + "=1")
         return
     if card_notice_enabled(environ) and not result_notice_enabled(environ):
         # A Teams allow of a card would carry the result inline with no row to mark it, so this would send it again.
@@ -602,7 +571,6 @@ def install_alert_result_notice(service, app, composition, *, environ=None, reco
         None, records, turns or _turns(composition), clock or (lambda: datetime.now(timezone.utc)), relays=relays,
         sender=NotifyRelayClient(credential, relay_transport), workbench=workbench_url(environ),
         hitl_of=lambda: getattr(app.state, "native_hitl", None))
-    service.verify = verify
 
 
 def install_result_notice_routes(app, composition, *, environ=None, records=None, credential=None,

@@ -35,7 +35,7 @@ def test_a_detached_card_is_announced_once_at_creation_with_its_full_arguments(n
     pid = card["pending_id"]
     [body] = sent_bodies(c)
     assert body["cards"] == [{"code": approval_code(pid), "tool": "shell", "target": "助理的電腦",
-                              "arguments": first.action.arguments, "minutes_left": 30}]
+                              "arguments": first.action.arguments, "minutes_left": 1440}]
     assert stored(c, pid).model_dump(include={"state", "shown", "attempts"}) == {
         "state": "sent", "shown": True, "attempts": 1}
     # The model asks the same action again in its turn, the Hosted resends the same create, the turn ends: one notice.
@@ -95,7 +95,7 @@ def test_the_card_is_refused_before_it_exists_exactly_when_its_notice_would_not_
     def size(n):
         action = asked(n).action
         return notice_size([NoticeCard(code="000000", tool=action.tool, target="助理的電腦", explanation=explanation,
-                                       arguments=action.arguments, minutes_left=30)], 0, None)
+                                       arguments=action.arguments, minutes_left=1440)], 0, None)
 
     exact = 10_000 + (NOTICE_BYTES - size(10_000)) // 2
     assert size(exact) == NOTICE_BYTES

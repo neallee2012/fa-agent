@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Real-case score for one FA assistant: send the cases through the FA API, then judge the tool calls and the replies.
 
+  agent_cases.py memory-off --project ENDPOINT --agent-name NAME    route the assistant to a copy of its version without memory
+  agent_cases.py memory-on  --project ENDPOINT --agent-name NAME --version N    route it back to version N
   agent_cases.py send    --config C --agent ID --workspace W --out DIR [--repeat 1] [--case ID ...]   paid model turns
   agent_cases.py judge   --config C --workspace W --out DIR                                           read-only, free
   agent_cases.py foundry --project ENDPOINT --out DIR [--judge-model gpt-5.4-mini]                    paid judge calls; leaves one eval
 
 ``send`` notes each request ID in DIR/sent.jsonl before sending it, appends one line per run to DIR/runs.jsonl, and never
-sends a noted case again; it stops when a turn's cost is unknown. ``judge`` checks the tool calls the runtime recorded
+sends a noted case again; it stops when a turn's cost is unknown or a turn ran with long-term memory. ``judge`` checks the tool calls the runtime recorded
 (Log Analytics) and rewrites DIR/verdicts.jsonl. ``foundry`` then has Foundry Evaluation's per-case rubric (preview) judge the
 replies and prints the score: a run passes when both agree. DIR holds raw replies and tool results: keep it outside the
 repository. See README.md.
@@ -22,12 +24,14 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "src" / "fa-shared-context-poc"))
 
 URL = re.compile(r"https?://[^\s<>()\[\]\"'`，。；、）」]+")
 TURN_SECONDS = 300
+MEMORY_OFF = {"not_configured", "disabled"}  # why the receipt says a memory part is absent when no store is set
 CANCEL_SECONDS = 60
 
 
@@ -122,6 +126,25 @@ def settled(client, token, receipt, seconds):
     return receipt
 
 
+def memory(receipt):
+    """What the receipt says about each long-term memory: why it is absent, or its state when it was used."""
+    return {part.name: part.reason or part.state for part in receipt.observed_assembly.parts
+            if part.name in ("private_memory", "team_memory")}
+
+
+def ran_with_memory(turn):
+    """A completed turn must be shown to have had no memory; any other turn counts only when it did have some."""
+    found = turn.get("memory") or {}
+    if turn["status"] == "completed":
+        return not (len(found) == 2 and set(found.values()) <= MEMORY_OFF)
+    return not set(found.values()) <= MEMORY_OFF | {"not_reached"}
+
+
+def warn_of_memory(runs):
+    if count := sum(any(ran_with_memory(turn) for turn in run["turns"]) for run in runs):
+        print(f"WARNING: {count} of {len(runs)} runs had long-term memory or no record of it; do not compare builds with them")
+
+
 def one_turn(client, token, request_id, content, conversation, model):
     """(conversation, turn). ``usage`` is None when the cost is unknown, e.g. the answer to the submit was lost."""
     from shared_context.behavior_assistant_wire import InstructionSubmit
@@ -151,7 +174,7 @@ def one_turn(client, token, request_id, content, conversation, model):
         "request_id": request_id, "status": receipt.status if receipt and not failure else "unknown",
         "failure": failure or (receipt.failure_code if receipt else None), "reply": text,
         "usage": [item.model_dump(mode="json") for item in receipt.usage.usage] if ended else None,
-        "tools_started": tools, "seconds": round(time.monotonic() - began, 1)}
+        "memory": memory(receipt) if receipt else None, "tools_started": tools, "seconds": round(time.monotonic() - began, 1)}
 
 
 def list_price(turns, price_in, price_out):
@@ -170,6 +193,8 @@ def send(args):
     if any((run["build"], run["agent"], run["agent_version"], run["model"])
            != (args.build, args.agent, version, args.model) for run in done):
         raise SystemExit("--out already holds runs of another build, assistant, version or model; use another directory")
+    if any(ran_with_memory(turn) for run in done for turn in run["turns"]):
+        raise SystemExit("--out holds runs with long-term memory on; use another directory")
     spent = sum(run["list_usd"] for run in done)
     for attempt in range(1, args.repeat + 1):
         for raw in load_cases(args.case):
@@ -210,6 +235,9 @@ def send(args):
                   f"USD {cost:.3f} (sum {spent:.2f})", flush=True)
             if turns[-1]["usage"] is None:
                 raise SystemExit(f"stopped: the cost of {turns[-1]['request_id']} is unknown; read its receipt first")
+            if used := [turn["memory"] for turn in turns if ran_with_memory(turn)]:
+                raise SystemExit(f"stopped: this run had long-term memory ({used[0]}); see memory-off in README.md, "
+                                 "then use another directory")
 
 
 def recorded(args, runs):
@@ -249,6 +277,7 @@ def recorded(args, runs):
 
 def judge(args):
     runs, cases, results = rows(args.out / "runs.jsonl"), {case["id"]: case for case in load_cases()}, []
+    warn_of_memory(runs)
     found = recorded(args, runs)
     for run in runs:
         seen = found[run["conversation_id"]]
@@ -335,8 +364,9 @@ def foundry(args):
 
     cases = {case["id"]: case for case in load_cases(args.case)}
     judged = {(r["case"], r["attempt"]): r for r in rows(args.out / "verdicts.jsonl")}
-    items = [judge_item(cases[run["case"]], run, judged[run["case"], run["attempt"]]["tools"])
-             for run in rows(args.out / "runs.jsonl") if run["case"] in cases]
+    runs = [run for run in rows(args.out / "runs.jsonl") if run["case"] in cases]
+    warn_of_memory(runs)
+    items = [judge_item(cases[run["case"]], run, judged[run["case"], run["attempt"]]["tools"]) for run in runs]
     client = AIProjectClient(endpoint=args.project, credential=AzureCliCredential()).get_openai_client()
     fields = ("messages", "rubric_dimensions", "expected")
     evaluation = client.evals.create(
@@ -361,13 +391,60 @@ def foundry(args):
         raise SystemExit(f"{unscored} runs have no score; run foundry again")
 
 
+def without_memory(definition):
+    from shared_context.behavior_private_memory import EXTRACTION_MODEL_ENV, STORE_ENV
+
+    environment = {key: value for key, value in definition["environment_variables"].items()
+                   if key not in (STORE_ENV, EXTRACTION_MODEL_ENV)}
+    return {**definition, "environment_variables": environment}
+
+
+def switch_memory(foundry, name, back_to=None):
+    """Route ``name`` to a copy of its served version without the memory store, or back to version ``back_to``."""
+    from shared_context.behavior_agent_versions import (
+        METADATA_BUILD, definition_matches, definition_sha256, endpoint_version, route, sync_agent_version,
+    )
+
+    version = endpoint_version(foundry, name)
+    served = foundry.get_version(name, version)
+    bare = without_memory(served["definition"])
+    if (bare == served["definition"]) != (back_to is not None):
+        raise SystemExit(f"{name} version {version} already runs with memory {'on' if back_to else 'off'}; nothing changed")
+    if back_to:
+        wanted, source = back_to, foundry.get_version(name, back_to)["definition"]
+        if without_memory(source) == source or not definition_matches(bare, definition_sha256(without_memory(source))):
+            raise SystemExit(f"version {version} is not version {back_to} without memory; nothing changed")
+    else:
+        print(f"{name} serves version {version}; to go back: memory-on --version {version}", flush=True)
+        target = SimpleNamespace(agent_name=name, project_endpoint=foundry.endpoint, agent_id=served["agent_guid"],
+                                 agent_oid=served["instance_identity"]["principal_id"])
+        result = sync_agent_version(foundry, target, build=served["metadata"][METADATA_BUILD],
+                                    source=lambda: (bare, f"{name}:{version}"))
+        if result["state"] != "ok":
+            raise SystemExit(f"no memory-off version: {result}; the route is unchanged")
+        wanted = result["version"]
+        if endpoint_version(foundry, name) not in (version, wanted):  # the wait can last 15 minutes; @latest is already the copy
+            raise SystemExit("another version was published meanwhile; the route is unchanged")
+    route(foundry, name, wanted)
+    print(f"{name}: version {version} -> {wanted}")
+
+
+def memory_action(args):
+    from azure.identity import AzureCliCredential
+    from shared_context.behavior_agent_onboarding import ProjectAgentFoundry
+
+    switch_memory(ProjectAgentFoundry(args.project, AzureCliCredential()), args.agent_name, args.version)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("action", choices=("send", "judge", "foundry"))
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("action", choices=("memory-off", "memory-on", "send", "judge", "foundry"))
+    parser.add_argument("--out", type=Path)
     parser.add_argument("--build", default="unnamed", help="what is being scored, e.g. r81-6b4b189d")
     parser.add_argument("--config", help="the assistant's workbench config.json")
     parser.add_argument("--agent")
+    parser.add_argument("--agent-name", help="the assistant's Foundry agent name, for memory-off and memory-on")
+    parser.add_argument("--version", help="the version memory-on goes back to; memory-off prints it")
     parser.add_argument("--workspace", help="Log Analytics workspace (customer) ID of the environment")
     parser.add_argument("--subscription", help="Azure subscription of the environment")
     parser.add_argument("--model", default="gpt-6.1-sol")
@@ -379,6 +456,12 @@ def main():
     parser.add_argument("--project", help="Foundry project endpoint")
     parser.add_argument("--judge-model", default="gpt-5.4-mini")
     args = parser.parse_args()
+    if args.action.startswith("memory-"):
+        if not (args.project and args.agent_name) or (args.action == "memory-on") != bool(args.version):
+            parser.error("memory-off and memory-on need --project and --agent-name; only memory-on takes, and needs, --version")
+        return memory_action(args)
+    if args.out is None:
+        parser.error("--out is required")
     if args.out.resolve().is_relative_to(HERE.parents[1]):
         parser.error("--out holds raw replies and tool results; keep it outside the repository")
     args.out.mkdir(parents=True, exist_ok=True)

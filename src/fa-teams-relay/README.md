@@ -208,6 +208,7 @@ relay 送一張卡，畫法和上面的提問卡相同（`question_card`）：�
      每個是上面那張卡的欄位去掉 `code` 與 `minutes_left`，加上選填的 `uncertain`（不確定有沒有執行）；這種結果送成一張卡，見第 3 點最後。回覆與結果裡，粗體標記內側是標點、外側緊接文字或「¥」這類非 ASCII 符號時
      （`**9:10（台北時間）**整理`），Markdown 不會把 `**` 當粗體；relay 在外側補一個髮絲空格（U+200A）讓它生效。程式碼（圍欄與
      反引號內）、可能是算式的 `**`（兩側都是 ASCII，或整行對不成對），以及列出批准卡的回覆（要照原樣顯示會執行什麼）都不動。
+     網址後面緊接中文標點時，relay 用角括號包住網址（`<https://…>，`）：Teams 會把沒包的網址一路連到下一個空格，標點和後面的字都算進連結（dev 2026-12-27 實測，加 U+200A 或 U+200B 也擋不住；官方文件沒有寫自動連結在哪裡結束）。程式碼、已經是 `[文字](網址)` 或 `<…>` 的，和列出批准卡的回覆都不動；網址裡的中文字和其他符號（`/wiki/哈利·波特`）留在連結裡；網址本身含中文標點（`/wiki/紅樓夢（小說）`）時會斷在標點前。
    - `{"kind": "card_update", "reference", "message", "code", "state", "text"?, "tool", "target", "arguments", "subject"?, "explanation"?}`（2026-12-26）：
      card_notice 送出的一張卡在別處決定或過期了，把 Teams 訊息 `message` 換成結果、沒有按鈕；`state` 是 `allowed`、`denied`、`handled` 或 `expired`，`text` 是卡片開頭要寫的話，沒有時用該狀態固定的那一行。
      內容放不下時只留工具名。照決定後的卡片更新重試，整次最多 60 秒；Teams 收下回 `sent`，否則回 `failed`，由 API 再叫。記 `FA_RELAY_CARD_WRITE phase=elsewhere`。
@@ -215,8 +216,8 @@ relay 送一張卡，畫法和上面的提問卡相同（`question_card`）：�
    - `reference` 是第二片送給 API 的形狀，一個欄位都不能多：
      `{"serviceUrl", "bot": {"id"}, "conversation": {"id", "tenantId", "conversationType": "personal"}}`。relay 補上
      `channelId: "msteams"`，組成 SDK 的 conversation reference。
-3. card_notice 每張卡各送一則 Adaptive Card，重點、內容和按鈕都在同一張（Neal 2026-12-24）：第一行「助理想執行 1 個動作，等你批准（約剩 m 分鐘）」
-   （多張時寫「助理想執行 N 個動作，等你批准：第 k 個（約剩 m 分鐘）」，也是訊息的 `summary`）、目的、原因、工具、目標、參數，以及「允許」「拒絕」「顯示原始 JSON」；有工作台網址時多一個「到工作台」按鈕，
+3. card_notice 每張卡各送一則 Adaptive Card，重點、內容和按鈕都在同一張（Neal 2026-12-24）：第一行「助理想執行 1 個動作，等你批准（台北時間 MM-DD HH:MM 前有效）」
+   （多張時寫「助理想執行 N 個動作，等你批准：第 k 個（台北時間 MM-DD HH:MM 前有效）」，也是訊息的 `summary`）、目的、原因、工具、目標、參數，以及「允許」「拒絕」「顯示原始 JSON」；有工作台網址時多一個「到工作台」按鈕，
    沒有時最後一行寫「也可以到工作台處理。」。所有放工具參數的訊息（這裡、上面自己回合的卡、下面的結案卡）共用 `Shown`、`step_lines`、`argument_rows`，不各寫一份。
    - 目的與原因照助理寫的顯示（換行收成空格）；沒有 `explanation` 時寫「助理沒有寫這個動作的目的和原因。」，按下後的卡（已允許、已拒絕、已處理過、已過期）就不提。
    - 「目標」先寫 `subject`，再寫 `target`；`target` 只是重複工具名（`<server>/<server>-<tool>`）時不寫，兩個都沒有就沒有這一行。完整資源 ID 仍在參數裡。
@@ -231,13 +232,13 @@ relay 送一張卡，畫法和上面的提問卡相同（`question_card`）：�
 
    文字形式由 relay 用固定模板組（`main.py` 的 `NOTICE_*`），不收呼叫者給的整段文字，內容和卡片一樣，也是參數一行一項；超過 24,000 bytes 時才把參數寫成一行 JSON，API 算大小用的就是這個最短的寫法。以下是它的模板。
    段落之間空一行：開頭「助理有 N 步在等你批准。」（N＝張數＋`more`）；每張
-   「k. 目的：…／原因：…／工具：…／目標：…／參數：<arguments 的 JSON，非 ASCII 原樣>／約剩 m 分鐘。請按下面的「允許」或「拒絕」；按鈕沒出現時，請到工作台處理。」
+   「k. 目的：…／原因：…／工具：…／目標：…／參數：<arguments 的 JSON，非 ASCII 原樣>／台北時間 MM-DD HH:MM 前有效。請按下面的「允許」或「拒絕」；按鈕沒出現時，請到工作台處理。」
    （斜線處是換行；沒有 `explanation` 時前兩行換成「助理沒有寫…」）；`more` 大於 0 時「另外 K 步放不進這則訊息，請到工作台處理。」；最後「也可以到工作台處理：<網址>」，沒有網址就
    「也可以到工作台處理。」。目的、原因、工具名、目標與參數裡的控制字元與格式字元（換行、bidi 覆寫等，Unicode 類別 Cc、Cf）寫成
    `\uXXXX`，模型給的值就假造不出一行、也改不了顯示順序；API 算大小時也要照這樣換。這則訊息用 `textFormat: xml` 送：文字先做 HTML 跳脫，換行寫成 `<br/>`，連續空格保留，所以參數不會被當成 Markdown 或 HTML 改掉
    （原本用 `plain`，dev 2026-12-24 看到 Teams 把換行全部收掉；`xml` 的畫面 dev 還沒看過）。加上標記後超過 24,000 bytes 就改送原本的 `plain` 文字，內容一樣完整。
    組好的（`plain`）文字以 UTF-16 計超過 24,000 bytes 回 422、不送。
-   文字之後，文字裡的每張卡另送一則小的按鈕卡（`execute` 模式 1.5，`submit` 模式 1.4）：「k. 工具：…（約剩 m 分鐘）」
+   文字之後，文字裡的每張卡另送一則小的按鈕卡（`execute` 模式 1.5，`submit` 模式 1.4）：「k. 工具：…（台北時間 MM-DD HH:MM 前有效）」
    與「允許」「拒絕」兩個按鈕，放得下時再加「顯示原始 JSON」，資料 `{"fa_choice": "allow_once"|"deny", "code": "代碼"}`。`FA_TEAMS_RELAY_BUTTON_MODE`
    決定按鈕種類：`execute`（預設，`Action.Execute`，verb `fa_decide`）或 `submit`（舊的 `Action.Submit`）；其他值啟動失敗。
    Universal Actions 需要卡片 1.5；`execute` 模式每個按鈕帶 `fallback`：同標題、同資料的 `Action.Submit`，不支援的舊用戶端按下去就是一則訊息。

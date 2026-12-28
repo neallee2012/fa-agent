@@ -30,6 +30,7 @@ from .behavior_operations import control_key
 from .behavior_store import ControlChanges, ControlRequest, ControlWrite
 from .behavior_wire import WireModel
 from .errors import Problem
+from .native_alert_watch import TAIPEI_TIME, card_fate, taipei
 from .native_hitl import OPEN_CARD_PREFIX, _OpenCard, _State
 from .native_continuation_wire import MAX_AUTOMATIC_CONTINUATIONS
 from .native_hitl_wire import NativeHitlOnceGrant, NativeHitlPending, NativeHitlTurn, hitl_key
@@ -37,8 +38,8 @@ from .native_routine_wire import NativeDetachedCard, NativeRoutineCurrent, nativ
 
 EXECUTOR_ENV = "FA_NATIVE_HITL_DETACHED_EXECUTOR"
 FINAL = frozenset({"completed", "unknown", "busy_refused"})
-# Cards created this many detached windows ago can still have a running executor turn to follow to its end.
-LOOKBACK_WINDOWS = 3
+# How long the clock follows an executor turn after its card's allow can last no longer.
+FOLLOW = timedelta(hours=3)
 _LOG = logging.getLogger(__name__)
 
 
@@ -53,16 +54,16 @@ def _code(error):
     return error.body["error"]["code"] if isinstance(error, Problem) else type(error).__name__
 
 
-def executor_content(action, followed=True):
-    """The executor turn's message: the card's exact tool, target and arguments, and what its reply is for; None when it
-    cannot be sent. ``followed``: see ``DetachedExecutor.followed``; the default is the longest message, so a card that
-    passes ``/pending`` always fits."""
+def executor_content(action, raised=TAIPEI_TIME, allowed=TAIPEI_TIME, resolved=TAIPEI_TIME):
+    """The executor turn's message: when the card was raised and allowed, when its alert resolved (None: not yet, or no
+    alert), the card's exact tool, target and arguments, and what its reply is for; None when it cannot be sent. The
+    defaults make the longest message, so a card that passes ``/pending`` always fits."""
     shown = json.dumps({"tool": action.tool, "target": action.target, "arguments": action.arguments},
                        ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    content = ("主人已在批准卡上允許下面這一個動作。先用不需要批准的唯讀工具確認它還需要、還適用；"
+    content = (f"主人已在批准卡上允許下面這一個動作（{raised} 提出，{allowed} 允許"
+               + (f"；這則告警已在{resolved} 解除" if resolved else "") + "）。先用不需要批准的唯讀工具確認它還需要、還適用；"
                "是就照這個工具、目標與參數呼叫一次（不要改參數），不是就不要執行，並說明原因。"
-               "再依結果接著處理這段對話；之後要批准的動作照常用工具提出。最後的回覆像傳簡訊給主人：結果怎樣、他要不要做什麼。"
-               + ("這則告警有沒有解除由 FA 追蹤，結果會自動通知主人，不用你查。" if followed else "") + "\n" + shown)
+               "再依結果接著處理這段對話；之後要批准的動作照常用工具提出。最後的回覆像傳簡訊給主人：結果怎樣、他要不要做什麼。\n" + shown)
     try:
         return NativeAgentCommand(request_id="size-check", content=content).content
     except ValidationError:
@@ -94,6 +95,11 @@ def _read(record, model):
     return None if record is None else model.model_validate_json(json.dumps(record.payload["data"]))
 
 
+def _window(pending):
+    """How long a detached card waits for the owner, and its allow for its turn."""
+    return pending.expires_at - pending.created_at
+
+
 def _open_key(at):
     return OPEN_CARD_PREFIX + at.astimezone(timezone.utc).strftime("%Y%m%d%H%M%S")
 
@@ -108,12 +114,14 @@ class DetachedExecutor:
         identity = self.owner.config.identity
         self.tenant_id, self.team_id = identity.tenant_id, identity.team_id
         self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="fa-detached-exec")
-        # ``ended(pid)``: the card's alert incident has ended (``NativeAlertService.card_ended``), so no turn opens.
+        # ``ended(pid)``: the card's alert work has ended (``NativeAlertService.card_ended``), so no turn opens.
         self.ended = lambda pid: False
         # ``named(pid)``: the alert the card is for, in front of its purpose (``NativeAlertService.card_named``), or "".
         self.named = lambda pid: ""
-        # ``followed(pid, call)``: FA itself tells the owner how the card's alert ends (``card_followed``).
-        self.followed = lambda pid, call: False
+        # ``resolved(pid)``: when that alert's source said it was over, or None.
+        self.resolved = lambda pid: None
+        # Cards the clock has nothing left to do for. shortcut: in memory, so a restart reads each once more.
+        self._over = set()
         # ``results()``: the alert result notice's sender (``ResultEvents``), or None while Teams gets no result.
         self.results = lambda: None
 
@@ -145,20 +153,19 @@ class DetachedExecutor:
         return _read(self.store.read_record(self.key("done", self.rid(pid))), ExecutorDone)
 
     def allowed_at(self, pid):
-        """When the owner allowed card ``pid``: its allow lasts one detached window from the click."""
+        """When the owner allowed card ``pid``: its allow lasts as long as the card did, from the click."""
         grant = _read(self.store.read_record(hitl_key("grant", self.tenant_id, self.team_id, pid)), NativeHitlOnceGrant)
-        return grant.expires_at - timedelta(seconds=self.hitl.wait_seconds["detached"])
+        return grant.expires_at - _window(self.hitl._load(self.store.read_record(pid), pid, NativeHitlPending))
 
     def fate(self, pid):
         """What the card's records say happened (``native_alert_watch.card_fate``), read on its own rows only."""
-        from .native_alert_watch import card_fate
         pending = self.hitl._load(self.store.read_record(pid), pid, NativeHitlPending)
         state = _read(self.store.read_record(hitl_key("state", self.tenant_id, self.team_id, pid)), _State)
         grant = _read(self.store.read_record(hitl_key("grant", self.tenant_id, self.team_id, pid)), NativeHitlOnceGrant)
         used = self.store.read_record(hitl_key("detached-use", self.tenant_id, self.team_id, pid)) is not None
         rid = native_executor_request_id(pending.tenant_id, pending.team_id, pending.command.action.call.agent_id, pid)
         done = _read(self.store.read_record(self.key("done", rid)), ExecutorDone)
-        followed = pending.expires_at + LOOKBACK_WINDOWS * timedelta(seconds=self.hitl.wait_seconds["detached"])
+        followed = pending.expires_at + _window(pending) + FOLLOW
         # A turn stopped at its output limit had its calls' answers, as a completed one does: only its reply is missing.
         ended = (None if done is None else "completed" if done.reason == NATIVE_MODEL_OUTPUT_LIMIT else done.status)
         return card_fate(state.status, self.hitl._now(), pending.expires_at, None if grant is None else grant.expires_at,
@@ -176,45 +183,69 @@ class DetachedExecutor:
     def raised(self, pid):
         """ADR-0028 step 2b: the detached cards card ``pid``'s executor turn and its continuations raised, in order;
         read from their turn index rows only, so () before that turn raised any. A continuation's card is found too, so
-        once its incident ended (a handed-off executor turn is ``uncertain``) ``card_ended`` still refuses it."""
+        once its work ended (a handed-off executor turn is ``uncertain``) ``card_ended`` still refuses it."""
         pending = self.hitl._load(self.store.read_record(pid), pid, NativeHitlPending)
+        return self._raised_by(pending, native_executor_request_id(
+            pending.tenant_id, pending.team_id, pending.command.action.call.agent_id, pid))
+
+    def _raised_by(self, pending, root):
+        """The detached cards the turn ``root`` of ``pending``'s conversation and its continuations raised, in order."""
         call = pending.command.action.call
-        root = native_executor_request_id(pending.tenant_id, pending.team_id, call.agent_id, pid)
         rids = (root, *(continuation_request_id(call.agent_id, call.conversation_id, root, attempt)
                         for attempt in range(1, MAX_AUTOMATIC_CONTINUATIONS + 1)))
         return tuple(card for rid in rids for card in self.hitl.detached_cards(
             pending.tenant_id, pending.team_id,
             NativeHitlTurn(agent_id=call.agent_id, conversation_id=call.conversation_id, request_id=rid)))
 
+    def _asked_anew(self, pending):
+        """Whether ``pending`` is a routine's card and its latest run has raised a card of its own since."""
+        later = self.routines.later_run(pending.command.action.call.agent_id, self.origin(pending.pending_id))
+        return later is not None and any(
+            self.hitl._load(self.store.read_record(pid), pid, NativeHitlPending).created_at > pending.created_at
+            for pid in self._raised_by(pending, later))
+
     # --- sending ---
 
     def run(self, pid):
         """Sends or follows the card's executor turn; its receipt status, or None when there is nothing to do. Sends
-        only while the owner's allow is live; a turn Hosted already holds is followed to its end."""
+        only while the owner's allow is live; a turn Hosted already holds is followed to its end. A card that can never
+        have more to do joins ``_over``."""
         pending = self.hitl._load(self.store.read_record(pid), pid, NativeHitlPending)
         if pending.command.wait != "detached":
+            self._over.add(pid)
             return None
         call = pending.command.action.call
         rid = native_executor_request_id(pending.tenant_id, pending.team_id, call.agent_id, pid)
         done = _read(self.store.read_record(self.key("done", rid)), ExecutorDone)
         if done is not None:
-            self._report(call.agent_id, rid, done.status, pid)
+            if self._report(call.agent_id, rid, done.status, pid):
+                self._over.add(pid)
             return None
         saved = _read(self.store.read_record(self.key("send", rid)), ExecutorSend)
         if saved is None:
             # Denied, expired or closed, with nothing sent: skipped on one read, not the card's full view.
             state = _read(self.store.read_record(hitl_key("state", self.tenant_id, self.team_id, pid)), _State)
-            if state is None or state.status not in {"pending", "allow"}:
+            undecided = state is not None and state.status == "pending"
+            if not undecided and (state is None or state.status != "allow"):
+                self._over.add(pid)
                 return None
-            if self.hitl._now() < pending.expires_at and self.ended(pid):
-                self.hitl.end_detached(pid)  # the owner is not asked for what can no longer run
-                return None
-            if state.status == "pending":
+            if self.hitl._now() < pending.expires_at:
+                # The owner is not asked for what can no longer run, nor for what a routine's later run asked anew.
+                if self.ended(pid):
+                    self.hitl.end_detached(pid)
+                    return None
+                if undecided and self._asked_anew(pending):
+                    self.hitl.end_detached(pid, undecided=True)
+                    return None
+            elif undecided:
+                self._over.add(pid)
+            if undecided:
                 return None
         _, owner = self.turns(call.agent_id)
         view = self.hitl.read(owner, pid)
         live = view.status == "allow" and view.grant is not None and self.hitl._now() < view.grant.expires_at
         if saved is None and not live:
+            self._over.add(pid)
             return None
         return self._send(call, view, rid, saved, live)
 
@@ -287,10 +318,11 @@ class DetachedExecutor:
     def _report(self, agent_id, rid, status, pid):
         """Neal 2026-12-11: the reply of an executor turn that ran (``completed``, or ``unknown`` after it started) goes
         to the owner's Teams chat once. Only after ``done`` is saved, so ``fate`` never waits on it; a send that has
-        not settled is tried again by the clock's next ``run`` of the card, within the tick's lookback."""
+        not settled is tried again by the clock's next ``run`` of the card, within the tick's lookback. True once nothing
+        more is owed."""
         results = self.results()
-        if results is not None and status in {"completed", "unknown"}:
-            results.executor_result(rid, agent_id, self.fate(pid) == "executed")
+        return (results is None or status not in {"completed", "unknown"}
+                or results.executor_result(rid, agent_id, self.fate(pid) == "executed"))
 
     def _refused(self, rid, view, error):
         code = error.body["error"]["code"]
@@ -306,12 +338,9 @@ class DetachedExecutor:
         from .behavior_native_turn_api import NativeTurnGateway
 
         action = view.pending.command.action
-        try:
-            followed = self.followed(view.approval.pending_id, action.call)
-        except Exception as error:  # it only words the message, so it never keeps an allowed action from running
-            _LOG.warning("FA_DETACHED_EXECUTOR_FOLLOWED_UNREAD card=%s code=%s", view.approval.pending_id[:8], _code(error))
-            followed = False
-        content = executor_content(action, followed)
+        content = executor_content(action, taipei(view.pending.created_at),
+                                   taipei(view.grant.expires_at - _window(view.pending)),
+                                   self._resolved(view.approval.pending_id))
         if content is None:  # a card saved before the executor's /pending bound
             raise Problem(413, "NATIVE_HITL_CARD_TOO_LARGE", "the card's action does not fit one turn's message")
         first, _ = NativeTurnGateway._invoke(client, NativeRead(request_id=action.call.request_id))
@@ -331,6 +360,15 @@ class DetachedExecutor:
         return NativeRoutineSubmit(command=command, capture=capture, routine=routine,
                                    state_profile=turn_profile(capture, conversation=conversation))
 
+    def _resolved(self, pid):
+        """``resolved`` in words. Only a help to the turn, so a failure to read it never holds up what was allowed."""
+        try:
+            at = self.resolved(pid)
+        except Exception as error:
+            _LOG.warning("FA_DETACHED_EXECUTOR_RESOLVED_UNREAD card=%s code=%s", pid[:8], _code(error))
+            return None
+        return None if at is None else taipei(at)
+
     def _save(self, rid, submission):
         self._create("send", rid, ExecutorSend(submission=submission))
         return _read(self.store.read_record(self.key("send", rid)), ExecutorSend).submission
@@ -349,15 +387,17 @@ class DetachedExecutor:
     # --- the routine clock ---
 
     def tick(self, note, deadline, clock=monotonic):
-        """Recent detached cards only, not a full scan: open-card rows (keyed by the card's expiry) from a few detached
-        windows ago up to the latest expiry a detached card created now can have, so a 24-hour interactive card is not
-        read until its last half hour. An allowed one with no executor receipt yet is sent; one whose turn is not final
-        is followed. ``note`` logs each card's status or failure once, not every minute."""
+        """Recent detached cards only, not a full scan: open-card rows (keyed by the card's expiry) from the oldest whose
+        executor turn is still followed (``fate``) up to the latest expiry a detached card created now can have. An
+        allowed one with no executor receipt yet is sent; one whose turn is not final is followed; one with nothing left
+        to do is skipped (``_over``). ``note`` logs each card's status or failure once, not every minute."""
         if self.hitl is None:
             return
-        window = timedelta(seconds=self.hitl.wait_seconds["detached"])
+        # At least a day: after the setting is shortened, the cards raised before it still wait and run as they said.
+        window = max(timedelta(seconds=self.hitl.wait_seconds["detached"]), timedelta(days=1))
         now = self.hitl._now()
-        key_range = (_open_key(now - LOOKBACK_WINDOWS * window), _open_key(now + window + timedelta(seconds=1)))
+        key_range = (_open_key(now - window - FOLLOW), _open_key(now + window + timedelta(seconds=1)))
+        listed = set()
         after = None
         while clock() < deadline:
             rows, after = self.store.read_record_page(limit=20, continuation=after, key_range=key_range)
@@ -366,9 +406,12 @@ class DetachedExecutor:
                 if ((row.tenant_id, row.team_id, row.card_kind) != (self.tenant_id, self.team_id, "native_hitl_pending")
                         or clock() >= deadline):
                     continue
-                if row.expires_at <= now and self.hitl.card_updates is not None:
+                listed.add(row.card_id)
+                if now - FOLLOW < row.expires_at <= now and self.hitl.card_updates is not None:
                     # Nobody waits on a detached card, so nothing else says that it expired undecided.
                     self.hitl.card_updates.changed(row.card_id)
+                if row.card_id in self._over:
+                    continue
                 key = ("detached", row.card_id)
                 try:
                     status = self.run(row.card_id)
@@ -380,6 +423,7 @@ class DetachedExecutor:
                     note(key, status, "FA_DETACHED_EXECUTOR_SENT card=%s status=%s", row.card_id[:8], status,
                          settled=status in FINAL)
             if after is None:
+                self._over &= listed
                 return
 
     # --- Hosted's /routine/check for an executor turn ---

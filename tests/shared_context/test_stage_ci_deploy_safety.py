@@ -161,7 +161,8 @@ def test_guard_refuses_a_live_only_env_before_anything_else_runs(ci, monkeypatch
     """The same refusal as api's update, before build/sync publish Hosted (2026-10-22: dev's retired WebIQ ENV)."""
     calls = []
     env = [{"name": ci.SESSION_GUARD, "value": "1"}, {"name": ci.API_CONFIG_ENV, "value": "{}"},
-           {"name": "FA_CAPABILITY_SECRET_WEBIQ_API_KEY", "secretRef": "webiq-api-key"}]
+           {"name": "FA_CAPABILITY_SECRET_WEBIQ_API_KEY", "secretRef": "webiq-api-key"},
+           *({"name": name, "value": "30"} for name in ci.RETIRED_ENV)]  # no code reads these: dropped, not refused
     monkeypatch.setattr(ci, "rest", lambda method, path, body=None: calls.append((method, path)) or {"properties": {
         "latestReadyRevisionName": f"{ci.STAGE['api_app']}--1234567-r9-1", "template": {"containers": [{"env": env}]}}})
     for later in ("api_routines", "feed_config", "serving_commit", "switch_preconditions", "realtime_ready"):

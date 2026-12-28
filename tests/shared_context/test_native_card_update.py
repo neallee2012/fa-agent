@@ -95,7 +95,7 @@ def pass_by(c):
     """The detached executor's minute pass over the open cards."""
     executor = object.__new__(DetachedExecutor)
     executor.hitl, executor.store, executor.run = c.live, c.live.store, lambda pid: None
-    executor.tenant_id, executor.team_id = c.agent.tenant_id, c.agent.team
+    executor.tenant_id, executor.team_id, executor._over = c.agent.tenant_id, c.agent.team, set()
     executor.tick(lambda *_, **__: None, monotonic() + 60)
 
 
@@ -231,8 +231,8 @@ def test_an_expired_card_waiting_behind_a_slow_relay_is_queued_once(cards):
     slow, pid, release = background(c), detached(c, "teams-2"), threading.Event()
     c.answers.append(lambda: release.wait(10) and httpx.Response(200, json={"state": "sent"}))
     choose(c, slow, "deny")
-    for _ in range(3):
-        expire(c, pid)
+    for card_id in (slow, pid, pid):
+        expire(c, card_id)
     assert c.live.card_updates.pool._work_queue.qsize() == 2  # each card once: the clock saw both expired
     release.set()
     assert [body["message"] for body in c.told()] == ["teams-1", "teams-2"]

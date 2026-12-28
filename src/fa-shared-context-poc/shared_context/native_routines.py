@@ -385,6 +385,21 @@ class NativeRoutineService:
                 raise Problem(409, "NATIVE_ROUTINE_INVALID", "the occurrence differs from its original key")
         return value
 
+    def later_run(self, agent_id, rid):
+        """The RID of the latest run of the routine that ``rid`` is a run of; None when that is ``rid``, or no routine's."""
+        control = self.owner.for_agent(agent_id).runtime.work_policy
+        intent = self._intent(control, agent_id, rid)
+        if intent is None:
+            return None
+        source = intent.submission.routine
+        run = source.occurrence
+        head = _scoped(control, agent_id, control.store.read_record(routine_key(control, "head", run.routine_id)),
+                       NativeRoutineHead)
+        if head is None or head.last_scheduled_for is None or head.last_scheduled_for <= run.scheduled_for:
+            return None
+        return native_routine_request_id(
+            source.tenant_id, source.team_id, agent_id, run.routine_id, head.last_scheduled_for)
+
     _original = staticmethod(NativeAgentRelayGateway._original)
 
     @staticmethod

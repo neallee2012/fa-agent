@@ -19,7 +19,7 @@ import re
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from time import monotonic
 from types import SimpleNamespace
 from typing import Annotated, Literal
@@ -37,11 +37,8 @@ from .behavior_store import ControlChanges, ControlRequest, ControlWrite
 from .behavior_wire import Digest, Identifier, WireModel
 from .config import validate_api_audience
 from .errors import Problem
-from .native_alert_watch import (
-    ACTED, CARD_REASONS, AlertWatch, alert_facts, busy_left, busy_with, card_action, card_step, closing,
-    rule_of)
+from .native_alert_watch import alert_facts, busy_left, busy_with
 from .native_alert_work import ROUND_CONTENT, AlertWorkService, going_on, resolved_times, subject_of
-from .native_hitl_wire import NativeHitlTurn
 from .native_result_notice import _named
 from .native_routine_auth import routine_clock_enabled
 from .native_routine_wire import NativeAlertOccurrence, NativeRoutineCurrent, NativeRoutineOrigin, native_alert_request_id
@@ -272,14 +269,13 @@ class AlertBindingHead(WireModel):
 
 
 class AlertBindingView(WireModel):
-    """What the owner reads of a binding. ``in_flight`` and ``watch_state`` say its incident is still open: an alert
-    turn that has not ended, its fix waiting on approval (``proposed``) or being watched (``verifying``), or its work
-    not ended (``working``, ADR-0029)."""
+    """What the owner reads of a binding. ``in_flight`` and ``watch_state`` say an alert of it is still open: its
+    turn has not ended, or its work has not (``working``, ADR-0029)."""
     binding: AlertBinding
     binding_sha256: Digest
     webhook_path: str
     in_flight: Identifier | None
-    watch_state: Literal["proposed", "verifying", "working"] | None
+    watch_state: Literal["working"] | None
     unopened_count: int
     unopened: tuple[AlertUnopened, ...]
 
@@ -329,13 +325,11 @@ class AlertAccepted(WireModel):
 @dataclass(frozen=True)
 class AlertDelivery:
     """One notification as ``_reserve`` saves it, whichever parser read it. ``title``: the name the owner's unopened
-    list keeps; ``rule``: what a verifying watch compares to reopen (``rule_of``), "" never reopens; ``trigger_data``:
-    the turn's data block from the unopened summary."""
+    list keeps; ``trigger_data``: the turn's data block from the unopened summary."""
     alert_id: str
     condition: Literal["Fired", "Resolved"]
     fired_at: datetime
     title: str
-    rule: str
     payload_sha256: str
     trigger_data: Callable[[dict | None], dict]
 
@@ -355,7 +349,6 @@ def _azure_delivery(alert, now):
         alert_id=essentials.alertId, condition=essentials.monitorCondition,
         fired_at=essentials.firedDateTime if fired else now,
         title=_clip(essentials.alertRule),
-        rule=rule_of({"alertRuleId": essentials.alertRuleId, "alertRule": essentials.alertRule}),
         payload_sha256=material_digest({"payload": alert.model_dump(mode="json", by_alias=True)}),
         trigger_data=lambda unopened: alert_trigger_data(alert, unopened))
 
@@ -500,25 +493,6 @@ def _write(key, value, record):
     return ControlWrite(row_id=key, mode="create" if record is None else "replace", data=value.model_dump(mode="json"))
 
 
-def _watch_seen(watch, delivery, now, dispatched):
-    """The watch after Azure Monitor sent this alert, or None when it does not change: Resolved of the alert is
-    recorded while the watch is open; a new Fired of the same rule reopens a verifying watch (ADR-0023), and its
-    close-out goes out on its own at the next tick, since the new alert's own turn starts the binding's next watch.
-    When that Fired opens no turn (the binding is busy), only the time is kept and the clock reopens it (``closing``),
-    so the owner still hears it."""
-    if watch.state not in {"proposed", "verifying"}:
-        return None
-    if delivery.condition == "Resolved" and delivery.alert_id == watch.alert_id:
-        return None if watch.resolved_at is not None else watch.model_copy(update={"resolved_at": now})
-    if (watch.state == "verifying" and delivery.condition == "Fired" and delivery.alert_id != watch.alert_id
-            and delivery.rule and delivery.rule == watch.alert_rule):
-        if not dispatched:
-            return None if watch.refired_at is not None else watch.model_copy(update={"refired_at": now})
-        return watch.model_copy(update={"refired_at": now, "state": "reopened", "closed_by": None,
-                                        "reason": "告警在觀察期內又觸發"})
-    return None
-
-
 class NativeAlertService:
     """Owner bindings, the webhook's saved intent, and sending that intent as a routine turn of the binding."""
 
@@ -531,8 +505,6 @@ class NativeAlertService:
         # binding_id -> (rid, consecutive failed ticks, monotonic time of the next try). Memory only: a restart starts over.
         self._stalled = {}
         self.result_notice = None
-        # ADR-0023 (FA_ALERT_VERIFY_WINDOW_MINUTES): watching an incident after an approved fix; None is off.
-        self.verify = None
         # The Team's HITL service (``app.state.native_hitl``), installed after these routes, so it is read per use.
         self.hitl = lambda: None
         self._now = lambda: datetime.now(timezone.utc)
@@ -567,10 +539,9 @@ class NativeAlertService:
     # --- Owner side ---
 
     def view(self, head, binding):
-        watch = self._open_watch(binding.binding_id)
         return AlertBindingView(
             binding=binding, binding_sha256=binding.sha256, webhook_path=WEBHOOK_PREFIX + binding.binding_id,
-            in_flight=head.in_flight, watch_state=watch.state if watch is not None else "working" if any(
+            in_flight=head.in_flight, watch_state="working" if any(
                 item.subjects for item in self.work.open(binding.binding_id)) else None,
             unopened_count=head.unopened_count, unopened=head.unopened).model_dump(mode="json")
 
@@ -704,8 +675,8 @@ class NativeAlertService:
         return self._accept(binding, rid, resolved_delivery(event, opened, rid, now))
 
     def _opened(self, binding_id, correlation_id):
-        """The open event of ``correlation_id``: one of an open work, the newest that waits for the busy binding, its
-        in-flight one, or the one its open watch follows, each with those its turn also looked into. One not resolved
+        """The open event of ``correlation_id``: one of an open work, the newest that waits for the busy binding, or
+        its in-flight one with those its turn also looked into. One not resolved
         yet comes first: a matter can resolve and fire again within one turn's batch. Read before the save: an event
         that ends meanwhile records its Resolved late, as Azure's own Resolved can be."""
         if correlation_id is None:
@@ -713,10 +684,9 @@ class NativeAlertService:
         head = self._head(binding_id)
         rids = [self.work.waiting(binding_id, head.agent_id, subject_of({"event": {"correlation_id": correlation_id}})),
                 *(item.request_id for item in reversed(head.since) if item.reason == "binding_busy")]
-        watch = self._open_watch(binding_id)
-        for lead in filter(None, (head.in_flight, None if watch is None else watch.fix_rid)):
-            intent = self._intent(lead)
-            rids += [lead, *(() if intent is None else self._looked(head, intent))]
+        if head.in_flight is not None:
+            intent = self._intent(head.in_flight)
+            rids += [head.in_flight, *(() if intent is None else self._looked(head, intent))]
         intents = [intent for rid in filter(None, rids) if (intent := self._intent(rid)) is not None
                    and intent.trigger_data.get("event", {}).get("correlation_id") == correlation_id]
         return next((intent for intent in intents
@@ -727,10 +697,6 @@ class NativeAlertService:
         """The RIDs of the other alerts ``intent``'s turn also looks into."""
         return [native_alert_request_id(self.tenant_id, self.team_id, head.agent_id, head.binding_id, item["alertId"],
                                         "Fired") for item in busy_with(intent.trigger_data)]
-
-    def _open_watch(self, binding_id):
-        watch = None if self.verify is None else _read(self.store.read_record(self.key("watch", binding_id)), AlertWatch)
-        return watch if watch is not None and watch.state in {"proposed", "verifying"} else None
 
     def _accept(self, binding, rid, delivery):
         """Saves this notification's intent once and says what it became, and whether this call saved it."""
@@ -746,9 +712,8 @@ class NativeAlertService:
         Returns the saved intent and whether this call wrote it (only that call sends right after the reply)."""
         binding_id = binding.binding_id
         head_key, intent_key = self.key("head", binding_id), self.key("intent", rid)
-        watch_key = self.key("watch", binding_id) if self.verify is not None else None
         request = ControlRequest(request_id=self.key("reserve", rid), request_digest=delivery.payload_sha256,
-                                 read_set=(head_key, intent_key) + ((watch_key,) if watch_key else ()))
+                                 read_set=(head_key, intent_key))
         works = self.work.keys(binding_id, delivery)
         wrote = []
 
@@ -775,10 +740,6 @@ class NativeAlertService:
                     request_id=rid, alert_id=delivery.alert_id, alert_rule=delivery.title,
                     monitor_condition=delivery.condition, fired_at=delivery.fired_at, reason=outcome))
             writes = [_write(intent_key, intent, None), _write(head_key, head, rows[head_key]), *reached]
-            watch = None if watch_key is None else _read(rows[watch_key], AlertWatch)
-            seen = None if watch is None else _watch_seen(watch, delivery, self._now(), outcome == "dispatch")
-            if seen is not None:
-                writes.append(_write(watch_key, seen, rows[watch_key]))
             return ControlChanges(writes=tuple(writes), result={"request_id": rid})
 
         try:
@@ -820,20 +781,18 @@ class NativeAlertService:
         original = self._send(intent, refused)
         if original is None:
             return "unknown"
+        notice = self.result_notice
         if original.status not in FINAL:
-            if self.result_notice is not None and self.verify is not None:
+            if notice is not None:
                 # ADR-0023 「告警事實訊息」: once per alert while its turn runs (its own row); it never raises.
-                self.result_notice.facts(intent, agent_id, original)
-        elif self.result_notice is None:
+                notice.facts(intent, agent_id, original)
+        elif notice is None:
             self._settle(rid)
-        elif self.work.on and original.outcome is not None and self.work.room(intent.binding_id):
-            # ADR-0029: a turn that says how it left its work opens one; a turn of an older Hosted keeps the watch.
-            last, cards = self.result_notice.last(original), self.result_notice.cards(original)
-            if last is not None and self.result_notice.alert_ended(intent, original, going_on(last, cards, self._now())):
-                self._settle(rid, intent=intent, ended=(last, cards))
-        # A result still owed to Teams keeps the binding busy, so the next tick drives its retry (ADR-0020 補充).
-        elif self._watch_ended(intent, original) and self.result_notice.alert_ended(intent, original):
-            self._settle(rid)
+        elif (last := notice.last(original)) is not None:
+            cards, opens = notice.cards(original), self.work.on and self.work.room(intent.binding_id)
+            # A result still owed to Teams keeps the binding busy, so the next tick drives its retry (ADR-0020 補充).
+            if notice.alert_ended(intent, original, going_on(last, cards, self._now()) if opens else ""):
+                self._settle(rid, intent=intent, ended=(last, cards) if opens else None)
         return original.status
 
     def _send(self, intent, refused):
@@ -1010,7 +969,7 @@ class NativeAlertService:
         self.store.transact(request, changes, extra_read_set=tuple(sorted(extra)))
 
     def tick(self, note, deadline, clock=monotonic):
-        """The routine clock's pass over every binding's in-flight alert, watch and works; one failure never blocks
+        """The routine clock's pass over every binding's in-flight alert and works; one failure never blocks
         another."""
         index = _read(self.store.read_record(self.key("index", "bindings")), AlertIndex) or AlertIndex()
         for binding_id in index.binding_ids:
@@ -1022,8 +981,6 @@ class NativeAlertService:
                 code = error.body["error"]["code"] if isinstance(error, Problem) else type(error).__name__
                 note(("alert", binding_id), code, "FA_ALERT_CLOCK_REFUSED binding=%s code=%s", binding_id[:8], code)
                 continue
-            if self.verify is not None:
-                self._watch_due(binding_id, head.agent_id)
             if head.in_flight is None:
                 self._stalled.pop(("binding", binding_id), None)
             else:
@@ -1060,182 +1017,32 @@ class NativeAlertService:
         note(noted, status, "FA_ALERT_CLOCK_DISPATCH " + name + "=%s rid=%s status=%s", identity[:8], rid[:8], status,
              settled=status in FINAL)
 
-    # --- ADR-0023: the incident after the alert turn: proposal, approved fix, watch, close-out ---
-
     def _resolved_key(self, agent_id, intent):
         return self.key("intent", native_alert_request_id(
             self.tenant_id, self.team_id, agent_id, intent.binding_id, intent.alert_id, "Resolved"))
-
-    def _others_resolved(self, intent):
-        """Whether the source resolved every other alert ``intent``'s turn also looked into; no, when some are known by
-        count only."""
-        unnamed = busy_left(intent.trigger_data)
-        if unnamed or not busy_with(intent.trigger_data):
-            return not unnamed
-        head = self._head(intent.binding_id)
-        looked = {rid: self._intent(rid) for rid in (intent.request_id, *self._looked(head, intent))}
-        ends = {rid: _read(self.store.read_record(self._resolved_key(head.agent_id, item)), AlertIntent)
-                for rid, item in looked.items()}
-        return None not in resolved_times(looked, ends).values()
-
-    def _whole(self, watch):
-        """``watch``, which records its first alert's Resolved, as not resolved while another alert its turn looked into
-        still fires."""
-        intent = None if watch.resolved_at is None else self._intent(watch.fix_rid)
-        return watch if intent is None or self._others_resolved(intent) else watch.model_copy(update={"resolved_at": None})
-
-    def _watch_ended(self, intent, receipt):
-        """Whether the ended alert turn's result is readable: False while a continuation still owns it, so the clock
-        tries again. ADR-0028: a turn that raised detached approval cards makes them the binding's next incident
-        (``_cards_raised``); one with none opens nothing (step 3: the reply is never read). Another fix's verifying or
-        acting incident is never replaced, nor one of another matter whose cards still wait for the owner: these cards
-        then have no incident, and each one's own result tells the owner."""
-        if self.verify is None:
-            return True
-        cards = self.result_notice.cards(receipt) if self._executor() is not None else ()
-        if cards is None:
-            return False
-        if not cards:
-            return True
-        current = _read(self.store.read_record(self.key("watch", intent.binding_id)), AlertWatch)
-        if current is not None and current.fix_rid != intent.request_id and (
-                current.state == "verifying" or self._acting(current)
-                or current.state == "proposed" and not self._same_matter(current, intent)):
-            return True
-        if not self._close_replaced(current, intent.request_id):
-            self._cards_raised(intent, receipt, cards)
-        return True
-
-    def _same_matter(self, watch, intent):
-        older = self._intent(watch.fix_rid)
-        return older is None or subject_of(older.trigger_data) == subject_of(intent.trigger_data)
-
-    # --- ADR-0028 step 2: an incident follows its detached cards' records ---
 
     def _executor(self):
         hitl = self.hitl()
         return None if hitl is None else hitl.detached_executor
 
-    def _acting(self, watch):
-        """Whether ``watch`` waits on cards of which one ran, runs or may have: it is not replaced, like a verifying
-        one, and ``_cards_due`` moves it."""
-        executor = self._executor()
-        return (watch.state == "proposed" and executor is not None
-                and any(executor.fate(pid) in ACTED | {"running"} for pid in watch.cards))
-
-    def _incident(self, watch):
-        """ADR-0028 step 2b: every card of ``watch``'s incident, each with the card whose executor turn raised it (None:
-        the alert turn's own), and each card's fate as read once here: a card is looked under only after its fate says
-        it carried its call (Hosted raises nothing before), so a card raised later is found at the next read and never
-        ends the incident under it. ``_acting`` and ``_close_replaced`` keep reading ``watch.cards``: a card raised
-        under one means that one acted."""
-        executor, parents, fates = self._executor(), dict.fromkeys(watch.cards), {}
-        todo = list(watch.cards) if executor is not None else []
-        while todo:
-            pid = todo.pop(0)
-            fates[pid] = executor.fate(pid)
-            if fates[pid] in ACTED | {"running"}:
-                for card in executor.raised(pid):
-                    if card not in parents:
-                        parents[card] = pid
-                        todo.append(card)
-        return parents, fates
-
-    def _close_replaced(self, current, rid):
-        """Alert ``rid``'s turn is about to replace ``current``, an older incident still waiting on its cards: those
-        close first. True: a call landed before its card
-        closed, so ``current`` is kept, as ``_cards_due`` keeps an incident whose call lands while it closes."""
-        if current is not None and current.state == "proposed" and current.fix_rid != rid:
-            for pid in current.cards:
-                self.hitl().end_detached(pid)
-            return self._acting(current)
-        return False
-
-    def _cards_raised(self, intent, receipt, cards):
-        """The binding's watch becomes this alert's incident, waiting on ``cards`` (待批准)."""
-        rid, now = intent.request_id, self._now()
-        resolved_key = self._resolved_key(receipt.agent_id, intent)
-        essentials = intent.trigger_data.get("essentials", {})
-
-        def update(watch, rows):
-            if watch is not None and (watch.fix_rid == rid or watch.state == "verifying"):
-                return watch
-            return AlertWatch(
-                binding_id=intent.binding_id, fix_rid=rid, alert_id=intent.alert_id, alert_rule=rule_of(essentials),
-                essentials=alert_facts(intent.trigger_data), context=intent.trigger_data.get("alertContext", "") if isinstance(
-                    intent.trigger_data.get("alertContext"), str) else "", started_at=now,
-                resolved_at=now if rows[resolved_key] is not None else None, state="proposed", cards=cards)
-
-        watch = self._watch_change(intent.binding_id, "watch-carded", rid, update, (resolved_key,))
-        _LOG.warning("FA_ALERT_WATCH binding=%s rid=%s state=%s cards=%d", intent.binding_id[:8], rid[:8],
-                     watch.state, len(cards))
-        return watch
-
-    def _cards_due(self, watch):
-        """The clock's read of a waiting incident's cards (no polling of its own): where ``card_step`` sends it.
-        Leaving 待批准 closes every card of the incident first, then reads them again, so a call that got in between
-        is never ended under; a crash anywhere is derived again from the records at the next tick."""
-        hitl, executor = self.hitl(), self._executor()
-        if executor is None:
-            return watch
-        resolved = self._whole(watch).resolved_at is not None
-        parents, fates = self._incident(watch)
-        # Cards one turn raised are alternatives: once one ran or runs, the others close (step 2b).
-        for pid, parent in parents.items():
-            if fates[pid] not in ACTED | {"running"} and any(
-                    fates[other] in ACTED | {"running"} for other, of in parents.items() if of == parent):
-                hitl.end_detached(pid)
-                fates[pid] = executor.fate(pid)
-        step = card_step(list(fates.values()), resolved)
-        if step == "proposed":
-            return watch
-        for pid in parents:
-            hitl.end_detached(pid)
-        fates = {pid: executor.fate(pid) for pid in parents}
-        if card_step(list(fates.values()), resolved) != step:
-            return watch
-        now, due = self._now(), watch
-        action = card_action([(command.action, unsure) for command, unsure in self._ran(fates)])
-        update = {"state": step, "action": action, "reason": CARD_REASONS.get(step, ""), "deadline": None}
-        if step == "verifying":
-            update.update(started_at=now, deadline=now + timedelta(minutes=self.verify.window_minutes))
-
-        def moved(current, rows):
-            if current is None or (current.fix_rid, current.state) != (due.fix_rid, "proposed"):
-                return current
-            return current.model_copy(update=update)
-
-        watch = self._watch_change(watch.binding_id, "watch-cards", material_digest(
-            {"fix": due.fix_rid, "step": step}), moved)
-        _LOG.warning("FA_ALERT_WATCH binding=%s rid=%s state=%s from=cards", watch.binding_id[:8],
-                     watch.fix_rid[:8], watch.state)
-        return watch
-
-    def _ran(self, fates):
-        """``(command, whether it may not have run)`` of the cards of ``fates`` that ran or may have, in their order."""
-        hitl = self.hitl()
-        return [(hitl.card_command(pid), fate == "uncertain")
-                for pid, fate in fates.items() if fate in ACTED]
-
-    def _card_watch(self, pid):
-        """The watch of detached card ``pid``'s alert incident; None for a card of no incident (a scheduled turn's, or
-        one whose incident a newer alert replaced and closed)."""
-        if self.verify is None:
+    def _card_work(self, pid):
+        """The work of the alert detached card ``pid`` goes back to; None without one, or before it opens."""
+        intent = self._intent(self._executor().origin(pid))
+        if intent is None:
             return None
-        index = _read(self.store.read_record(self.key("index", "bindings")), AlertIndex) or AlertIndex()
-        for binding_id in index.binding_ids:
-            watch = _read(self.store.read_record(self.key("watch", binding_id)), AlertWatch)
-            if watch is not None and watch.cards and pid in self._incident(watch)[0]:
-                return watch
-        return None
+        agent_id = self.hitl().card_command(pid).action.call.agent_id
+        return self.work.load(native_alert_request_id(
+            self.tenant_id, self.team_id, agent_id, intent.binding_id, intent.alert_id, "Fired"))
 
     def card_ended(self, pid):
-        """``DetachedExecutor.ended``: whether detached card ``pid``'s alert incident has ended, so its allow opens no
-        executor turn: it no longer waits on its cards, or Azure Monitor resolved it."""
-        watch = self._card_watch(pid)
-        if watch is None:
-            return self.verify is not None and self._unwatched_ended(pid)
-        return watch.state != "proposed" or self._whole(watch).resolved_at is not None
+        """``DetachedExecutor.ended``: whether that work ended, so the card's allow opens no executor turn."""
+        work = self._card_work(pid)
+        return work is not None and work.ended is not None
+
+    def card_resolved(self, pid):
+        """``DetachedExecutor.resolved``."""
+        work = self._card_work(pid)
+        return None if work is None else work.resolved_at
 
     def card_named(self, pid):
         """``DetachedExecutor.named``; from FA's own records, so it never wakes the assistant's computer."""
@@ -1245,105 +1052,6 @@ class NativeAlertService:
         rule, total = _named(alert_facts(intent.trigger_data))[0], 1 + len(busy_with(intent.trigger_data)) + busy_left(
             intent.trigger_data)
         return f"告警「{rule}」" + (f"等 {total} 則：" if total > 1 else "：")
-
-    def _unwatched_ended(self, pid):
-        """The same for a card without an incident, because cards of another matter held the binding's one watch when
-        its turn ended (``_watch_ended``): its alerts were resolved, or an alternative its turn raised ran or runs. A card
-        of an ``AlertWork`` is that work's to close."""
-        executor, call = self._executor(), self.hitl().card_command(pid).action.call
-        rid = executor.origin(pid)
-        intent = self._intent(rid)
-        if (intent is None or intent.round is not None or self._head(intent.binding_id).in_flight == rid
-                or self.work.load(rid) is not None):
-            return False
-        turn = NativeHitlTurn(agent_id=call.agent_id, conversation_id=call.conversation_id, request_id=call.request_id)
-        resolved = self.store.read_record(self._resolved_key(call.agent_id, intent)) is not None
-        return resolved and self._others_resolved(intent) or any(
-            executor.fate(other) in ACTED | {"running"}
-            for other in self.hitl().detached_cards(self.tenant_id, self.team_id, turn) if other != pid)
-
-    def card_followed(self, pid, call):
-        """``DetachedExecutor.followed``: whether the alert of card ``pid``, which ``call`` raised, has an incident, or
-        is sure to get one when its turn, still in flight, ends (no other is open); and the close-out can reach the
-        owner."""
-        if self._card_watch(pid) is None:
-            intent = None if self.verify is None else self._intent(call.request_id)
-            if (intent is None or self._head(intent.binding_id).in_flight != intent.request_id
-                    or self._open_watch(intent.binding_id) is not None):
-                return False
-        return self.result_notice.reaches(call.agent_id)
-
-    def _watch_change(self, binding_id, kind, identity, update, read_set=()):
-        """One CAS on the binding's watch under its own request (``kind``, ``identity``), so a replay changes nothing:
-        ``update(watch, rows)`` returns the new watch, or the same one to leave it. Returns the watch as saved."""
-        watch_key = self.key("watch", binding_id)
-        request = ControlRequest(request_id=self.key(kind, identity),
-                                 request_digest=material_digest({"kind": kind, "identity": identity}),
-                                 read_set=(watch_key, *read_set))
-
-        def changes(rows):
-            watch = _read(rows[watch_key], AlertWatch)
-            updated = update(watch, rows)
-            if updated == watch:
-                return ControlChanges(result={"request_id": identity})
-            return ControlChanges(writes=(_write(watch_key, updated, rows[watch_key]),), result={"request_id": identity})
-
-        self.store.transact(request, changes)
-        return _read(self.store.read_record(watch_key), AlertWatch)
-
-    def _watch_due(self, binding_id, agent_id):
-        """The clock's pass over a binding's watch: move one waiting on cards (``_cards_due``), close a proposal saved
-        before ADR-0028 step 2 once past its deadline, close a verifying watch as Azure Monitor left it (``closing``),
-        and send a close-out nothing else carries (``AlertWatch.standalone``) once. Never raises."""
-        try:
-            watch = _read(self.store.read_record(self.key("watch", binding_id)), AlertWatch)
-            if watch is not None and watch.state == "proposed" and watch.cards:
-                watch = self._cards_due(watch)
-            # Only a text proposal saved before ADR-0028 step 2 has a deadline while proposed; one waiting on cards
-            # never does, and ends by ``_cards_due``.
-            if (watch is not None and watch.state == "proposed" and watch.deadline is not None
-                    and self._now() >= watch.deadline):
-                due = watch
-                minutes = int((due.deadline - due.started_at).total_seconds() // 60)
-                # A tap's follow-up turn is no longer followed, so whether it changed anything is unknown.
-                update = ({"state": "escalated", "reason": "按了建議，但之後的回合不再追蹤，不確定有沒有改動"}
-                          if due.followup_rid is not None else {"state": "expired", "reason": f"{minutes} 分鐘內沒有批准"})
-
-                def expire(current, rows):
-                    if current is None or (current.fix_rid, current.state, current.deadline) != (
-                            due.fix_rid, "proposed", due.deadline):
-                        return current
-                    return current.model_copy(update=update)
-
-                watch = self._watch_change(binding_id, "watch-expire", material_digest(
-                    {"fix": due.fix_rid, "deadline": due.deadline.isoformat()}), expire)
-            whole = None if watch is None else self._whole(watch)
-            if watch is not None and closing(whole, self._now()) != whole:
-                now, started = self._now(), watch.started_at
-
-                def close(current, rows):
-                    if current is None or (current.state, current.started_at) != ("verifying", started):
-                        return current
-                    return closing(current if whole is watch else current.model_copy(update={"resolved_at": None}), now)
-
-                watch = self._watch_change(binding_id, "watch-close", material_digest(
-                    {"fix": watch.fix_rid, "started_at": started.isoformat()}), close)
-                _LOG.warning("FA_ALERT_WATCH binding=%s rid=%s state=%s", binding_id[:8], watch.fix_rid[:8], watch.state)
-            if watch is not None and watch.standalone and self.result_notice.close_out(
-                    self._whole(watch), agent_id, lambda: self._ran(self._incident(watch)[1])):
-                told = watch
-
-                def notified(current, rows):
-                    if current is None or (current.fix_rid, current.state, current.notified) != (
-                            told.fix_rid, told.state, False):
-                        return current
-                    return current.model_copy(update={"notified": True})
-
-                self._watch_change(binding_id, "watch-notified", material_digest(
-                    {"fix": told.fix_rid, "state": told.state}), notified)
-        except Exception as error:
-            code = error.body["error"]["code"] if isinstance(error, Problem) else type(error).__name__
-            _LOG.warning("FA_ALERT_WATCH_TICK_REFUSED binding=%s code=%s", binding_id[:8], code)
 
     # --- Hosted's /routine/check for an alert turn ---
 

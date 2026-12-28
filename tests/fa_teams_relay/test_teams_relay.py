@@ -383,6 +383,25 @@ def test_bold_next_to_chinese_text_gets_the_space_markdown_needs(text, expected)
     assert relay_main.bold(text) == (expected or text)
 
 
+@pytest.mark.parametrize("text,expected", [
+    ("網址 https://aka.ms/a，關聯 ID", "網址 <https://aka.ms/a>，關聯 ID"),
+    ("見「https://a.b/c?d=1&e=2」。", "見「<https://a.b/c?d=1&e=2>」。"),
+    ("(https://a.b/c)，好", "(<https://a.b/c>)，好"), ("看 https://a.b/c.。", "看 <https://a.b/c>.。"),
+    ("**https://a.b/c**：好", "**<https://a.b/c>**：好"),
+    ("https://a.b/1、https://a.b/2；好", "<https://a.b/1>、<https://a.b/2>；好"),
+    ("https://zh.wikipedia.org/wiki/台北，好", "<https://zh.wikipedia.org/wiki/台北>，好"),
+    ("https://a.b/哈利·波特，好", "<https://a.b/哈利·波特>，好"), ("https://a.b/c_，好", "<https://a.b/c_>，好"),
+    ("https://a.b/dn(v=ws.11)，好", "<https://a.b/dn(v=ws.11)>，好"),
+    ("https://a.b/哈利·波特 好", None), ("https://a.b/2020–21_season ok", None), ("https://a.b/ที่ ok", None),
+    ("https://a.b/c 關聯", None), ("https://a.b/c, ok", None), ("https://a.b/c\n，", None), ("https://a.b/A_(台北)", None),
+    ("<https://a.b/c>，好", None), ("[https://a.b/c](https://a.b/c)，好", None), ("[見「x」](https://a.b/c)，好", None),
+    ("[x](https://a.b/A_(c))，好", None), ("[a [b]](https://a.b/c)，好", None),
+    ("[https://a.b/…](https://a.b/c?u=https://d.e/f)，好", None), ('<a href="https://a.b/c">「好」</a>', None),
+    ("`https://a.b/c，好`", None), ("```\nhttps://a.b/c，好\n```", None)])
+def test_a_bare_url_ends_before_chinese_punctuation(text, expected):
+    assert relay_main.as_markdown(text) == (expected or text)
+
+
 @pytest.mark.parametrize("reply,space", [
     ({"state": "done"}, "\u200a"), ({"state": "needs_approval"}, "\u200a"),  # the second is a question
     ({"state": "needs_approval", "approvals": [{"code": "123456", "summary": "", "detail": None}]}, "")])

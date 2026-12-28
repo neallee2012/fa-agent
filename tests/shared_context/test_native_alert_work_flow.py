@@ -16,8 +16,8 @@ from test_native_alert_cards import (
     HITL, STOP_VM, allow, carded, carry, decide, executor_rid, executor_turns, raise_card, state)
 from test_native_alert_generic_event import bind_senders, event, generic, send
 from test_native_alert_ingress import VM, alert, alert_turns, bind, post
-from test_native_alert_result_notice import START, texts
-from test_native_alert_watch import CLOSE, at, saved, seed
+from test_native_alert_result_notice import CLOSE, START, at, notified, texts
+from test_native_hitl_detached_executor import with_hitl
 from instruction_flow_helpers import instruction_models  # fixture
 from test_conversation_transfer_startup import synthetic_standing_v1  # fixture
 from test_m3_auth import jwk_client, signing_key, token  # fixtures
@@ -238,6 +238,114 @@ def test_the_closing_message_names_what_ran_in_an_earlier_round(carded):
     assert SUMMARY in texts(case)[-1]
 
 
+def says(case, rid, summary):
+    """Turn ``rid`` said ``summary`` of its work."""
+    receipt = case.remote.records[rid]
+    case.remote.records[rid] = receipt.model_copy(update={"outcome": receipt.outcome.model_copy(
+        update={"summary": summary})})
+
+
+@pytest.mark.parametrize("limit", [None, 400])
+def test_the_closing_message_gives_the_result_of_each_action_newest_first(carded, monkeypatch, limit):
+    from shared_context import native_alert_work
+    if limit:
+        monkeypatch.setattr(native_alert_work, "RESULTS_BYTES", limit)
+    case = carded
+    binding_id = bind(case)["binding"]["binding_id"]
+    first = post(case, binding_id, alert()).json()["request_id"]
+    rid, ran = first, []
+    for number, value in enumerate((None, STOP_VM)):
+        turn = case.remote.records[rid]
+        card = raise_card(case, turn, value, f"call-{number}")
+        ended(case, rid, "done")
+        allow(case, card)
+        assert carry(case, turn, card, f"exec-{number}").status_code == 200
+        ran.append(executor_rid(case, turn, card))
+        ended(case, ran[-1], "not_done")
+        ticks(case, 1)
+        rid = rounds(case)[-1].request_id
+    for number, executor in enumerate(ran):
+        says(case, executor, f"第 {number} 步的結果".ljust(100, "長"))
+    ended(case, rid, "done")
+    says(case, rid, "最後一輪的結論")
+    answer(case, question(case, first), AGREE)
+    ticks(case)
+    said = texts(case)[-1]
+    assert "處置：批准後送出（新的在前）execute_resource_action" in said
+    found = [said.find(words) for words in ("最後一輪的結論", "第 1 步的結果", "第 0 步的結果")]
+    if limit:  # what does not fit is left to the workbench, whole
+        assert -1 not in found[:2] and found[2] == -1 and "以上是開頭，完整內容在工作台" in said
+    else:
+        assert -1 not in found and found == sorted(found) and "以上是開頭" not in said
+
+
+def test_a_finished_action_says_its_result_once_also_while_the_next_one_runs(carded):
+    case = carded
+    binding_id = bind(case)["binding"]["binding_id"]
+    rid = post(case, binding_id, alert()).json()["request_id"]
+    turn = case.remote.records[rid]
+    card = raise_card(case, turn, None, "call-1")
+    ended(case, rid, "done")
+    allow(case, card)
+    assert carry(case, turn, card, "exec-1").status_code == 200
+    ran = executor_rid(case, turn, card)
+    following = raise_card(case, case.remote.records[ran], STOP_VM, "call-2")
+    ended(case, ran, "done")
+    says(case, ran, "第一步成功")
+    allow(case, following)
+    ticks(case, 1)
+    assert carry(case, case.remote.records[ran], following, "exec-2").status_code == 200
+    bind(case, "binding-v2", binding_id=binding_id, expected_version_id="binding-v1", enabled=False)
+    ticks(case)
+    said = texts(case)[-1]
+    assert "已停止（告警綁定已停用）" in said and "不確定有沒有執行" in said
+    assert said.count("第一步成功") == said.count("的結果：") == 1  # nothing is said for the one that still runs
+
+
+def test_the_only_action_says_its_result_once(carded):
+    case = carded
+    binding_id = bind(case)["binding"]["binding_id"]
+    rid = post(case, binding_id, alert()).json()["request_id"]
+    turn = case.remote.records[rid]
+    card = raise_card(case, turn, None, "call-1")
+    ended(case, rid, "done")
+    allow(case, card)
+    assert carry(case, turn, card, "exec-1").status_code == 200
+    ended(case, executor_rid(case, turn, card), "done")
+    bind(case, "binding-v2", binding_id=binding_id, expected_version_id="binding-v1", enabled=False)
+    ticks(case)
+    assert texts(case)[-1].count(SUMMARY) == 1
+
+
+def test_a_result_that_stays_unreadable_does_not_hold_the_closing_message(carded, monkeypatch):
+    from shared_context.native_result_event import ResultEvents
+    case = carded
+    binding_id = bind(case)["binding"]["binding_id"]
+    rid = post(case, binding_id, alert()).json()["request_id"]
+    turn = case.remote.records[rid]
+    card = raise_card(case, turn, None, "call-1")
+    ended(case, rid, "done")
+    allow(case, card)
+    assert carry(case, turn, card, "exec-1").status_code == 200
+    ran = executor_rid(case, turn, card)
+    ended(case, ran, "not_done")
+    ticks(case, 1)
+    ended(case, rounds(case)[-1].request_id, "done")
+    read = ResultEvents.summary
+
+    def unreadable(events, agent_id, of):
+        if of == ran:
+            raise Problem(409, "NATIVE_STATE_INVALID", "synthetic")
+        return read(events, agent_id, of)
+    monkeypatch.setattr(ResultEvents, "summary", unreadable)
+    answer(case, question(case, rid), AGREE)
+    at(case, 16)
+    case.clock.alerts._stalled.clear()
+    ticks(case)
+    said = texts(case)[-1]
+    assert SUMMARY in said and "execute_resource_action" in said and "的結果：\n\n這次讀不到助理的說明" in said
+
+
 @pytest.mark.parametrize("allowed", [False, True])
 def test_a_proposed_fix_that_did_not_run_is_not_called_done(carded, allowed):
     case = carded
@@ -248,7 +356,7 @@ def test_a_proposed_fix_that_did_not_run_is_not_called_done(carded, allowed):
     assert state(case, card) == "pending" and work_of(case, rid).asked is None
     if allowed:  # and its turn could never be sent
         allow(case, card)
-    at(case, 200)
+    at(case, 60 * 24 + 200)
     ticks(case)
     text = question(case, rid).question.command.question.question
     assert "最後提出的動作沒有執行" in text and "請選「繼續查」，會再用最多 US$5。" in text and "做完了" not in text and rounds(case) == []
@@ -319,21 +427,17 @@ def test_alerts_that_come_during_the_first_turn_are_looked_into_together(carded)
     assert post(case, binding_id, alert("alert-3", targets=(VM + "-b",))).json()["request_id"] == batch
 
 
-def test_a_turn_of_an_older_hosted_opens_no_work(carded):
+def test_a_turn_that_does_not_say_how_it_left_its_work_is_looked_into_again(carded):
     case = carded
     binding_id = bind(case)["binding"]["binding_id"]
     rid = post(case, binding_id, alert()).json()["request_id"]
     case.remote.completed(rid)
     ticks(case)
-    assert work_of(case, rid) is None and watch_state(case) is None and rounds(case) == []
+    assert work_of(case, rid).turn.outcome.status == "unreported" and len(rounds(case)) == 1
 
 
 def test_one_resolved_event_clears_every_event_of_its_matter(generic, monkeypatch, request):
-    from shared_context.native_alert_watch import WINDOW_ENV
-    from test_native_alert_result_notice import notified
-    from test_native_hitl_detached_executor import with_hitl
-
-    case = notified(with_hitl(generic, monkeypatch, executor=False), **{WINDOW_ENV: "30"})
+    case = notified(with_hitl(generic, monkeypatch, executor=False))
     case.clock.alerts._now = case.hitl._now = case.at
     binding_id = bind_senders(case)
     rid = send(case, binding_id, event("ticket-1", correlation_id="INC-1")).json()["request_id"]
@@ -406,11 +510,7 @@ def test_a_waiting_card_of_another_matter_is_left_open(carded):
 
 
 def test_a_resolved_event_reaches_one_that_the_running_turn_also_looks_into(generic, monkeypatch):
-    from shared_context.native_alert_watch import WINDOW_ENV
-    from test_native_alert_result_notice import notified
-    from test_native_hitl_detached_executor import with_hitl
-
-    case = notified(with_hitl(generic, monkeypatch, executor=False), **{WINDOW_ENV: "30"})
+    case = notified(with_hitl(generic, monkeypatch, executor=False))
     case.clock.alerts._now = case.hitl._now = case.at
     binding_id = bind_senders(case)
     first, lead, _ = (send(case, binding_id, event(f"ticket-{name}", correlation_id=name)).json()["request_id"]
@@ -589,57 +689,6 @@ def test_the_most_open_works_of_the_largest_batches_fit_their_row():
     assert len(OpenWorks(open=(each,) * OPEN_KEPT).model_dump_json()) < 44 * 1024
 
 
-@pytest.fixture
-def unwatched(carded):
-    """An older Hosted: the first matter's card holds the binding's watch while the next one raised two alternatives."""
-    case = carded
-    binding_id = bind(case)["binding"]["binding_id"]
-    rid = post(case, binding_id, alert()).json()["request_id"]
-    other = post(case, binding_id, alert("alert-2", targets=(VM + "-b",))).json()["request_id"]
-    case.first = raise_card(case, case.remote.records[rid], None, "call-1")
-    case.remote.completed(rid)
-    ticks(case)
-    case.turn = case.remote.records[other]
-    case.start, case.stop = (raise_card(case, case.turn, value, f"call-{number}")
-                             for number, value in enumerate((None, STOP_VM), 2))
-    case.remote.completed(other)
-    ticks(case)
-    case.resolve = lambda: post(case, binding_id, alert("alert-2", condition="Resolved", targets=(VM + "-b",)))
-    return case
-
-
-def test_an_alternative_that_ran_closes_the_other_card_of_a_turn_without_a_watch(unwatched):
-    case = unwatched
-    allow(case, case.start)
-    assert carry(case, case.turn, case.start, "exec-2").status_code == 200
-    ticks(case, 1)
-    assert [state(case, card) for card in (case.first, case.stop)] == ["pending", "interrupted"]
-
-
-def test_a_resolved_alert_closes_the_cards_of_a_turn_without_a_watch(unwatched):
-    case = unwatched
-    assert case.resolve().status_code == 202
-    allow(case, case.start)  # before the clock's next pass
-    ticks(case, 1)
-    assert executor_turns(case) == {}
-    assert [state(case, card) for card in (case.first, case.start, case.stop)] == ["pending", "interrupted", "interrupted"]
-
-
-def test_a_card_a_fix_raised_closes_with_its_alert_without_a_watch(unwatched):
-    case = unwatched
-    assert case.hitl.detached_executor.named(case.first["pending_id"]) == "告警「cpu-high」："
-    allow(case, case.start)
-    assert carry(case, case.turn, case.start, "exec-2").status_code == 200
-    rid = executor_rid(case, case.turn, case.start)
-    more = raise_card(case, case.remote.records[rid], {**STOP_VM, "x": 1}, "call-x")
-    case.remote.completed(rid)
-    ticks(case, 1)
-    assert state(case, more) == "pending"
-    case.resolve()
-    ticks(case, 1)
-    assert state(case, more) == "interrupted"
-
-
 def test_a_summary_that_fails_once_after_a_long_wait_is_read_again(carded, monkeypatch):
     from shared_context.native_result_event import ResultEvents
     read, failed = ResultEvents.summary, []
@@ -661,35 +710,6 @@ def test_the_owner_hears_how_many_are_looked_into_even_when_none_fits():
     from shared_context.native_result_notice import facts_text
 
     assert "一起查的還有 3 則" in facts_text({"alertRule": "r"}, waiting={"count": 3, "recent": []})
-
-
-@pytest.mark.parametrize("watched", [True, False])
-@pytest.mark.parametrize("early", [True, False])
-def test_cards_of_alerts_looked_into_together_close_only_when_all_are_resolved(carded, watched, early):
-    case = carded
-    binding_id = bind(case)["binding"]["binding_id"]
-    rid = post(case, binding_id, alert()).json()["request_id"]
-    lead, _ = (post(case, binding_id, alert(f"alert-{number}", targets=(VM + f"-{number}",))).json()["request_id"]
-               for number in (2, 3))
-    resolve = lambda number: post(case, binding_id, alert(
-        f"alert-{number}", condition="Resolved", targets=(VM + f"-{number}",)))
-    if not watched:
-        raise_card(case, case.remote.records[rid], None, "call-1")
-    case.remote.completed(rid)
-    ticks(case)
-    card = raise_card(case, case.remote.records[lead], STOP_VM, "call-2")
-    assert case.hitl.detached_executor.named(card["pending_id"]) == "告警「cpu-high」等 2 則："
-    if early:
-        resolve(2)
-    case.remote.completed(lead)
-    ticks(case)
-    if not early:
-        resolve(2)
-    ticks(case)
-    assert state(case, card) == "pending"
-    resolve(3)
-    ticks(case)
-    assert state(case, card) == "interrupted"
 
 
 def test_an_alert_resolved_while_it_waited_says_so_to_its_own_turn(carded):
@@ -798,34 +818,3 @@ def test_what_the_owner_allowed_comes_first_and_the_alerts_still_get_their_time(
     monkeypatch.setattr(case.clock.alerts, "tick", lambda note, deadline, clock: order.append(deadline - clock()))
     case.clock.tick()
     assert order == ["actions", case.clock.budget]
-
-
-def test_events_looked_into_together_are_resolved_once_each_is(generic, monkeypatch):
-    """An older Hosted: the fix's watch hears of every event its turn looked into, also of one that resolved and fired
-    again before that turn opened."""
-    from shared_context.native_alert_watch import WINDOW_ENV
-    from test_native_alert_result_notice import notified
-    from test_native_hitl_detached_executor import with_hitl
-
-    case = notified(with_hitl(generic, monkeypatch, executor=False), **{WINDOW_ENV: "30"})
-    case.clock.alerts._now = case.hitl._now = case.at
-    binding_id = bind_senders(case)
-    close = lambda name, id="close": send(
-        case, binding_id, event(f"{id}-{name}", correlation_id=name, status="resolved")).json()
-    first, lead, _ = (send(case, binding_id, event(f"t-{number}", correlation_id=name)).json()["request_id"]
-                      for number, name in enumerate(("INC-1", "INC-2", "INC-3")))
-    close("INC-3", "early")
-    at(case, 1)
-    send(case, binding_id, event("t-3", correlation_id="INC-3"))
-    case.remote.completed(first)
-    ticks(case)
-    case.remote.completed(lead)
-    ticks(case)
-    at(case, 5)
-    seed(case, binding_id, lead, state="verifying", alert_id="t-1", deadline=case.at() + timedelta(minutes=30))
-    assert close("INC-2")["outcome"] == "resolved"
-    ticks(case)
-    assert saved(case, binding_id).state == "verifying"
-    assert close("INC-3")["outcome"] == "resolved"
-    ticks(case)
-    assert saved(case, binding_id).state == "resolved"

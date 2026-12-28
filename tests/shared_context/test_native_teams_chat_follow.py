@@ -18,7 +18,6 @@ from shared_context.native_teams_relay import (
 )
 from test_native_alert_ingress import alert, bind, post
 from test_native_alert_result_notice import fired, notified, texts
-from test_native_alert_watch import at, fix, watched  # fixture
 from test_native_card_notice_send import RELAY as NOTICE_RELAY
 from test_native_question_notice import ANSWERED, sent
 from test_native_teams_relay import RELAY, complete, relay_case, rid, submits
@@ -172,8 +171,8 @@ def test_an_alert_result_the_relay_did_not_take_points_nowhere(alert_api, monkey
 
     responses_lane(monkeypatch)
     case = notified(alert_api)
-    case.answers.append(lambda: Response(200, json={"state": "blocked"}))
     fired(case, CLOSING)
+    case.answers.append(lambda: Response(200, json={"state": "blocked"}))
     case.clock.tick()
     assert Chat.in_partition(case.records, case.partition, case.agent_id, RELAY, "conv_teams_a").followed()[0] is None
 
@@ -182,38 +181,15 @@ def owner_chat(case):
     return Chat.in_partition(case.records, case.partition, case.agent_id, RELAY, "conv_teams_a")
 
 
-def test_a_close_out_points_the_chat_at_its_alerts_conversation_again(watched, monkeypatch):
-    """Dev 2026-12-11 19:26: the owner typed under a close-out after the result's pointer had run out."""
-    responses_lane(monkeypatch)
-    case = watched
-    _, alert_rid = fix(case)
-    follow_chat(owner_chat(case), "conv-older-alert", case.now[0].timestamp())
-    at(case, 30)
-    case.clock.tick()
-    assert texts(case)[-1].startswith("告警「cpu-high」（Sev3）\n\n狀態：需要你處理")
-    followed, until, _ = owner_chat(case).followed()
-    assert followed == case.remote.records[alert_rid].conversation_id
-    assert until == int(case.now[0].timestamp()) + FOLLOW_SECONDS
-
-
-def test_an_alerts_facts_leave_the_chat_where_it_was_while_the_turn_runs(watched, monkeypatch):
+def test_an_alerts_facts_leave_the_chat_where_it_was_while_the_turn_runs(alert_api, monkeypatch):
     """Pointed at the running alert turn, typed messages would wait there until UNCONFIRMED and never be sent."""
     responses_lane(monkeypatch)
-    case = watched
+    case = notified(alert_api)
     follow_chat(owner_chat(case), "conv-before", case.now[0].timestamp())
     post(case, bind(case)["binding"]["binding_id"], alert())
     case.clock.tick()
     assert texts(case)[-1].startswith("告警「cpu-high」（Sev3，觸發）")
     assert owner_chat(case).followed()[0] == "conv-before"
-
-
-def test_facts_and_a_close_out_off_the_responses_lane_point_nowhere(watched):
-    case = watched
-    fix(case)
-    at(case, 30)
-    case.clock.tick()
-    assert len(texts(case)) == 3 and texts(case)[-1].startswith("告警「cpu-high」（Sev3）\n\n狀態：")
-    assert owner_chat(case).followed()[0] is None
 
 
 @pytest.fixture

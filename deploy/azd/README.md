@@ -519,7 +519,7 @@ azd deploy        # 新環境用 azd up
 
 部署完會列出還要人做的事：同意帳號與它的角色、告警綁定、action group、告警規則。告警綁定由主人在工作台助理 A 的 ⚙ 設定「告警」分頁建立。綁在助理 A，因為只有它會接 Teams。
 
-SRE 的批准卡和結果要靠 Teams 送給主人。沒開 `FA_ENABLE_TEAMS` 時只提醒，不會擋；主人不會收到通知，修復後 30 分鐘的觀察也不會執行，但卡片仍可在工作台決定。
+SRE 的批准卡和結果要靠 Teams 送給主人。沒開 `FA_ENABLE_TEAMS` 時只提醒，不會擋；主人不會收到通知，助理也不會接著查到有結論，但卡片仍可在工作台決定。
 
 **開了之後不要改回關**：API 上已有的設定名稱不在 profile 裡時，`azd deploy` 會停下（和 connector 的 client ID 相同）。要停收告警，請停用告警綁定或 action group。`azd down` 會一併刪除這個應用程式，30 天內可還原；「AZNS AAD Webhook」服務主體是整個租用戶共用的，不會刪。
 

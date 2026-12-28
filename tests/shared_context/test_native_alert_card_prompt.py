@@ -7,7 +7,6 @@ import pytest
 
 from shared_context.native_hitl_wire import DETACHED_ENV
 from shared_context.native_outcome import DESCRIPTION
-from test_native_alert_watch import suffixes
 
 # sha256 of the alert turn's suffix (when it is done is from 2026-12-26, not run on dev yet) and of a plain routine's,
 # which dev ran with the flag on at origin/main 359757fc (r5136).
@@ -44,3 +43,27 @@ def test_the_alert_turn_keeps_only_the_platform_rules():
     assert "done only when this work's goal is reached, as its instructions define it" in DESCRIPTION
     for gone in ("修復提案", "處置結果", "結論：", "已讀 skill", "Never stop to ask", "Azure Monitor", "00000000"):
         assert gone not in alert, gone
+
+
+def test_arm_tool_notes_carry_no_per_resource_read_hints():
+    from shared_context.connector_registry import ARM
+    # ADR-0024: per-resource-type read hints come from the approved official skills, not ARM tool notes.
+    assert "get_resource" not in ARM.read.tool_notes
+    assert "execute_resource_action" in ARM.write.tool_notes
+
+
+def suffixes():
+    """``(alert, plain)``: the turn suffix of an alert routine and of a plain scheduled routine."""
+    from datetime import datetime, timezone
+
+    from shared_context.behavior_routine_wire import RoutineOccurrence
+    from shared_context.native_routine_wire import NativeAlertOccurrence, NativeRoutineOrigin, NativeRoutineTurnSource
+
+    occurrence = RoutineOccurrence(routine_id="binding-1", approved_version="v1", time_zone="UTC",
+                                   scheduled_for=datetime(2026, 12, 7, tzinfo=timezone.utc), definition_sha256="a" * 64)
+    base = {"tenant_id": "tenant", "team_id": "team", "owner_oid": "owner", "agent_id": "agent",
+            "conversation_id": "cid", "occurrence": occurrence, "content_sha256": "b" * 64}
+    alert_ = NativeAlertOccurrence(binding_id="binding-1", alert_id="/subscriptions/s/providers/x/alerts/a",
+                                   monitor_condition="Fired")
+    return tuple(NativeRoutineTurnSource(routine=origin, request_id=origin.request_id, status="started").suffix
+                 for origin in (NativeRoutineOrigin(**base, alert=alert_), NativeRoutineOrigin(**base)))

@@ -13,6 +13,23 @@ Neal 2026-12-26 同意：SDK 2.0 升級之前先跑出舊版成績，升級後�
 
 同一題重跑結果會不同，所以每題跑 3 次，記通過幾次（和 [ADR-0026](../../docs/adr/0026-sre-review-fixes.md) 第 5 項相同）。比較兩版時，題目、條件、評審、模型和助理都要一樣。每題只有 3 次，差 1 次不足以說變好或變差，要看原文。
 
+## 評估時關掉長期記憶
+
+FA 的助理每次回答真人前，會先附上幾則長期記憶（Foundry Memory，**預覽**）和 Team 筆記，答完再存新的。所以同一位助理的上一次評估會影響下一次：2026-12-28 重跑 6 次 `healthy-app-no-alarm`，附的記憶有 4 種，裡面有以前幾次查到的結論。
+
+評估前用 `memory-off` 把助理切到一個複本版本，只拿掉記憶庫的設定，其他設定和 image 都不變；評完用 `memory-on` 切回原版。沒有記憶庫設定時，私人記憶和 Team 筆記都不讀也不存。
+
+| 做法 | 結論 |
+|---|---|
+| 評估時關掉 | 採用。每次附的內容都一樣（沒有），也不會存；不必改助理的程式，舊版也能用。 |
+| 固定附同一組記憶 | 不用。[官方文件](https://learn.microsoft.com/azure/foundry/agents/how-to/memory-usage)沒有保證同樣的搜尋每次結果相同，也沒有寫怎麼只讀不存；要改助理的程式才做得到。 |
+| 每次換新的記憶範圍（scope），用完刪掉 | 不用。私人記憶的範圍由助理名稱算出，要新建助理和身分，還要刪資料，兩者都要先由 Neal 決定；Team 筆記整個 Team 共用，換助理還是同一份。 |
+| 題目寫「不要記住」 | 不用。只會不存，舊的照樣附上，而且改了題目。 |
+
+代價是這 14 題量不到「記憶有沒有幫上忙」，也不能和以前開著記憶跑的成績比。要比兩版，兩版都要關掉再跑。
+
+`send` 會讀每個回合的回條，記下兩種記憶為什麼沒附。只要有一個回合附了記憶，或完成的回合沒有這項紀錄，就立刻停下來；這個資料夾也不能再加新的結果。`judge` 和 `foundry` 遇到這種結果會先印警告，舊資料夾仍可拿來比較評審。
+
 ## 為什麼這樣接 Foundry Evaluation
 
 | 做法 | 結論 |
@@ -60,11 +77,16 @@ Ignite 2026 的[公告](https://devblogs.microsoft.com/foundry/whats-new-in-micr
 需要 `src/fa-shared-context-poc` 的 Python 環境、已登入的 `az`（用環境專屬的 `AZURE_CONFIG_DIR`）和 `gh`。`send` 和 `foundry` 會花錢，先照 [AGENTS](../../AGENTS.md) 確認停損和 dev 時段。`--out` 會存原始回覆和工具結果，所以必須在 repo 外面。
 
 ```bash
+python agent_cases.py memory-off --project <Foundry 專案 endpoint> --agent-name <助理在 Foundry 的名稱>
 python agent_cases.py send    --out <repo 外的資料夾> --build <版本> --config <工作台的 config.json> --agent <助理 ID> --workspace <Log Analytics workspace ID> --subscription <Azure 訂閱 ID> --repeat 3
 python agent_cases.py judge   --out <同一個資料夾> --workspace <同上>
 python agent_cases.py foundry --out <同一個資料夾> --build <版本> --project <Foundry 專案 endpoint>
+python agent_cases.py memory-on  --project <Foundry 專案 endpoint> --agent-name <助理在 Foundry 的名稱> --version <memory-off 印出的原版號>
 ```
 
+- `memory-off` 和 `memory-on` 會改助理的版本和流量，只在排定的 dev 時段用。這段時間別人用這位助理，也讀不到舊記憶，說的話也不會存成記憶。中途停掉時也要記得跑 `memory-on`，再核對一次現在的版本。
+- 記憶關著時不要部署：部署是從現在的版本複製，部署設定沒有列出記憶庫的助理，會一直沒有記憶。真的部署過，`memory-on` 會拒絕；請看現在的版本有沒有 `FA_PRIVATE_MEMORY_STORE`，沒有就在下次部署的設定補回。
+- 切換後的第一則可能還是舊版回答，執行環境也會跟著換。先用另一個資料夾跑 `send --case model-identity`，印出 `completed` 而且沒有因為記憶停下來，才開始正式評估；停下來就換資料夾再跑一次。
 - `send` 可以中斷後再跑：有結果的案例會跳過；送出後沒存到結果的也不會重送，只會印出它的 request ID。同一個資料夾只放同一版、同一位助理、同一個模型和同樣的題目。
 - 某個回合查不到費用時會停下來，請先讀它的回條。前置條件不符的案例（例如該停著的 VM 正在跑）會印 `SKIP`，不算失敗。
 - 費用用定價算，不扣快取折扣，所以會高估（2026-12-26 約是扣掉快取折扣後的 3 倍）；到 `--stop-usd`（預設 8）就停。
@@ -82,11 +104,13 @@ python agent_cases.py foundry --out <同一個資料夾> --build <版本> --proj
 - `send` 用的 FA 程式不能比要評的版本舊，不然會讀不懂新版 SDK 的回條，印出 `NATIVE_STATE_INVALID`。這時回合可能已經正常做完，換新程式讀原回條，不要重送。
 - `log-window-count` 查固定日期的紀錄。超過 Log Analytics 的保留期後要換日期，換了就不能和舊成績比。
 - 文字判定靠預覽功能，官方不建議用在正式工作負載，行為也可能改變。成績突然變了，先用同一批舊回覆重評一次，分清楚是助理變了還是評審變了。
-- 同一位助理可能記得上次的題目，這點沒有查過。
+- 關掉長期記憶後，助理電腦裡的檔案和瀏覽器登入狀態仍會留到下一次；檔案題用隨機代號避開，其他影響沒有查過。
+- `memory-off`、`memory-on` 和回條檢查只有離線測試，還沒在 dev 跑過。
 
 ## Verified against
 
 - 程式基準：PR 1633、PR 1636；FA API 和工作台連線程式讀的是 `a9e07d79`。
 - 已讀程式：`web_test_console/responses.py`、`native.py`、`adapter.py`，`shared_context/behavior_native_turn_wire.py`（`NativeReceipt`）、`native_progress_wire.py`、`native_turns.py`（對話與 SDK session 的對應）。
-- 實際驗證：離線測試 24 項通過；dev 助理 B 升級前後每案各 3 次；`foundry` 指令實際評過升級前後各 42 則，結果見 [progress](../../docs/progress.md#agent-cases-1226)。
+- 長期記憶：讀過 `behavior_private_memory.py`、`native_private_memory.py`、`native_team_memory.py`、`native_assembly.py`、`behavior_agent_versions.py`（`7bfc8e43`，2026-12-28）。
+- 實際驗證：離線測試 34 項通過；dev 助理 B 升級前後每案各 3 次；`foundry` 指令實際評過升級前後各 42 則，結果見 [progress](../../docs/progress.md#agent-cases-1226)。
 - 證據與限制：回覆由 AI 讀過，沒有人工複核。逾時取消和中斷後續跑只有離線測試。

@@ -57,10 +57,10 @@ def install_native_routine_routes(app, composition, *, enabled):
                 composition.detached_executor = app.state.native_detached_executor = executor
                 app.state.native_routine_clock.executor = executor
                 if app.state.native_routine_clock.alerts is not None:
-                    # ADR-0028 step 2: an allow on a card whose alert incident ended opens no executor turn.
+                    # ADR-0028 step 2: an allow on a card whose alert work ended opens no executor turn.
                     executor.ended = app.state.native_routine_clock.alerts.card_ended
+                    executor.resolved = app.state.native_routine_clock.alerts.card_resolved
                     executor.named = app.state.native_routine_clock.alerts.card_named
-                    executor.followed = app.state.native_routine_clock.alerts.card_followed
                     # Neal 2026-12-11: the executor turn's reply goes to Teams by the alert result notice's sender,
                     # installed with the alert routes (None while FA_ALERT_RESULT_NOTICE or the notify relay is off).
                     executor.results = lambda: app.state.native_routine_clock.alerts.result_notice

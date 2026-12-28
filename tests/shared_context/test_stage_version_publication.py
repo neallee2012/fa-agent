@@ -45,9 +45,8 @@ def test_stage_a_b_and_api_enable_the_approved_hitl_groups_and_reader_catalog():
     assert stage["api_environment"]["FA_TEAMS_RELAY_ENABLED"] == "1"
     # v69: alert-turn result notice (ADR-0020 addendum), reply images (ADR-0021) and the stage workbench link.
     assert stage["api_environment"]["FA_ALERT_RESULT_NOTICE"] == "1"
-    # v72: ADR-0028 step 3; the API runs the detached cards and an alert's fix is watched for 30 minutes.
+    # v72: ADR-0028 step 3; the API runs the detached cards.
     assert stage["api_environment"]["FA_NATIVE_HITL_DETACHED_EXECUTOR"] == "1"
-    assert stage["api_environment"]["FA_ALERT_VERIFY_WINDOW_MINUTES"] == "30"
     assert stage["api_environment"]["FA_TEAMS_RELAY_IMAGES"] == "1"
     workbench = stage["api_environment"]["FA_WORKBENCH_URL"]
     assert workbench.startswith("https://" + stage["console_app"] + ".")

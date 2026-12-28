@@ -253,7 +253,7 @@ def _unknown():
 
 class NativeHitlService:
     def __init__(self, store: BehaviorStore, verifier: BehaviorJwtVerifier, *, resolve_agent, clock,
-                 ttl_seconds=600, interactive_ttl_seconds=86400, detached_ttl_seconds=1800):
+                 ttl_seconds=600, interactive_ttl_seconds=86400, detached_ttl_seconds=86400):
         self.wait_seconds = {"background": ttl_seconds, "interactive": interactive_ttl_seconds,
                              "detached": detached_ttl_seconds}
         if not isinstance(verifier, BehaviorJwtVerifier) or any(
@@ -944,21 +944,23 @@ class NativeHitlService:
         """The saved command of approval card ``pid``: its action and how it waits."""
         return self._load(self.store.read_record(pid), pid, NativeHitlPending).command
 
-    def end_detached(self, pid):
+    def end_detached(self, pid, undecided=False):
         """ADR-0028 step 2 「API 自己能關卡」: the alert incident of detached card ``pid`` ended, so the card closes as
         interrupted while it is undecided, or allowed and no call carried it yet; then a late allow (409), ``/authorize``
         (403) and the executor (``run``) all refuse it. A card that carried a call, ended, or whose card or allow window
         already ran out (nothing can use it, and its records still say how it ended) stays as it is. API-internal, so
-        no Agent identity: one create-only request per card, CAS on the rows it read."""
+        no Agent identity: one create-only request per card, CAS on the rows it read. ``undecided``: only a card the
+        owner has not decided, so an allow that comes first stands (its own request, or that would answer a later end)."""
         pending = self._load(self.store.read_record(pid), pid, NativeHitlPending)
         tenant, team = pending.tenant_id, pending.team_id
         skey, use, gkey = (hitl_key(kind, tenant, team, pid) for kind in ("state", "detached-use", "grant"))
-        close_id = hitl_key("incident-close", tenant, team, pid)
+        close_id = hitl_key("undecided-close" if undecided else "incident-close", tenant, team, pid)
 
         def changes(rows):
             state = _record(rows, skey, _State)
             grant = None if rows[gkey] is None else _record(rows, gkey, NativeHitlOnceGrant)
-            if (pending.command.wait != "detached" or state.status not in _CLOSES or rows[use] is not None
+            if (pending.command.wait != "detached" or state.status not in _CLOSES
+                    or undecided and state.status != "pending" or rows[use] is not None
                     or self._now() >= self._deadline(pending, grant if state.status == "allow" else None)):
                 return ControlChanges(result={"pending_id": pid, "status": state.status})
             closed = state.model_copy(update={"status": "interrupted", "close_id": close_id})
@@ -1198,8 +1200,9 @@ class NativeHitlService:
             grant = NativeHitlOnceGrant(
                 **scope, grant_id=grant_id, approval=self._reference(pending),
                 action_digest=pending.command.action_digest, decision_id=decision_id, rules_revision=revision,
-                # A detached allow runs in a later turn: its window starts now, however late in the card's life.
-                expires_at=now + timedelta(seconds=self.wait_seconds["detached"])
+                # A detached allow runs in a later turn: it lasts as long as its card did, from now
+                # (``DetachedExecutor.allowed_at``).
+                expires_at=now + (pending.expires_at - pending.created_at)
                 if pending.command.wait == "detached" else pending.expires_at)
             writes += (_write(grant_id, grant, "create"),)
         return ControlChanges(writes=writes, result={

@@ -12,9 +12,6 @@ import pytest
 from test_native_alert_ingress import (
     AZNS_OID, INSTRUCTION, SCOPE, WEBHOOK, alert, alert_api, alert_turns, bind, post, sends, webhook_token)
 from test_native_alert_result_notice import notified, texts
-from test_native_alert_watch import at, saved, seed
-from shared_context.native_alert_watch import WINDOW_ENV
-from shared_context.native_result_notice import close_out_message
 from test_conversation_transfer_startup import synthetic_standing_v1
 from instruction_flow_helpers import instruction_models
 from test_m3_auth import jwk_client, signing_key
@@ -249,50 +246,6 @@ def test_trigger_data_stays_within_the_bound_whatever_the_event_sizes():
         data = event_trigger_data(source, received, unopened)
         assert _size(data) <= TRIGGER_DATA_BYTES and store_stable(data)
         assert data["event"]["id"] == worst
-
-
-def test_a_generic_events_watch_keeps_its_name_for_the_close_out_and_no_rule_to_match(watched_generic):
-    from types import SimpleNamespace
-
-    case = watched_generic
-    binding_id = bind_senders(case)
-    rid = send(case, binding_id, event(correlation_id="INC-1")).json()["request_id"]
-    alerts = case.clock.alerts
-    watch = alerts._cards_raised(alerts._intent(rid), SimpleNamespace(agent_id=view(case, binding_id)["binding"]["agent_id"]),
-                                 ("a" * 64,))
-    assert watch.alert_rule == "" and close_out_message(watch.model_copy(update={"state": "expired"}), "").startswith(
-        "告警「INC-1」\n\n狀態：")
-
-
-# With the watch and the Teams result on (ADR-0023): opened, fixed, resolved, then reopened as a new event.
-
-
-@pytest.fixture
-def watched_generic(generic):
-    case = notified(generic, **{WINDOW_ENV: "30"})
-    case.clock.alerts._now = case.at
-    return case
-
-
-def test_the_same_correlation_opened_resolved_then_reopened_with_a_new_id_is_a_new_event(watched_generic):
-    case = watched_generic
-    binding_id = bind_senders(case)
-    first = send(case, binding_id, event("ticket-1", correlation_id="INC-1")).json()["request_id"]
-    case.remote.completed(first)
-    case.clock.tick()
-    assert view(case, binding_id)["in_flight"] is None and texts(case), "the result went to Teams"
-    seed(case, binding_id, first, state="verifying", alert_id="ticket-1", deadline=case.at() + timedelta(minutes=30))
-    watch = saved(case, binding_id)
-    assert (watch.state, watch.fix_rid, watch.alert_id) == ("verifying", first, "ticket-1")
-    at(case, 5)
-    assert send(case, binding_id, event("close-1", correlation_id="INC-1", status="resolved")).json()[
-        "outcome"] == "resolved"
-    at(case, 6)
-    case.clock.tick()
-    assert saved(case, binding_id).state == "resolved"
-    reopened = send(case, binding_id, event("ticket-1-reopen", correlation_id="INC-1"))
-    assert reopened.status_code == 202 and reopened.json()["outcome"] == "dispatch"
-    assert set(alert_turns(case)) == {first, reopened.json()["request_id"]}
 
 
 def test_an_event_that_waits_is_saved_before_its_202_and_sent_again_is_the_same_one(generic, monkeypatch):

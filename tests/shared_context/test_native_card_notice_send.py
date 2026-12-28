@@ -5,6 +5,7 @@ doubles. No Teams, relay or Azure."""
 import copy
 from datetime import timedelta
 import json
+import re
 from types import SimpleNamespace
 
 import httpx
@@ -540,7 +541,8 @@ def test_the_relays_own_code_takes_the_notice_and_words_it_as_the_api_measured(m
     body = RelayCardNotice(reference=REFERENCE, cards=cards, more=more, workbench_url=url)
     taken = relay_source().NOTICE.validate_json(body.model_dump_json())
     assert [card.subject for card in taken.cards] == [None, "vm-1（rg-1）"]
-    assert taken.text() == notice_text(cards, more, url)
+    said = re.sub(r"\d\d-\d\d \d\d:\d\d", "00-00 00:00", taken.text())  # measured before the time is known, as long
+    assert said == notice_text(cards, more, url)
     assert "目的：重新開機 恢復服務。\n原因：15:47 告警；\\u202eVM 已停止。\n工具：" in taken.text()
 
 

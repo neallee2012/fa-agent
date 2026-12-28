@@ -3,7 +3,7 @@ RID in the card's conversation, the routine clock resends one a crash dropped, a
 Signed local HTTP into the real routine, alert and HITL routes; the Hosted session is the fake transport."""
 
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -28,7 +28,7 @@ from test_conversation_transfer_startup import synthetic_standing_v1  # fixture
 from test_m3_auth import jwk_client, signing_key, token  # fixtures
 from test_native_alert_ingress import alert, alert_api, bind, post  # fixture
 from test_native_alert_result_notice import notified, texts
-from test_native_routine_api import routine_api  # fixture
+from test_native_routine_api import daily_definition, routine_api  # fixture
 from test_native_teams_chat_follow import owner_chat, responses_lane
 from test_native_turn_api import native_api  # fixture
 from test_team_agent_routing import _register_scope, team_agent  # fixture
@@ -174,6 +174,117 @@ def test_a_crash_between_the_allow_and_the_send_is_sent_once_by_the_clock(execut
     assert len(case.remote.calls) == calls
 
 
+def reads(case, monkeypatch):
+    """The store reads of one clock tick, by key."""
+    found, read = [], type(case.store).read_record
+    with monkeypatch.context() as counting:
+        counting.setattr(type(case.store), "read_record", lambda self, key: found.append(key) or read(self, key))
+        case.executor.tick(lambda *_, **__: None, float("inf"))
+    return found
+
+
+def test_a_waiting_card_costs_the_clock_few_reads_and_one_with_nothing_left_costs_none(executor_api, monkeypatch):
+    """A card may wait a day, so the clock meets each about 1,400 times."""
+    case = executor_api
+    turn = alert_turn(case)
+    waiting = raise_card(case, turn, call_id="call-waiting")
+    assert len(reads(case, monkeypatch)) <= 12
+    allow(case, waiting, "deny")
+    ran_ = raise_card(case, turn, {**ARGUMENTS, "action": "restart"}, "call-ran")
+    allow(case, ran_)
+    case.remote.completed(executor_rid(case, turn, ran_))
+    reads(case, monkeypatch)
+    reads(case, monkeypatch)
+    assert reads(case, monkeypatch) == []
+
+
+def test_an_allow_lasts_as_long_as_its_card_did_and_says_when_it_was_given(executor_api):
+    """Also across a change of the setting while the card waits."""
+    case = executor_api
+    turn = alert_turn(case)
+    card = raise_card(case, turn)
+    case.executor.pool = SimpleNamespace(submit=lambda *_: None)
+    window = case.hitl.wait_seconds["detached"]
+    case.hitl.wait_seconds = {**case.hitl.wait_seconds, "detached": 2 * window}
+    now = case.hitl._now() + timedelta(minutes=20)
+    case.hitl.clock = lambda: now
+    allow(case, card)
+    assert case.executor.allowed_at(card["pending_id"]) == now
+    case.hitl.clock = lambda: now + timedelta(seconds=window + 1)
+    assert case.executor.fate(card["pending_id"]) == "unrun"
+
+
+def test_a_day_long_card_is_still_followed_after_the_setting_goes_back_to_thirty_minutes(executor_api):
+    case = executor_api
+    turn = alert_turn(case)
+    case.hitl.wait_seconds = {**case.hitl.wait_seconds, "detached": 86400}
+    card = raise_card(case, turn)
+    case.hitl.wait_seconds = {**case.hitl.wait_seconds, "detached": 1800}
+    allow(case, card)
+    case.remote.completed(executor_rid(case, turn, card))
+    assert case.executor.fate(card["pending_id"]) != "unrun"
+    case.clock.tick()
+    assert case.executor.fate(card["pending_id"]) == "unrun"  # its turn ended, without carrying the call
+
+
+@pytest.mark.parametrize("resolved", ["12-28 01:00", None, "unread"])
+def test_the_turn_is_told_when_the_card_was_raised_and_allowed_and_when_the_alert_resolved(executor_api, resolved):
+    case = executor_api
+    turn = alert_turn(case)
+
+    def at(_pid):
+        if resolved == "unread":
+            raise Problem(503, "FOUNDRY_UNAVAILABLE", "synthetic")
+        return None if resolved is None else datetime(2026, 12, 27, 17, tzinfo=timezone.utc)
+    case.executor.resolved = at
+    start = datetime(2026, 12, 27, 6, tzinfo=timezone.utc)
+    case.hitl.clock = lambda: start
+    card = raise_card(case, turn)
+    case.hitl.clock = lambda: start + timedelta(minutes=12)
+    allow(case, card)
+    said = case.remote.records[executor_rid(case, turn, card)].command.content.split("。")[0]
+    assert said == "主人已在批准卡上允許下面這一個動作（台北時間 12-27 14:00 提出，台北時間 12-27 14:12 允許" + (
+        "；這則告警已在台北時間 12-28 01:00 解除）" if resolved == "12-28 01:00" else "）")
+
+
+def test_a_routines_card_waits_until_a_later_run_raises_its_own_and_an_allowed_one_still_runs(executor_api):
+    case = executor_api
+    due = case.c.h.time.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    saved = case.client.post(case.routine_prefix + "/definitions", headers=case.headers, json=daily_definition(
+        enabled=True, schedule={"kind": "daily", "time_zone": "UTC", "local_time": due.strftime("%H:%M"),
+                                 "every_minutes": 15}))
+    assert saved.status_code == 200, saved.text
+
+    def run(at):
+        case.c.h.time = at + timedelta(seconds=2)
+        rid = case.trigger({"routine_id": "daily-summary", "scheduled_for": at.isoformat()}).json()["request_id"]
+        case.remote.completed(rid)
+        return case.remote.records[rid]
+
+    case.hitl.wait_seconds = {**case.hitl.wait_seconds, "detached": 86400}
+    first = run(due)
+    undecided = raise_card(case, first, call_id="call-undecided")
+    allowed = raise_card(case, first, {**ARGUMENTS, "action": "restart"}, "call-allowed")
+    case.executor.pool = SimpleNamespace(submit=lambda *_: None)
+    allow(case, allowed)
+    case.executor.run(undecided["pending_id"])
+    fate = case.executor.fate
+    assert (fate(undecided["pending_id"]), fate(allowed["pending_id"])) == ("waiting", "waiting")
+    run(due + timedelta(minutes=15))  # nothing to ask: the card still stands
+    case.executor.run(undecided["pending_id"])
+    assert fate(undecided["pending_id"]) == "waiting"
+    third = run(due + timedelta(minutes=30))
+    raise_card(case, third, call_id="call-anew")
+    case.c.h.time += timedelta(seconds=5)  # e.g. the next step an earlier run's allowed card asked for
+    after = raise_card(case, first, {**ARGUMENTS, "action": "stop"}, "call-after")
+    case.executor.run(after["pending_id"])
+    assert fate(after["pending_id"]) == "waiting"
+    case.hitl.end_detached(allowed["pending_id"], undecided=True)  # the owner's allow came between the read and this
+    for card in (undecided, allowed):
+        case.executor.run(card["pending_id"])
+    assert fate(undecided["pending_id"]) == "unrun" and list(executor_turns(case)) == [executor_rid(case, first, allowed)]
+
+
 def test_an_undecided_denied_unsendable_or_expired_card_opens_nothing(executor_api, monkeypatch, caplog):
     case = executor_api
     turn = alert_turn(case)
@@ -192,7 +303,7 @@ def test_an_undecided_denied_unsendable_or_expired_card_opens_nothing(executor_a
     case.executor.pool = SimpleNamespace(submit=lambda *_: None)
     allow(case, late)
     clock = case.hitl.clock
-    case.hitl.clock = lambda: clock() + timedelta(minutes=31)
+    case.hitl.clock = lambda: clock() + timedelta(hours=24, minutes=1)
     case.executor.run(late["pending_id"])
     assert executor_turns(case) == {}
     # Nor is one saved before a send that failed (an image that refuses ``executes``): retried only inside the window.
@@ -215,7 +326,7 @@ def test_an_undecided_denied_unsendable_or_expired_card_opens_nothing(executor_a
     deferred = [r for r in caplog.records if r.name.endswith("native_routine_clock")
                 and r.getMessage().startswith("FA_DETACHED_EXECUTOR_DEFERRED card=" + failed["pending_id"][:8])]
     assert sends.count(rid) == 3 and len(deferred) == 1
-    case.hitl.clock = lambda: clock() + timedelta(minutes=31)
+    case.hitl.clock = lambda: clock() + timedelta(hours=24, minutes=1)
     case.clock.tick()
     case.executor.run(failed["pending_id"])
     assert sends.count(rid) == 3 and rid not in case.remote.records

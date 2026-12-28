@@ -21,7 +21,7 @@ from .behavior_native_turn_wire import NATIVE_STATE_FULL
 from .behavior_operations import _parse
 from .behavior_wire import Identifier, WireModel
 from .errors import Problem
-from .native_alert_watch import LINES, TAIPEI, busy_left, busy_with, close_out_text, visible
+from .native_alert_watch import LINES, TAIPEI, busy_left, busy_with, visible
 
 # The Activity relay polls one Teams message for at most 280 s from when it received it (src/fa-teams-relay WAIT_SECONDS),
 # which is before the API first sees it, so past ``until`` that message no longer polls.
@@ -258,8 +258,7 @@ FACTS_UNBLOCK_CARD = "請到工作台處理。"
 QUESTION_PREVIEW_CHARS = 200
 # The relay's own numbers (``numbered``): Teams shows at most six buttons, and one of about this width whole.
 MAX_BUTTONS, BUTTON_WIDTH = 6, 32
-# Its first line under this one already says 「狀態：<how>」 (``close_out_text``).
-CLOSE_OUT_HEADING = "告警「{rule}」{details}"
+WORK_HEADING = "告警「{rule}」{details}"
 REFUSED = ("告警「{rule}」{details}沒有交給助理，這則不會自動補查。常見原因是助理的設定或 skill 改過，請到工作台確認；"
            "沒修好的話，之後的告警也可能送不進去。")
 # Resource names the facts message lists; the trigger data keeps at most five IDs.
@@ -345,14 +344,7 @@ def refused_message(essentials, workbench_url):
 
 def work_heading(essentials):
     rule, details = _named(essentials)
-    return CLOSE_OUT_HEADING.format(rule=rule, details=f"（{details}）" if details else "")
-
-
-def close_out_message(watch, workbench_url, stepped=False):
-    """A close-out nothing else carries (``AlertWatch.standalone``), as its own Teams message. ``stepped``: the relay
-    adds the steps and the workbench below it."""
-    text = work_heading(watch.essentials) + LINES + close_out_text(watch, stepped)
-    return text + "\n\n" + ALERT_WORKBENCH + workbench_url if workbench_url and not stepped else text
+    return WORK_HEADING.format(rule=rule, details=f"（{details}）" if details else "")
 
 
 class ResultNotices:

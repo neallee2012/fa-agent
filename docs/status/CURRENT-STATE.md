@@ -1,7 +1,7 @@
 # CURRENT-STATE — FA 開工摘要
 
 > **非權威快照**；先讀 AGENTS 與本檔，再按需讀來源。[維護規範](../CONVENTIONS.md#8-current-state)：60行／UTF-8 8KiB內。
-> 2026-12-27（+08）；stage版本見[release.json](../../deploy/stage/release.json)。**第58版起存超過4個skill（或模板超8192 bytes、catalog超4096 bytes）後不能退回第57版前的image**；56版起刪除後API不能退回56版前；73版起stage API不能退回73版前（卡片事件）。API只送v3、閘門武裝，GUARD="1"（不能關、不退版）。
+> 2026-12-28（+08）；stage版本見[release.json](../../deploy/stage/release.json)。**第58版起存超過4個skill（或模板超8192 bytes、catalog超4096 bytes）後不能退回第57版前的image**；56版起刪除後API不能退回56版前；73版起stage API不能退回73版前（卡片事件）。API只送v3、閘門武裝，GUARD="1"（不能關、不退版）。
 > 本文不是操作批准；原資料、回條、unknown與費用上限以來源為準。
 
 ## 現在在哪
@@ -45,8 +45,8 @@
 | 對話存滿 | [已上stage](../progress.md#state-full-1226)；dev部分過，stage未驗 |
 | SDK2.0 | [已上stage](../progress.md#sdk2-upgrade-1226)；[案例265版39、267版42／42](../progress.md#agent-cases-267) |
 | WebIQ只留toolbox | dev[三步](../../deploy/README.md#dev-webiq-env-removal)做完；stage沒做 |
-| 排程接原對話 | Neal 12-01（[說明](../../src/fa-shared-context-poc/README.md#native-routine-same-conversation)）；dev 12-01原對話無人值守跑1次、`never`不出卡（[紀錄](../progress.md#sre-gap-1201)）；12-02 A接原對話InputTokens約2.8倍、無429。 |
-| SRE對照 | [0018](../adr/0018-alert-ingress-push.md)入口dev、stage已開；0017、知識庫待Neal；[0028](../adr/0028-sre-as-application.md)第2～5步、[2之二](../adr/0028-sre-as-application.md#step2b-stage-1214)dev、stage跑通；[0029](../progress.md#report-outcome-1226)已上stage、真告警未驗；[健康模型告警通](../progress.md#stage-health-model-1216) |
+| 排程接原對話 | Neal 12-01（[說明](../../src/fa-shared-context-poc/README.md#native-routine-same-conversation)）；dev 12-01原對話無人值守跑1次、`never`不出卡（[紀錄](../progress.md#sre-gap-1201)）。 |
+| SRE對照 | [0018](../adr/0018-alert-ingress-push.md)入口dev、stage已開；0017、知識庫待Neal；[0028](../adr/0028-sre-as-application.md)第2～5步、[2之二](../adr/0028-sre-as-application.md#step2b-stage-1214)dev、stage跑通；[0029](../progress.md#report-outcome-1226)已上stage、真告警未驗，[第3步](../progress.md#card-one-day-1227)dev過；[健康模型告警通](../progress.md#stage-health-model-1216) |
 | [ADR-0027](../adr/0027-connectors-per-turn.md) | connector每回合取，dev已驗 |
 | 接手必知（未修） | `native_turns.py`回合尾巴：Hosted存檔後才標completed（manual／diag／委派等回合先停SDK，上限約15秒，auto不停）；#916已合，dev沒碰到競態。 |
 | 開放項目 | [較早9項](../progress.md#current-state-trim-1116)；發布記send RTT p50／p95。 |

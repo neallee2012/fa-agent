@@ -43,7 +43,7 @@ def event_trigger_data(event, received_at, unopened):
 def event_delivery(event, received_at):
     """A new event, named by its ``id``; it happened when FA received it."""
     return AlertDelivery(
-        alert_id=event.id, condition="Fired", fired_at=received_at, title=_clip(event.correlation_id or event.id), rule="",
+        alert_id=event.id, condition="Fired", fired_at=received_at, title=_clip(event.correlation_id or event.id),
         payload_sha256=material_digest({"event": event.model_dump(mode="json")}),
         trigger_data=lambda unopened: event_trigger_data(event, received_at, unopened))
 
@@ -53,5 +53,5 @@ def resolved_delivery(event, opened, rid, received_at):
     RID, so every later ``resolved`` of the same event, whatever its ``id`` or ``details``, reads the first back."""
     return AlertDelivery(
         alert_id=opened.alert_id, condition="Resolved", fired_at=received_at, title=_clip(event.correlation_id),
-        rule="", payload_sha256=material_digest({"resolved": rid}),
+        payload_sha256=material_digest({"resolved": rid}),
         trigger_data=lambda unopened: event_trigger_data(event, received_at, None))

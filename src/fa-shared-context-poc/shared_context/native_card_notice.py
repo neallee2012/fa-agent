@@ -35,6 +35,7 @@ from .behavior_foundry import FOUNDRY_TOKEN_SCOPE
 from .behavior_operations import _parse
 from .behavior_wire import Digest, Identifier, WireModel
 from .errors import Problem
+from .native_alert_watch import TAIPEI_TIME
 from .native_hitl import OPEN_CARD_PREFIX
 from .native_hitl_attention import _open_card, approval_code
 from .native_hitl_wire import (
@@ -172,7 +173,7 @@ class RelayOutcome(WireModel):
 # The relay's wording (src/fa-teams-relay/main.py, NOTICE_* and ``visible``), copied so the API measures the exact
 # text the relay will send; tests/shared_context/test_native_card_notice_send.py pins the two copies together.
 NOTICE_HEAD = "助理有 {count} 步在等你批准。"
-NOTICE_CARD = "{index}. {step}\n約剩 {minutes} 分鐘。請按下面的「允許」或「拒絕」；按鈕沒出現時，請到工作台處理。"
+NOTICE_CARD = "{index}. {step}\n{until} 前有效。請按下面的「允許」或「拒絕」；按鈕沒出現時，請到工作台處理。"
 NOTICE_STEP = "工具：{tool}\n目標：{target}\n參數：{arguments}"
 NOTICE_MORE = "另外 {more} 步放不進這則訊息，請到工作台處理。"
 NOTICE_WORKBENCH = "也可以到工作台處理：{url}"
@@ -188,7 +189,7 @@ def step_json(card):
 def notice_text(cards, more, workbench_url):
     """The shortest text the relay sends for these fields, its last resort (ADR-0020 section 3 「看得見」)."""
     blocks = [NOTICE_HEAD.format(count=len(cards) + more)]
-    blocks += [NOTICE_CARD.format(index=index, step=step_json(card), minutes=card.minutes_left)
+    blocks += [NOTICE_CARD.format(index=index, step=step_json(card), until=TAIPEI_TIME)
                for index, card in enumerate(cards, 1)]
     if more:
         blocks.append(NOTICE_MORE.format(more=more))
@@ -537,9 +538,8 @@ class CardNotices:
 
     def refuse_unshown(self, command):
         """ADR-0028 step 2: before a detached card exists, refuse one whose notice alone would not show it with its
-        code, by the same ``fit`` its notice uses, at the card's longest ``minutes_left``."""
-        card = relay_step(command, NoticeCard, code="000000",
-                          minutes_left=self.hitl.wait_seconds["detached"] // 60)
+        code, by the same ``fit`` its notice uses."""
+        card = relay_step(command, NoticeCard, code="000000", minutes_left=1)
         if not fit({"card": card}, self.workbench):
             raise Problem(413, "NATIVE_HITL_CARD_TOO_LARGE", "the card's notice would not show its full arguments")
 

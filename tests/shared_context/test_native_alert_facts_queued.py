@@ -182,3 +182,14 @@ def test_a_card_of_another_agent_is_not_what_the_alert_waits_behind(bare):
 
 def test_a_card_on_the_alert_turn_itself_is_not_what_it_waits_behind(facts):
     assert facts_of(facts, alert_rid="rid-one") == [WORKING] and facts.reads == []
+
+
+def test_the_facts_message_names_the_alert_its_resources_and_the_time_in_taipei():
+    essentials = {"alertRule": "vm-" + chr(0x202E) + "stopped", "severity": "Sev1",
+                  "firedDateTime": "2026-12-07T11:57:00+00:00",
+                  "alertTargetCount": 7, "alertTargetIDs": [f"/subscriptions/s/resourceGroups/g/providers/x/vm-{n}"
+                                                            for n in range(5)]}
+    assert facts_text(essentials) == (
+        "告警「vm-\\u202estopped」（Sev1，觸發）\n\n資源：vm-0、vm-1、vm-2、vm-3、vm-4（另有 2 個）\n\n"
+        "觸發時間：2026-12-07 19:57（台北時間）\n\n助理正在查原因，查完會把回覆傳給你。")
+    assert facts_text({}) == "告警「未命名規則」（觸發）\n\n助理正在查原因，查完會把回覆傳給你。"

@@ -286,7 +286,7 @@ python deploy/azd/onboarding_check.py
 
 1. 停掉測試 VM：`az vm stop --ids "<測試 VM 的完整 resource ID>"`。
 2. 等規則觸發。`az vm stop` 的 VM 仍會計費，做完要啟動或解除配置。
-3. 主人在 Teams 看診斷結果。出現批准卡時，先看助理寫的目的和原因，再核對資源名稱和參數，然後按「允許」。卡片約 30 分鐘內有效。
+3. 主人在 Teams 看診斷結果。出現批准卡時，先看助理寫的目的和原因，再核對資源名稱和參數，然後按「允許」。卡片可以等一天，上面寫著有效到幾點。
 
 **讀回**：三件事都看到，才算完成。
 
@@ -389,8 +389,8 @@ az containerapp logs show -g "rg-<環境名稱>" -n (azd env get-value FA_API_AP
 | 建 action group 出現 `AadWebhookResourceNotOwnedByCaller` | 你或 Azure Monitor 不是告警 app 的擁有者。入口網站的 Object ID 選單也只列出你擁有的 app | 先由主人重跑 `azd deploy`，它會補上 Azure Monitor；`v2026.12.22-75` 之後的版本也會補上主人。建的人還不是擁有者時，做步驟 8 第 1 項。兩者都已是擁有者，`az` 仍回這個錯誤時，改用入口網站建立 |
 | 告警觸發了，助理沒有動 | FA 拒絕了通知 | 在 API log 找 `FA_ALERT_SOURCE_DENIED reason=`：`missing` 是網址錯，`inactive` 是綁定停用，`sender` 是告警 app 的角色不對，`agent` 是綁定的助理已不能用。沒有這行時，查規則和資源是否在綁定的範圍裡 |
 | 助理查了原因，但沒有出批准卡 | 指示沒有允許這個變更、助理判斷停機是刻意的，或同意帳號只有 Reader | 改步驟 7 的指示，或步驟 2 的角色 |
-| 按過「允許」後，Teams 說「助理中途停了，沒有做完」，或結案通知寫「需要你處理」 | 動作可能已經做了，只是助理沒能確認結果 | 先查實際狀態，例如用步驟 10 的指令看 VM 是不是 `VM running`。已經恢復就不用再做；還沒恢復，就在同一個聊天請助理繼續 |
-| 助理說沒有權限讀告警狀態，缺少 `Microsoft.AlertsManagement/alerts/read` | 助理想自己確認告警解除了沒，但同意帳號只能看你選的資源群組 | 不用加權限。你按過「允許」的告警，FA 收到 Azure 的解除通知就會在 Teams 通知結案；30 分鐘內沒收到，會請你處理。沒有批准卡的告警只有診斷結果，不會另外通知結案，要看解除了沒，請到 Azure 入口網站的告警頁 |
+| 按過「允許」後，Teams 說「助理中途停了，沒有做完」 | 動作可能已經做了，只是助理沒能確認結果 | 先查實際狀態，例如用步驟 10 的指令看 VM 是不是 `VM running`。已經恢復就不用再做；還沒恢復，就在同一個聊天請助理繼續 |
+| 助理說沒有權限讀告警狀態，缺少 `Microsoft.AlertsManagement/alerts/read` | 助理想自己確認告警解除了沒，但同意帳號只能看你選的資源群組 | 不用加權限。FA 收到 Azure 的解除通知，就會在 Teams 告訴你。一直沒收到時，助理會接著查，或出一張卡問你要不要結案 |
 | 助理的 ⚙ 裡看得到「告警」，但顯示「這個環境還沒開放告警入口」 | `FA_ENABLE_SRE` 沒有部署 | 做步驟 3 |
 | 同意頁顯示 redirect 不符 | ARM app 少了這條連線的 redirect URI | 做步驟 5 第 2 項 |
 | 同意頁顯示「Login unsuccessful」 | 登入連結已過期 | 再傳一次訊息，用新的卡 |

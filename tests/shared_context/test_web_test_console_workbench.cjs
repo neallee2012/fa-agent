@@ -2235,7 +2235,7 @@ for(const reason of ["ask_rule","review_uncertain","human_request_unavailable","
     if(reason==="ask_rule")assert.equal(why,`Team 規則「${rule}」要求先問你。`);
     else if(reason==="review_uncertain")assert.equal(why,"系統無法確定這個動作是否在你原本的要求範圍內，所以先問你。");
     else assert.doesNotMatch(why,/核清|原審查|真人要求的範圍/);
-    assert.equal(card.children[1].textContent,"等你決定（08:10 前有效）");
+    assert.equal(card.children[1].textContent.replace(/\s/g," "),"等你決定（01/01 08:10 前有效）");  // ICU may use a thin space
     assert.doesNotMatch(card.children.filter(child=>child!==detail).map(child=>child.textContent).join(" "),/不是效果已完成|重新讀取原操作/);
     assert.ok(detail.children.includes(hitlNodes(ui,"data-hitl-read",pid)[0]));
     assert.match(JSON.stringify(detail),/不是效果已完成/);
@@ -13555,7 +13555,7 @@ test("HITL 10-10: a question from the owner's own turn waits without a deadline;
     const ui=await open(data,{now:Date.parse(when)+5*60*1000,hitl:async()=>({ok:true,json:async()=>({})})});
     const card=hitlNodes(ui,"data-question-card",qid)[0];
     const note=card.children.find(child=>/這只是回答問題/.test(child.textContent||""));
-    assert.equal(note.textContent.split("；")[0],wait==="background"?"請在 08:10 前回答":"等你回答");
+    assert.equal(note.textContent.split("；")[0].replace(/\s/g," "),wait==="background"?"請在 01/01 08:10 前回答":"等你回答");
     assert.equal(hitlNodes(ui,"data-question-choice",qid).every(button=>!button.disabled),true);
   }
 });

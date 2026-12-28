@@ -214,9 +214,13 @@ def _require_secrets(app, properties, secrets):
         raise SystemExit(f"{app}: secrets {missing} are not on the app yet; an operator adds them first")
 
 
+# Names no code reads any more: an update may drop them from an app that still has them.
+RETIRED_ENV = {"FA_ALERT_VERIFY_WINDOW_MINUTES"}
+
+
 def _require_known_env(app, deployed, known):
     """The repo decides the ENV; a deployed name the repo does not know is never dropped silently."""
-    unknown = sorted(set(deployed) - set(known))
+    unknown = sorted(set(deployed) - set(known) - RETIRED_ENV)
     if unknown:
         raise SystemExit(f"{app}: deployed ENV {unknown} is not in the deployment profile; add it first")
 

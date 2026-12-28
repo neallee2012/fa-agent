@@ -19,7 +19,7 @@ from shared_context.behavior_team_registry import resolve_agent_scope
 from shared_context.native_card_notice import WORKBENCH_URL_ENV
 from shared_context.native_continuation_wire import NativeContinuation, NativeContinuationView
 from shared_context.native_hitl_wire import CARD_NOTICE_ENV, RESULT_NOTICE_ENV, NativeHitlTurn
-from shared_context.native_result_event import ALERT_RESULT_NOTICE_ENV, install_alert_result_notice
+from shared_context.native_result_event import ALERT_RESULT_NOTICE_ENV, install_alert_result_notice, message_id
 from shared_context.native_result_notice import OPENING_BYTES, ResultNotices, _cut, _size, alert_text, teams_lines
 from shared_context.native_teams_reach import RelayReference, TeamsReach, reach_key
 from shared_context.native_teams_relay import CHAT_PARTITION, TEXT
@@ -45,6 +45,10 @@ FAILED = "助理沒查完就停了，這則告警還沒有結論。原因：系�
 BUSY = "助理當時正忙，沒有處理這則告警，也不會自動補查。要它查，請在這裡寫出要查什麼。"
 START = datetime(2026, 12, 5, 9, 0, tzinfo=timezone.utc)
 ESSENTIALS = {"alertRule": RULE, "severity": "Sev3"}
+# ADR-0023 「告警事實訊息」 of test_native_alert_ingress.alert(): sent once while the alert turn runs.
+FACTS = ("告警「cpu-high」（Sev3，觸發）\n\n資源：vm-1\n\n觸發時間：2026-12-03 09:02（台北時間）\n\n"
+         "助理正在查原因，查完會把回覆傳給你。")
+CLOSE = "告警「cpu-high」（Sev3）\n\n"  # how each message of an alert's work starts
 
 
 def settings(agent_id, flag="1", **extra):
@@ -78,7 +82,10 @@ def notified(case, *, flag="1", reach=True, **extra):
 
 @pytest.fixture
 def alerts(alert_api):
-    return notified(alert_api)
+    """With the message at the turn's start taken as sent: ``test_the_facts_go_out_once...`` covers it."""
+    case = notified(alert_api)
+    case.clock.alerts.result_notice.facts = lambda *_: True
+    return case
 
 
 def fired(case, result=RESULT, **essentials):
@@ -89,6 +96,10 @@ def fired(case, result=RESULT, **essentials):
     case.remote.text = result
     case.remote.completed(rid)
     return binding_id, rid
+
+
+def at(case, minutes):
+    case.now[0] = START + timedelta(minutes=minutes)
 
 
 def hr_rows(case):
@@ -174,7 +185,7 @@ def test_without_a_workbench_url_the_message_has_no_workbench_line(alert_api):
     case = notified(alert_api, **{WORKBENCH_URL_ENV: None})
     fired(case)
     case.clock.tick()
-    assert texts(case) == [HEADING + "\n\n" + RESULT]
+    assert texts(case) == [FACTS, HEADING + "\n\n" + RESULT]
 
 
 def test_an_unnamed_rule_without_severity_still_says_which_alert_it_was(alerts):
@@ -451,7 +462,7 @@ def test_a_sent_result_puts_each_line_in_a_paragraph_of_its_own(alert_api):
     case = notified(alert_api)
     fired(case, BLOCK)
     case.clock.tick()
-    assert texts(case) == [HEADING + "\n\n結論：批次工作佔滿 CPU\n\n信心：中\n\n根因：排程的批次工作 2026-12-05 17:00（Asia/Taipei）開始執行"
+    assert texts(case)[1:] == [HEADING + "\n\n結論：批次工作佔滿 CPU\n\n信心：中\n\n根因：排程的批次工作 2026-12-05 17:00（Asia/Taipei）開始執行"
                            "\n\n已查：\n\n- 目前狀態：正常，修訂沒變\n\n- 平台：異常，CPU 95%\n\n修復提案：無，沒有可修改的項目"
                            "\n\n工作台：" + WORKBENCH]
 
@@ -475,3 +486,42 @@ def test_a_cut_inside_a_code_block_closes_the_block_so_the_text_after_it_is_not_
     head = _cut(reply)
     assert head.endswith("\n```") and head.count("```") == 2
     assert _cut("說明\n\n" + "很長的一段。" * 2000).count("```") == 0
+
+
+def test_the_facts_go_out_once_while_the_turn_runs_and_a_blocked_chat_is_not_tried_again(alert_api):
+    case = notified(alert_api)
+    case.answers.append(lambda: httpx.Response(200, json={"state": "blocked"}))
+    binding_id = bind(case)["binding"]["binding_id"]
+    alert_rid = post(case, binding_id, alert()).json()["request_id"]
+    case.clock.tick()
+    case.clock.tick()
+    assert texts(case) == [FACTS]
+    row = case.notices.load(message_id("facts", alert_rid))[0]
+    assert (row.state, row.reason) == ("gave_up", "blocked")
+    case.remote.text = RESULT
+    case.remote.completed(alert_rid)
+    case.clock.tick()
+    assert texts(case) == [FACTS, HEADING + "\n\n" + teams_lines(RESULT) + "\n\n工作台：" + WORKBENCH]
+    assert view_of(case, binding_id)["in_flight"] is None
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_a_continuation_that_never_starts_or_cannot_be_read_does_not_hold_the_alert_for_ever(
+        alerts, monkeypatch, unreadable):
+    """As a routine's run (``HANDOFF_LIMIT``): after three hours the root's own end is the result."""
+    case = alerts
+    binding_id = bind(case)["binding"]["binding_id"]
+    rid = post(case, binding_id, alert()).json()["request_id"]
+    handed_off(case, rid)
+    case.clock.monotonic = lambda: case.now[0].timestamp()
+    if unreadable:  # asked about ever less often, up to the retry cap (15 minutes here)
+        monkeypatch.setattr("shared_context.native_result_event._outcome", lambda *_: 1 / 0)
+    for minute in range(0, 180):
+        at(case, minute)
+        case.clock.tick()
+    assert case.calls == [] and in_flight(case, binding_id) == rid
+    for minute in range(180, 200):
+        at(case, minute)
+        case.clock.tick()
+    assert texts(case) == [HEADING + "\n\n" + FAILED + "\n\n工作台：" + WORKBENCH]
+    assert in_flight(case, binding_id) is None

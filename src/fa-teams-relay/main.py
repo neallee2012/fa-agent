@@ -53,6 +53,7 @@ import sys
 import time
 import unicodedata
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from typing import Annotated, Literal, NamedTuple
 from urllib.parse import unquote, urlsplit
@@ -245,6 +246,15 @@ TURN_JSON_BYTES = 8192
 # Fenced code and code spans, whose ``**`` is no bold mark, and a bold mark.
 MARKDOWN_CODE = re.compile(r"^ *(```|~~~).*?(?:\1|\Z)|(?<!`)(`+)(?!`).*?(?<!`)\2(?!`)", re.DOTALL | re.MULTILINE)
 BOLD_MARK = re.compile(r"(?<![*\\])\*\*(?!\*)")
+# Chinese punctuation, which ends a bare URL; any other character stays in it (``/wiki/哈利·波特``, ``/dn(v=ws.11)``).
+URL_END = r"\u3001-\u3003\u3008-\u3011\u3014-\u301f\uff01-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff64“”‘’…—"
+URL_CHAR = rf"(?:[A-Za-z0-9\-._~:/?#@!$&'*+,;=%]|[^\x00-\x7f\s{URL_END}])"
+# A whole Markdown link or ``<…>``, whose address already has an end, or a bare URL (group 1) that ``URL_END`` follows,
+# maybe after ASCII punctuation, which is not its end.
+BARE_URL = re.compile(r"(?:\[[^][\n]*)?\]\((?:[^()\s]|\([^()\s]*\))*\)|<[A-Za-z/][^<>\n]*>|"
+                      rf"(https?://(?:{URL_CHAR}|\({URL_CHAR}{{0,200}}\)){{0,2000}}"
+                      rf"(?:[A-Za-z0-9_/=&#%+\-]|[^\x00-\x7f\s{URL_END}]|\({URL_CHAR}{{0,200}}\)))"
+                      rf"(?=[!-/:-@[-`{{-~]{{0,9}}[{URL_END}])")
 # Texts for answers the API never gave; every other reply is the API's own text. At the wait bound that is its last
 # running text: only an API that records late replies for this relay says they come with the next message.
 UNCONFIRMED = "暫時無法確認助理有沒有收到；請先到工作台查看，再決定要不要重傳。"
@@ -266,7 +276,7 @@ TEXT_UTF16_BYTES = 24_000
 # The card notice template (ADR-0020 §3). The API sizes each notice with the same template before it sends one, so a
 # change here changes that size too.
 NOTICE_HEAD = "助理有 {count} 步在等你批准。"
-NOTICE_CARD = "{index}. {step}\n約剩 {minutes} 分鐘。請按下面的「允許」或「拒絕」；按鈕沒出現時，請到工作台處理。"
+NOTICE_CARD = "{index}. {step}\n{until} 前有效。請按下面的「允許」或「拒絕」；按鈕沒出現時，請到工作台處理。"
 NOTICE_STEP = "工具：{tool}\n目標：{target}\n參數：{arguments}"
 # Why the assistant wants the step, in its own words, above what would run (Neal 2026-12-24). No line says who wrote them:
 # to the owner the assistant is the system (Neal 2026-12-25).
@@ -279,8 +289,8 @@ NOTICE_WORKBENCH_NO_URL = "也可以到工作台處理。"
 # The whole-card form of the same notice (Neal 2026-12-24): what waits, each argument on its own line, the exact JSON
 # folded under a button, and the approval buttons. The template above is the fallback, first with the arguments one a line
 # too; the one-line JSON form (``NOTICE_STEP``) is the size the API measures.
-CARD_HEAD = "助理想執行 1 個動作，等你批准（約剩 {minutes} 分鐘）"
-CARD_HEAD_MANY = "助理想執行 {count} 個動作，等你批准：第 {index} 個（約剩 {minutes} 分鐘）"
+CARD_HEAD = "助理想執行 1 個動作，等你批准（{until} 前有效）"
+CARD_HEAD_MANY = "助理想執行 {count} 個動作，等你批准：第 {index} 個（{until} 前有效）"
 CARD_NO_ARGUMENTS = "（沒有參數）"
 STEP_TOO_LONG = "參數太長，這裡放不下，請到工作台看完整內容。"
 ROUTINE_TOO_LONG = "內容太長，這裡放不下，請到工作台看完整內容。"
@@ -397,7 +407,7 @@ def reply_message(reply, ack):
     chat (``ack``) only, else None."""
     cards = (reply_approvals(reply) or reply_card(reply)) if ack else None
     # A reply that lists approval cards shows what they would run, as it is; others are Markdown.
-    text = reply["text"] if reply.get("approvals") else bold(reply["text"])
+    text = reply["text"] if reply.get("approvals") else as_markdown(reply["text"])
     return text or ("" if cards else CARD_LOST), cards
 
 
@@ -841,6 +851,21 @@ def bold(text):
     for at in reversed(spaces):
         text = text[:at] + "\u200a" + text[at:]
     return text
+
+
+def ended_urls(text):
+    """``text`` with ``<…>`` around each bare URL that Chinese punctuation follows: Teams' own link ran on to the next
+    space (「https://…，關聯 ID」, dev 2026-12-27), past a U+200A or U+200B too."""
+    plain = MARKDOWN_CODE.sub(lambda code: re.sub(".", "`", code[0]), text)  # same length as ``text``
+    for url in reversed([*BARE_URL.finditer(plain)]):
+        if url[1]:
+            text = f"{text[:url.start()]}<{url[1]}>{text[url.end():]}"
+    return text
+
+
+def as_markdown(text):
+    """The API's or the assistant's ``text`` for a Markdown message."""
+    return bold(ended_urls(text))
 
 
 async def answer(api, activity, user_oid, *, reference=False, on_card=ignore_card, on_ahead=None, **timing):
@@ -1668,7 +1693,7 @@ async def send_question(send, question, mode):
     failed, whole = "FA_RELAY_QUESTION_CARD_FAILED", question.message(mode)
     if whole is not None and await try_send(send, failed, whole, BUTTON_SECONDS):
         return log("FA_RELAY_QUESTION_CARD", count=len(question.choices), whole=True)
-    if question.text and not await try_send(send, failed, Activity(type="message", text=bold(question.text))):
+    if question.text and not await try_send(send, failed, Activity(type="message", text=as_markdown(question.text))):
         return
     if await try_send(send, failed, Activity(type="message", attachments=[choices_card(question, mode)]),
                       BUTTON_SECONDS):
@@ -2066,6 +2091,13 @@ class Reference(Strict):
                                              conversation_type=PERSONAL)).get_continuation_activity()
 
 
+def until(minutes):
+    """When a card with ``minutes`` left ends, as the owner reads it later: the API's ``taipei``, always as long as its
+    ``TAIPEI_TIME``."""
+    at = datetime.now(timezone(timedelta(hours=8))) + timedelta(minutes=minutes)
+    return "台北時間 " + at.strftime("%m-%d %H:%M")
+
+
 class Card(Step):
     """One background or detached card the API decided to show in full."""
 
@@ -2136,7 +2168,7 @@ class CardNotice(Strict):
 
     def text(self, step=step_json):
         blocks = [NOTICE_HEAD.format(count=len(self.cards) + self.more)]
-        blocks += [NOTICE_CARD.format(index=index, step=step(card.shown()), minutes=card.minutes_left)
+        blocks += [NOTICE_CARD.format(index=index, step=step(card.shown()), until=until(card.minutes_left))
                    for index, card in enumerate(self.cards, 1)]
         if self.more:
             blocks.append(NOTICE_MORE.format(more=self.more))
@@ -2156,7 +2188,8 @@ class CardNotice(Strict):
         cards are left to the workbench."""
         count, messages = len(self.cards), []
         for index, item in enumerate(self.cards, 1):
-            head = (CARD_HEAD if count == 1 else CARD_HEAD_MANY).format(count=count, index=index, minutes=item.minutes_left)
+            head = (CARD_HEAD if count == 1 else CARD_HEAD_MANY).format(
+                count=count, index=index, until=until(item.minutes_left))
             after = [] if self.workbench_url else [NOTICE_WORKBENCH_NO_URL]
             if self.more and index == count:
                 after.append(NOTICE_MORE.format(more=self.more))
@@ -2168,7 +2201,7 @@ class CardNotice(Strict):
 
     def buttons(self, mode="execute"):
         """One message per card with its buttons, sent after the text."""
-        return [buttons_only(f"{index}. 工具：{visible(item.tool)}（約剩 {item.minutes_left} 分鐘）", item.code, mode,
+        return [buttons_only(f"{index}. 工具：{visible(item.tool)}（{until(item.minutes_left)} 前有效）", item.code, mode,
                              item.shown(), f"（{index}. {item.tool}）") for index, item in enumerate(self.cards, 1)]
 
 
@@ -2200,7 +2233,7 @@ class Result(Strict):
 
     def activity(self, mode="execute"):
         if self.steps is None:
-            return fits(Activity(type="message", text=bold(self.text)), Activity(type="message", text=self.text))
+            return fits(Activity(type="message", text=as_markdown(self.text)), Activity(type="message", text=self.text))
         steps = [(heading, step_lines(shown, ran=True)) for heading, shown in self.headed()]
         return fits(marked(self.worded((heading, step_text(lines)) for heading, lines in steps)), marked(self.worded(
             (heading, step_text([what, [[STEP_TOO_LONG]]])) for heading, (_, what, _) in steps)))
