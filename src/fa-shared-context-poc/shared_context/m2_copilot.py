@@ -784,7 +784,8 @@ class _TurnRounds:
     """The parent's messages so far, by round; only the parent's events belong here."""
 
     def __init__(self, terminal_tools, question=lambda: None):
-        # ``question()``: what ``on_agent_stop`` asked for one more round with; ``extra``: that round is the current one.
+        # ``question()``: what ``on_agent_stop`` asked for one more round with; ``extra``: that round is the current one
+        # and has called nothing but a terminal tool, so the reply before it still holds.
         # ``owes``: a message or a tool result came after the model's last words, so a terminal call without words ends
         # the round unanswered.
         self.terminal_tools, self.question, self.extra, self.owes = terminal_tools, question, False, True
@@ -829,7 +830,7 @@ class _TurnRounds:
             if data.tool_name in self.terminal_tools:
                 self.started[data.tool_call_id] = True
             else:
-                self.owes = True
+                self.owes, self.extra = True, False
         elif (isinstance(data, ToolExecutionCompleteData) and data.success
               and self.started.pop(data.tool_call_id, False)):
             self._end_round_at_terminal_tool()

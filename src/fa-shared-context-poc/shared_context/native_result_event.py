@@ -3,8 +3,8 @@ decides whether its result goes to the owner's Teams personal chat and sends it 
 
 Installed only with ``FA_NATIVE_HITL_RESULT_NOTICE=1`` beside ``FA_NATIVE_HITL_CARD_NOTICE=1`` (both default off). The
 body names the ended turn only. The API reads the turn, its cards and their notices itself, and words the result as
-``/teams-relay/v1/decisions`` does. A continuation's result is the root turn's row. The send wakes the notify relay the
-card notice uses (``kind: result``) through the same ``NotifyRelayClient``.
+``/teams-relay/v1/decisions`` does. A continuation's result is the root turn's row. The send goes where the owner has
+notices now (``kind: result``), as the card notice's does.
 
 With the API's routine clock on, every ended scheduled turn also sends its result through here, card or not
 (``routine_ended``, at the end of a tick), unless it raised no card and says it has nothing new
@@ -34,7 +34,7 @@ from .behavior_team_registry import resolve_agent_scope
 from .behavior_wire import WireModel
 from .errors import Problem
 from .native_alert_watch import LINES, alert_facts
-from .native_card_notice import RELAY_BUDGET, CardNotices, NotifyRelayClient, owner_reference, workbench_url
+from .native_card_notice import RELAY_BUDGET, CardNotices, notice_channels, owner_reference, workbench_url
 from .native_continuation_wire import MAX_AUTOMATIC_CONTINUATIONS
 from .native_hitl_wire import (
     CARD_NOTICE_ENV, NATIVE_HITL_ERRORS, NATIVE_HITL_PREFIX, RESULT_NOTICE_ENV, RESULT_NOTICE_PATH,
@@ -45,10 +45,10 @@ from .native_result_notice import (
     ALERT_RESULT_NOTICE_ENV, ALERT_WORKBENCH, EXECUTOR_HEADING, ResultNotices, alert_text, facts_text,
     refused_message, result_root, result_text, routine_text, undone_first, work_heading,
 )
-from .native_teams_reach import NOTIFY_RELAYS_ENV, TeamsReach, notify_relays, reach_key
+from .native_teams_reach import TeamsReach, reach_key
 from .native_responses_wire import NATIVE_RESPONSES_PROFILE
 from .native_teams_relay import (
-    CHAT_PARTITION, TERMINAL, TEXT, Chat, ended_reply, follow_chat, teams_relay_agents,
+    CHAT_PARTITION, TERMINAL, TEXT, Chat, ended_reply, follow_chat,
 )
 
 # A workbench "allow by rule" is the owner's allow too.
@@ -189,10 +189,10 @@ class ResultEvents:
         return None
 
     def _reference(self, partition, notice, owner):
-        """The relay to wake and the owner's personal-chat address with it, or None: the Agent's notify relay must
-        still be the one the row names."""
+        """The relay to wake and the owner's personal-chat address with it, or None. Where the owner has notices now,
+        not where the row says: they may have chosen Slack or Teams since the card went out."""
         relay = self.relays.get(notice.agent_id)
-        if relay is None or relay.relay_oid != notice.relay_oid:
+        if relay is None:
             return None, None
         stored, _ = TeamsReach(self.records, partition, notice.agent_id,
                                reach_key(relay.relay_oid, notice.agent_id, owner.oid)).load()
@@ -241,7 +241,7 @@ class ResultEvents:
             log.warning("%s_WOKE agent_id=%s attempt=%d shape=%s state=%s", label, notice.agent_id, attempt,
                         shape, state)
             if state == "sent":
-                settled = notices.settle(root, attempt, self.clock(), shape=shape)
+                settled = notices.settle(root, attempt, self.clock(), shape=shape, relay_oid=relay.relay_oid)
                 if settled:
                     self._follow(partition, notice.agent_id, relay, reference, ended)
             elif state == "blocked":
@@ -265,10 +265,10 @@ class ResultEvents:
         Claimed, leased and settled as ``_send`` does, with no ended turn to read; composed only while the row is not
         settled; once sent, the chat follows turn ``about``. True once nothing more is owed (sent, given up, or no notify relay
         for the Agent); False leaves it to the next call. Never raises."""
-        relay = self.relays.get(agent_id)
-        if relay is None:
-            return True
         try:
+            relay = self.relays.get(agent_id)
+            if relay is None:
+                return True
             gateway, owner = self.turns(agent_id)
             partition = _partition(owner)
             notices = ResultNotices(self.records, partition)
@@ -311,7 +311,8 @@ class ResultEvents:
                                  label=label + "_RELAY")
         log.warning("%s_WOKE agent_id=%s attempt=%d state=%s", label, notice.agent_id, attempt, state)
         if state == "sent":
-            if notices.settle(rid, attempt, self.clock(), shape="full") and about is not None:
+            if (notices.settle(rid, attempt, self.clock(), shape="full", relay_oid=relay.relay_oid)
+                    and about is not None):
                 try:
                     receipt, _ = gateway.read(owner, NativeRead(request_id=about))
                 except Problem as error:
@@ -383,10 +384,10 @@ class ResultEvents:
         owner's chat once, under that turn's own row. True once nothing more is owed; a turn not ended yet, or a send
         not settled, is left to the next call. ``ran``: its card's fate is ``executed``. Never raises."""
         label = "FA_DETACHED_RESULT"
-        relay = self.relays.get(agent_id)
-        if relay is None:
-            return True
         try:
+            relay = self.relays.get(agent_id)
+            if relay is None:
+                return True
             gateway, owner = self.turns(agent_id)
             partition = _partition(owner)
             notices = ResultNotices(self.records, partition)
@@ -561,15 +562,12 @@ def install_alert_result_notice(service, app, composition, *, environ=None, reco
         records = app.state.team_data.records
     if records is None:
         raise ValueError(ALERT_RESULT_NOTICE_ENV + " requires the Team data Table")
-    relays = notify_relays(environ, teams_relay_agents(environ))
+    relays, sender = notice_channels(environ, composition, records, credential, relay_transport)
     if not relays:
         return
-    credential = credential or getattr(composition, "credential", None)
-    if credential is None:
-        raise ValueError(NOTIFY_RELAYS_ENV + " requires the API managed identity")
     service.result_notice = ResultEvents(
         None, records, turns or _turns(composition), clock or (lambda: datetime.now(timezone.utc)), relays=relays,
-        sender=NotifyRelayClient(credential, relay_transport), workbench=workbench_url(environ),
+        sender=sender, workbench=workbench_url(environ),
         hitl_of=lambda: getattr(app.state, "native_hitl", None))
 
 
@@ -585,13 +583,7 @@ def install_result_notice_routes(app, composition, *, environ=None, records=None
         records = app.state.team_data.records
     if hitl is None or records is None:
         raise ValueError(RESULT_NOTICE_ENV + " requires FA_NATIVE_HITL_ENABLED=1 and the Team data Table")
-    relays = notify_relays(environ, teams_relay_agents(environ))
-    sender = None
-    if relays:
-        credential = credential or getattr(composition, "credential", None)
-        if credential is None:
-            raise ValueError(NOTIFY_RELAYS_ENV + " requires the API managed identity")
-        sender = NotifyRelayClient(credential, relay_transport)
+    relays, sender = notice_channels(environ, composition, records, credential, relay_transport)
     service = ResultEvents(hitl, records, turns or _turns(composition), clock or hitl._now, relays=relays,
                            sender=sender, workbench=workbench_url(environ))
     routine_clock = getattr(app.state, "native_routine_clock", None)

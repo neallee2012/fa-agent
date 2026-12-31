@@ -793,7 +793,7 @@ def _summary(pending):
 class TeamsRelay:
     def __init__(self, composition, agents, records, hitl=None, clock=time.time, notify=None, card_notice=False,
                  result_notice=False, workbench=None, images=False, approval_buttons=False, follow=False,
-                 proposals=None):
+                 followable=lambda chat, conversation_id: True, proposals=None):
         self.composition, self.agents, self.records, self.hitl = composition, agents, records, hitl
         # The HITL routes' RoutineProposalDecisions: their service saves an allowed card's routine through it.
         self.proposals = proposals
@@ -801,6 +801,8 @@ class TeamsRelay:
         self.result_notice, self.workbench, self.images = result_notice, workbench, images
         # Whether a flow that writes the chat's follow pointer is on (``follow_chat``); off, it is never read.
         self.approval_buttons, self.follow = approval_buttons, follow
+        # Whether a chat may continue that conversation of another: not when other people read only one of the two.
+        self.followable = followable
 
     def _reach(self, scope, relay_oid, agent_id, reference):
         """After the owner check: keep the owner's personal-chat address for the Agent's registered notify relay only.
@@ -828,7 +830,8 @@ class TeamsRelay:
             return None
 
     def turn(self, relay_oid, turn: RelayTurn, *, catch_up=False, time_zone=None, steps=False,
-             one_card=False, ahead=False) -> RelayReply:
+             one_card=False, ahead=False, note="") -> RelayReply:
+        """``note``: what the assistant is told beside the message; never read as a command or an answer."""
         agent_id = self.agents[relay_oid]
         scope = self._scope(agent_id)
         if scope is None:
@@ -883,7 +886,7 @@ class TeamsRelay:
                 held = self._settle(gateway, owner, pending, rid, held, None, True, catch_up=catch_up, skip=holder)
                 return self._noticed(gateway, agent_id, held, before=True)
             try:
-                original, submitted = self._submit(gateway, owner, rid, conversation_id, turn.text, time_zone)
+                original, submitted = self._submit(gateway, owner, rid, conversation_id, turn.text + note, time_zone)
             except Problem as error:
                 if error.status < 500:
                     # Refused before admission, never sent again: the next message need not wait for it.
@@ -897,7 +900,7 @@ class TeamsRelay:
             if followed is not None and submitted and original.status != "busy_refused":
                 follow_chat(chat, followed, self.clock(), keep_other=True)
         else:
-            if original.command.content != turn.text:
+            if original.command.content != turn.text + note:
                 raise Problem(409, "NATIVE_RID_CONFLICT", "the Teams message differs from its original turn")
             if original.status == "accepted":
                 # A Responses POST that the first attempt could not confirm is sent again with the same RID.
@@ -1250,6 +1253,29 @@ class TeamsRelay:
         return RelayImageContent(version_id=content.entry.version_id, media_type=content.entry.media_type,
                                  png_base64=content.png_base64)
 
+    def result(self, relay_oid, chat_id, user_oid, request_id):
+        """What the completed turn ``request_id`` of this chat's conversation answered, for people other than the
+        owner: without the earlier replies, approvals and notices a reply adds for the owner. None when it is no such
+        turn."""
+        agent_id = self.agents[relay_oid]
+        scope = self._scope(agent_id)
+        if scope is None or user_oid != scope.human_oid:
+            return None
+        owner = BehaviorPrincipal(str(scope.tenant_id), scope.human_oid, scope.team_id, "human", None,
+                                  frozenset({"read"}))
+        gateway = NativeTurnGateway(self.composition.for_agent(agent_id), enabled=configured_native_turns())
+        try:
+            original, _ = self._read(gateway, owner, request_id)
+        except Problem as error:
+            if error.body["error"]["code"] not in {"NATIVE_RID_MISSING", "NATIVE_SESSION_CHANGED"}:
+                raise
+            return None
+        chat = Chat(self.records, scope, agent_id, relay_oid, chat_id)
+        if original.status != "completed" or original.conversation_id != chat.conversation_id():
+            return None
+        reply = ended_reply(gateway, owner, original)
+        return reply.text if reply.state == "done" else None
+
     @staticmethod
     def _read(gateway, owner, rid):
         """The original receipt. A read that lost its CAS race (412, which the API marks ``automatic_retry``; its RID-keyed
@@ -1300,7 +1326,8 @@ class TeamsRelay:
         if not (self.follow and personal):
             return None
         conversation_id, until, _ = chat.followed()
-        return conversation_id if conversation_id is not None and self.clock() < until else None
+        live = conversation_id is not None and self.clock() < until
+        return conversation_id if live and self.followable(chat, conversation_id) else None
 
     def _queued(self, gateway, owner, original, reply, chat, pending, key, *, steps, one_card, shows):
         """The running ``reply`` of this message's turn ``original``, corrected while another conversation's turn, which

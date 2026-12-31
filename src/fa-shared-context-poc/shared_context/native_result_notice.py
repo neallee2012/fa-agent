@@ -484,15 +484,16 @@ class ResultNotices:
             return None
         return notice
 
-    def settle(self, request_id, attempt, now, *, shape=None, reason=None):
-        """Claim ``attempt``'s outcome: ``sent`` (``via = proactive``) with ``shape``, or ``gave_up`` with ``reason``.
-        True when this call wrote it; a later claim that took the row over after this one's lease owns it."""
+    def settle(self, request_id, attempt, now, *, shape=None, reason=None, relay_oid=None):
+        """Claim ``attempt``'s outcome: ``sent`` (``via = proactive``) with ``shape`` by ``relay_oid``, or ``gave_up``
+        with ``reason``. True when this call wrote it; a later claim that took the row over after this one's lease
+        owns it."""
 
         def update(notice):
             if notice is None or notice.state != "sending" or notice.attempts != attempt:
                 return notice
-            base = {"request_id": request_id, "agent_id": notice.agent_id, "relay_oid": notice.relay_oid,
-                    "attempts": attempt}
+            base = {"request_id": request_id, "agent_id": notice.agent_id, "attempts": attempt,
+                    "relay_oid": relay_oid or notice.relay_oid}
             if reason is not None:
                 return ResultNotice(**base, state="gave_up", shape=notice.shape, reason=reason)
             return ResultNotice(**base, state="sent", via="proactive", shape=shape, sent_at=now)

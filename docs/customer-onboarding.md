@@ -47,8 +47,8 @@ $sub = "<訂閱 ID>"
 | [4. 在 Teams 傳第一則訊息](#step-4) | 主人 | 助理在 Teams 回覆 |
 | [5. 加入 ARM connector 並同意](#step-5) | 主人、Entra 管理員 | 助理讀得到 Azure 資源 |
 | [6. 加入 SRE skill](#step-6) | 主人 | 新對話帶著查因方法 |
-| [7. 建立告警綁定](#step-7) | 主人 | 拿到 webhook 網址 |
-| [8. 建 action group 與告警規則](#step-8) | 訂閱 Owner | 告警會送到 FA |
+| [7. 建立告警綁定](#step-7) | 主人 | 綁定顯示「啟用中」 |
+| [8. 建 action group 與告警規則](#step-8) | 主人；告警規則由該資源群組的 Contributor 建 | 告警會送到 FA |
 | [9. 跑安裝檢查](#step-9) | 主人 | 每一項都有答案 |
 | [10. 觸發第一則告警](#step-10) | 訂閱 Owner、主人 | Teams 收到回覆 |
 
@@ -208,52 +208,55 @@ az role assignment list --assignee "<同意帳號的 UPN>" --all --include-group
    ```
 
 5. 表單下方會寫出沿用哪一段對話。確認是步驟 6 那一段，再按「保存」和「確定」。
-6. 在清單那一列按「複製」，把 webhook 網址交給訂閱 Owner。
 
-**讀回**：那一列顯示「啟用中」。webhook 網址的開頭和 `azd env get-value FA_API_URL` 印出的一樣。
+**讀回**：那一列顯示「啟用中」。按「複製」貼出來看，webhook 網址的開頭和 `azd env get-value FA_API_URL` 印出的一樣。
 
-**跳過會怎樣**：沒有 webhook 網址可填，告警進不來。沒寫測試 VM 要一直開著時，助理可能把你在步驟 10 的停機當成刻意的，只回報、不出批准卡。
+**跳過會怎樣**：步驟 8 沒有綁定可接，告警進不來。沒寫測試 VM 要一直開著時，助理可能把你在步驟 10 的停機當成刻意的，只回報、不出批准卡。
 
 要改內容或停收告警時，在同一列按「修改」或「停用」。綁定不能刪除。畫面說還不確定有沒有存到時，按「用原編號重送」，不要另外新增。
 
 <a id="step-8"></a>
 ## 8. 建 action group 與告警規則
 
-**誰**：訂閱 Owner，或在該資源群組有 Contributor 的人。
+**誰**：Team 主人，用部署時的同一個帳號，在 repo 根目錄執行。不用打開 Azure 入口網站。
 
-1. 主人執行 `azd env get-value FA_ALERT_APP_OBJECT_ID`，把印出的值交給你。你不是 Team 主人時，要先成為告警 app 的擁有者，否則 Azure 不讓你建：
-
-   ```powershell
-   # 你執行這一行，把印出的值交給主人
-   az ad signed-in-user show --query id -o tsv
-   # 主人執行這一行
-   az ad app owner add --id (azd env get-value FA_ALERT_APP_OBJECT_ID) --owner-object-id "<上一行印出的值>"
-   ```
-
-   你裝的是 `v2026.12.22-75` 時，主人還不是擁有者，跑第二行會失敗，主人自己要建時也一樣。改由主人把第 1 項的值交給 Entra 管理員，請管理員執行下面這行。之後的版本會自動加入主人。
+1. 執行：
 
    ```powershell
-   az ad app owner add --id "<FA_ALERT_APP_OBJECT_ID 的值>" --owner-object-id "<要建 action group 的人的 Object ID>"
+   python deploy/azd/connect_alerts.py
    ```
 
-2. Azure 入口網站 →「Monitor」→「Alerts」→「Action groups」→ 新增。動作類型選「Secure Webhook」：
-   - **Object ID**：第 1 項的值。
-   - **URI**：步驟 7 複製的 webhook 網址。
-   - **common alert schema**：選 **Yes**。
-3. 建一條測試用的 metric 規則，指到一台可以停機的測試 VM。規則和 VM 都要在步驟 7 填的資源群組裡。要新建 VM 時，先用 `az vm list-skus -l <區域> --size Standard_D2 -o table` 看你的訂閱能用哪些大小。VM 開機至少 5 分鐘後再建規則：剛開機的第一分鐘，實測這個指標是 0.5，規則可能誤觸發，並開一個付費回合。
+   它讀出你在步驟 7 建好的綁定，替每個還沒接上的綁定建一個 action group，放在 FA 自己的資源群組，並印出 action group 的 ID。已經有的不會動。它用你自己的帳號執行，不會給 FA 新的權限。之後多建一個綁定，就再跑一次。
+
+2. 沒做完時，畫面會寫原因：
+   - **你還不是告警 app 的 owner**：裝的是 `v2026.12.22-75` 時會遇到，之後的版本會自動加入主人。請照下面的指令請 Entra 管理員加入你，再重跑第 1 項。
+
+     ```powershell
+     # 主人執行，把印出的兩個值交給管理員
+     azd env get-value FA_ALERT_APP_OBJECT_ID
+     az ad signed-in-user show --query id -o tsv
+     # Entra 管理員執行
+     az ad app owner add --id "<第一個值>" --owner-object-id "<第二個值>"
+     ```
+
+   - **帳號沒有權限**：你在 FA 的資源群組要有 Contributor 或 [Monitoring Contributor](https://learn.microsoft.com/en-us/azure/role-based-access-control/built-in-roles/monitor#monitoring-contributor)。照步驟 3 自己部署的人已經有。
+
+3. 建一條測試用的 metric 規則，指到一台可以停機的測試 VM。執行的人在該資源群組要有 Contributor，也要[讀得到 action group](https://learn.microsoft.com/en-us/azure/azure-monitor/alerts/alerts-overview)。主人的帳號通常兩樣都有；換別人執行時，請在 FA 的資源群組給他 Reader。規則和 VM 都要在步驟 7 填的資源群組裡。要新建 VM 時，先用 `az vm list-skus -l <區域> --size Standard_D2 -o table` 看你的訂閱能用哪些大小。VM 開機至少 5 分鐘後再建規則：剛開機的第一分鐘，實測這個指標是 0.5，規則可能誤觸發，並開一個付費回合。
 
    ```powershell
    az monitor metrics alert create --subscription $sub -g "<資源群組>" -n fa-first-alert `
      --scopes "<測試 VM 的完整 resource ID>" --condition "avg VmAvailabilityMetric < 1" `
      --window-size 5m --evaluation-frequency 1m --auto-mitigate true `
-     --action "<action group 的完整 resource ID>"
+     --action "<第 1 項印出的 action group ID>"
    ```
 
 **讀回**：做步驟 9。
 
-**跳過會怎樣**：common alert schema 沒開，FA 讀不懂通知，會拒絕。規則不要選 Activity Log 類型，[它不會送出「已解除」](https://learn.microsoft.com/en-us/azure/azure-monitor/alerts/alerts-overview#stateless-alerts)，事件會停在「需要你處理」。
+**跳過會怎樣**：告警送不到 FA。規則不要選 Activity Log 類型，[它不會送出「已解除」](https://learn.microsoft.com/en-us/azure/azure-monitor/alerts/alerts-overview#stateless-alerts)，事件會停在「需要你處理」。
 
-action group 的「Test」按鈕送的是假的資源，預期 FA 回 403（程式上是 `ALERT_SCOPE_DENIED`）。這只證明 Azure 連得到 FA 而且身分通過，不代表整條流程正常。
+想自己在入口網站建也可以：動作類型選「Secure Webhook」，Object ID 填 `azd env get-value FA_ALERT_APP_OBJECT_ID` 的值，URI 填工作台綁定那一列「複製」的 webhook 網址，common alert schema 選 **Yes**（沒開的話 FA 讀不懂通知，會拒絕）。建的人要是告警 app 的 owner。
+
+入口網站上 action group 的「Test」按鈕送的是假的資源，預期 FA 回 403（程式上是 `ALERT_SCOPE_DENIED`）。這只證明 Azure 連得到 FA 而且身分通過，不代表整條流程正常。
 
 <a id="step-9"></a>
 ## 9. 跑安裝檢查
@@ -300,7 +303,7 @@ python deploy/azd/onboarding_check.py
 
 **測完以後**：不再測時，停用 `fa-first-alert` 規則和步驟 7 的綁定。整套不用時，先讀 [azd 說明的刪除段落](../deploy/azd/README.md#刪除)再刪環境。這些不在 `azd` 的環境裡，要另外刪：
 
-- 告警規則、action group 和測試 VM。
+- 告警規則和測試 VM。`connect_alerts.py` 建的 action group 在 FA 的資源群組，會跟著環境刪掉；自己手動建的要另外刪。
 - 步驟 2 建的 ARM Entra app 和同意帳號，以及同意帳號的角色指派。
 - Teams 裡的 `FA <環境名稱> A`，由主人解除安裝。
 - Agent 的 Entra 身分：`public` 環境用 `v2026.12.22-75` 拆除會留下它們，照刪除段落的指令手動刪。之後的版本會自動刪。
@@ -386,7 +389,7 @@ az containerapp logs show -g "rg-<環境名稱>" -n (azd env get-value FA_API_AP
 | 管理員已執行 `alert-app-admin.ps1`，部署仍停在同一處 | 主人的帳號讀不到應用程式設定 | 請管理員給主人 Directory Readers，再重跑 |
 | Teams 傳訊息後完全沒反應 | relay 送不出回覆，或 FA API 拒絕 relay | `private` 先查 `smba.trafficmanager.net`，再跑步驟 9 |
 | Teams 能聊天，但收不到告警結果或批准卡 | 主人沒在個人聊天傳過訊息 | 做步驟 4 第 2 項，再跑步驟 9 |
-| 建 action group 出現 `AadWebhookResourceNotOwnedByCaller` | 你或 Azure Monitor 不是告警 app 的擁有者。入口網站的 Object ID 選單也只列出你擁有的 app | 先由主人重跑 `azd deploy`，它會補上 Azure Monitor；`v2026.12.22-75` 之後的版本也會補上主人。建的人還不是擁有者時，做步驟 8 第 1 項。兩者都已是擁有者，`az` 仍回這個錯誤時，改用入口網站建立 |
+| 建 action group 出現 `AadWebhookResourceNotOwnedByCaller` | 你或 Azure Monitor 不是告警 app 的擁有者。入口網站的 Object ID 選單也只列出你擁有的 app | 先由主人重跑 `azd deploy`，它會補上 Azure Monitor；`v2026.12.22-75` 之後的版本也會補上主人。建的人還不是擁有者時，照步驟 8 第 2 項加入。自己用 `az monitor action-group create` 建而兩者都已是擁有者時，改用步驟 8 的 `connect_alerts.py` |
 | 告警觸發了，助理沒有動 | FA 拒絕了通知 | 在 API log 找 `FA_ALERT_SOURCE_DENIED reason=`：`missing` 是網址錯，`inactive` 是綁定停用，`sender` 是告警 app 的角色不對，`agent` 是綁定的助理已不能用。沒有這行時，查規則和資源是否在綁定的範圍裡 |
 | 助理查了原因，但沒有出批准卡 | 指示沒有允許這個變更、助理判斷停機是刻意的，或同意帳號只有 Reader | 改步驟 7 的指示，或步驟 2 的角色 |
 | 按過「允許」後，Teams 說「助理中途停了，沒有做完」 | 動作可能已經做了，只是助理沒能確認結果 | 先查實際狀態，例如用步驟 10 的指令看 VM 是不是 `VM running`。已經恢復就不用再做；還沒恢復，就在同一個聊天請助理繼續 |
@@ -413,6 +416,7 @@ az containerapp logs show -g "rg-<環境名稱>" -n (azd env get-value FA_API_AP
 
 這些情況還沒有測過：
 
+- **用 `connect_alerts.py` 接真的告警。** 2026-12-28 在 dev 用它建出 action group，Azure 的測試通知送得到 FA、身分通過（照預期回 403，因為測試資源不在綁定範圍裡）；還沒有用它建的 action group 收過真的告警。上面兩次全新環境的 action group 是手動建的。
 - **Entra 真的拒絕主人。** 測過的租用戶允許使用者自己註冊 app、自己同意，也早就有 Azure Monitor 的「AZNS AAD Webhook」服務主體，所以安裝時不用停下來找管理員。交給管理員那一段，拒絕是模擬的：檔案由管理員照原文執行，主人再跑「建授權」和「建告警 app」兩步時都顯示已完成，但沒有完整重跑 `azd hooks run postdeploy`。
 - **經過防火牆。** ARM connector 出站只測過 NSG；API subnet 的出站放行清單沒有測過。
 - **從連得到 VNet 的電腦跑 `private` 的安裝檢查。** 從外面跑時，15 項有 8 項讀不到（[步驟 9](#step-9)）。

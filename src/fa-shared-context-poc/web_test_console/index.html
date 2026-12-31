@@ -411,7 +411,7 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;margin:8px 0;backgr
 <section id="settings-page" class="settings-page" hidden aria-label="設定">
 <header><h2 id="settings-title">設定</h2><button id="close-settings">返回對話</button><p id="settings-agent" class="muted"></p></header>
 <div id="settings-tabs" class="settings-tabs" role="tablist" aria-label="設定分頁">
-<button id="settings-tab-installed" role="tab">已安裝</button><button id="settings-tab-skills" role="tab">Skills</button><button id="settings-tab-mcp" role="tab">MCP</button><button id="settings-tab-plugins" role="tab">Plugins</button><button id="settings-tab-routines" role="tab" hidden>排程</button><button id="settings-tab-alerts" role="tab" hidden>告警</button><button id="settings-tab-team-mcp" role="tab" hidden>Team MCP</button><button id="settings-tab-team-connectors" role="tab" hidden>Connectors</button><button id="settings-tab-team-skills" role="tab" hidden>Team Skills</button><button id="settings-tab-team-models" role="tab" hidden>模型</button><button id="settings-tab-rules" role="tab" hidden>批准規則</button>
+<button id="settings-tab-installed" role="tab">已安裝</button><button id="settings-tab-skills" role="tab">Skills</button><button id="settings-tab-mcp" role="tab">MCP</button><button id="settings-tab-plugins" role="tab">Plugins</button><button id="settings-tab-routines" role="tab" hidden>排程</button><button id="settings-tab-alerts" role="tab" hidden>告警</button><button id="settings-tab-slack" role="tab">Slack</button><button id="settings-tab-team-mcp" role="tab" hidden>Team MCP</button><button id="settings-tab-team-connectors" role="tab" hidden>Connectors</button><button id="settings-tab-team-skills" role="tab" hidden>Team Skills</button><button id="settings-tab-team-models" role="tab" hidden>模型</button><button id="settings-tab-rules" role="tab" hidden>批准規則</button>
 </div>
 <div id="settings-catalog" role="tabpanel">
 <p id="settings-intro" class="reason"></p>
@@ -551,6 +551,12 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;margin:8px 0;backgr
 <button id="alert-save" class="primary">保存</button><button id="alert-cancel">取消</button>
 </div>
 <div id="alerts-list"></div>
+</div>
+<div id="settings-slack" role="tabpanel" hidden>
+<p class="reason">連結你的 Slack 帳號，就能在 Slack 私訊助理、收告警，並在那裡按批准。你的每位助理共用這個連結；那個帳號傳的訊息和按的批准都算你本人。</p>
+<div class="settings-tools"><button id="slack-read">重新讀取</button></div>
+<p id="slack-note" class="reason" role="status"></p>
+<div id="slack-link"></div>
 </div>
 </section>
 <header class="chat-header">
@@ -2025,9 +2031,9 @@ function templateSelectionConfirmed(value,command,expectedHash){
     &&result.existing_conversations_changed===false&&result.template_sha256===expectedHash;
 }
 // Settings page: one Agent's own settings (its ⚙ in the Agent list: new-conversation skills and capabilities, role,
-// routines, alert bindings) or the Team's shared settings (the ⚙ menu at the bottom left: Team MCP, Team skills, Team rules). The two
+// routines, alert bindings, Slack) or the Team's shared settings (the ⚙ menu at the bottom left: Team MCP, Team skills, Team rules). The two
 // never show each other's tabs. Every permission stays with the API; this page stages one selection at a time.
-const AGENT_SETTINGS_TABS=["installed","skills","mcp","plugins","routines","alerts"],TEAM_SETTINGS_TABS=["team-mcp","team-connectors","team-skills","team-models","rules"];
+const AGENT_SETTINGS_TABS=["installed","skills","mcp","plugins","routines","alerts","slack"],TEAM_SETTINGS_TABS=["team-mcp","team-connectors","team-skills","team-models","rules"];
 const SETTINGS_TABS=[...AGENT_SETTINGS_TABS,...TEAM_SETTINGS_TABS];
 const SETTINGS_SKILL_READER="fa-skills-v1",SETTINGS_SKILL_RESOURCES="fa-skill-resources-v1";
 const SETTINGS_BUILTIN_NAMES={
@@ -2076,7 +2082,7 @@ function settingsLive(revision,agent){
 }
 function clearSettingsView(){
   settingsRevision++;settingsBusy=false;settingsAction="";settingsLoaded=false;settingsView=null;settingsDraft=null;
-  clearSkillReviews();clearTeamModels();clearTeamMcp();clearTeamConnectors();clearAgentConnectors();clearRoutineSettings();clearAlertBindings();
+  clearSkillReviews();clearTeamModels();clearTeamMcp();clearTeamConnectors();clearAgentConnectors();clearRoutineSettings();clearAlertBindings();clearSlackLink();
 }
 function settingsGroup(entry){
   return entry.kind==="fa-builtin"||!entry.kind&&entry.entry_id in SETTINGS_BUILTIN_NAMES?"plugin":"mcp";
@@ -2370,9 +2376,9 @@ function renderSettings(){
   }
   text("settings-agent",team?settingsTeamNote(ready):
     "只影響這位助理。Team 共用的 MCP、Skills 和批准規則在左下 ⚙ 的「Agent Team 設定」。");
-  const rules=settingsTab==="rules",routines=settingsTab==="routines",alerts=settingsTab==="alerts";
-  el("settings-catalog").hidden=team||routines||alerts;el("settings-rules").hidden=!rules;el("settings-routines").hidden=!routines;
-  el("settings-alerts").hidden=!alerts;
+  const rules=settingsTab==="rules",routines=settingsTab==="routines",alerts=settingsTab==="alerts",slack=settingsTab==="slack";
+  el("settings-catalog").hidden=team||routines||alerts||slack;el("settings-rules").hidden=!rules;el("settings-routines").hidden=!routines;
+  el("settings-alerts").hidden=!alerts;el("settings-slack").hidden=!slack;
   renderSkillReviews(ready);
   renderTeamModels(ready);
   renderTeamMcp(ready);
@@ -2387,6 +2393,11 @@ function renderSettings(){
   if(alerts){
     renderAlertBindings(ready);
     if(ready&&alertBindings.view===null&&!alertBindings.busy&&!alertBindings.error)alertTask("read",loadAlertBindings);
+    return;
+  }
+  if(slack){
+    renderSlackLink(ready);
+    if(ready&&slackLink.view===null&&!slackLink.busy&&!slackLink.error)slackTask(takeSlackReturn());
     return;
   }
   if(rules){
@@ -3742,7 +3753,7 @@ function alertSaved(command){
   Object.assign(alertBindings,{pending:null,form:null,note:
     !command.enabled?"已保存，目前停用；Azure 送來的告警會被拒絕。要再用，按「啟用」。":
     command.binding_id?"已保存並啟用；webhook 網址沒變，Azure 那邊不用改。":
-    "已保存並啟用。下一步：複製下面的 webhook 網址，交給建立 Azure action group 的人，動作類型選 Secure Webhook。"});
+    "已保存並啟用。下一步：在安裝 FA 的電腦執行 python deploy/azd/connect_alerts.py，它會替你接上 Azure 告警。想自己在 Azure 設定，再複製下面的 webhook 網址，動作類型選 Secure Webhook。"});
 }
 function alertRefused(error){
   return /^(ALERT_(?!BINDING_RESPONSE_INVALID)|ROUTINE_SETTINGS_|LOGIN_|LOCAL_REQUEST_DENIED)/.test(error.code)||
@@ -3857,6 +3868,119 @@ function renderAlertBindings(ready){
     list.append(row);
   }
 }
+// Slack tab (ADR-0006 補充 2026-12-27): the owner's Slack account, one for all the Team's Agents, and what concerns this
+// Agent there. The owner signs in at Slack in a new tab, which comes back to this page with ``#slack=<state>.<code>``;
+// the API links the account that signed in only when the owner confirms it here.
+// Every change answers with the whole link, and can be pressed again after a lost reply.
+const SLACK_PATH="/api/slack-link";
+const slackLink={view:null,url:"",busy:false,error:null,revision:0,again:false};
+// Slack's configuration token lives only in this field, from pasting to sending.
+const slackToken=document.createElement("input");
+Object.assign(slackToken,{type:"password",placeholder:"xoxe.xoxp-…"});
+slackToken.setAttribute("autocomplete","new-password");slackToken.setAttribute("aria-label","Slack 的 Access Token");
+// What this page was opened with, out of the address bar at once: Slack takes it one time, and a reload must not resend it.
+let slackReturn=/^#slack(?:=([A-Za-z0-9_-]{43})\.([A-Za-z0-9._-]{1,512}))?$/.exec(window.location.hash||"");
+if(slackReturn)window.history.replaceState(null,"",window.location.pathname);
+function takeSlackReturn(){
+  const [,state,code]=slackReturn||[];slackReturn=null;
+  return state?{action:"complete",state,code}:undefined;
+}
+function clearSlackLink(){
+  slackLink.revision++;slackToken.value="";Object.assign(slackLink,{view:null,url:"",busy:false,error:null,again:false});
+}
+async function slackTask(change){
+  if(slackLink.busy||!settingsReady())return;
+  const revision=slackLink.revision,agent=selectedAgent;
+  const live=()=>revision===slackLink.revision&&agent===selectedAgent&&state.authentication==="AVAILABLE";
+  slackLink.busy=true;slackLink.error=null;renderSettings();
+  try{
+    const view=await connectorCall(SLACK_PATH,change,agent,"SLACK_LINK_RESPONSE_INVALID");
+    if(live()){
+      if(view.schema_version!=="fa-console-slack-link-v1")throw {code:"SLACK_LINK_RESPONSE_INVALID"};
+      // Slack's sign-in address is only in the reply that made it; it is shown until it was used, ran out or was cancelled.
+      if(change?.action==="create"||change?.action==="cancel")slackLink.again=false;
+      slackLink.view=view;slackLink.url=view.offer&&!view.offer.person?view.url||slackLink.url:"";
+    }
+  }catch(error){if(live())slackLink.error=error?.code?error:{code:"LOCAL_OFFLINE"}}
+  finally{if(live()){slackLink.busy=false;renderSettings()}}
+}
+function createSlackApp(){
+  const token=slackToken.value.trim();slackToken.value="";
+  if(token)slackTask({action:"create",token});
+}
+async function unlinkSlack(){
+  const revision=slackLink.revision;
+  if(await confirmInPage("解除這個 Slack 帳號？\n解除後，那個帳號不能再找你的任何一位助理，也收不到告警；要再用，重新連結就好。\n你在 Teams 傳過訊息的助理，通知改送 Teams；其他的只留在工作台。")
+      &&revision===slackLink.revision)slackTask({action:"unlink"});
+}
+function renderSlackLink(ready){
+  const {view,busy,error,url}=slackLink,locked=!ready||busy||settingsBusy,box=el("slack-link");
+  el("slack-read").disabled=locked;
+  // The bridge already says it for the owner (slack_link_settings.py MESSAGES).
+  text("slack-note",busy?"處理中…":error?error.code.startsWith("SLACK_")&&error.message||friendlyError(error):view===null?(ready?"尚未讀取。":"請先登入。"):"");
+  box.replaceChildren();
+  if(!view)return;
+  const card=(title,lines,...buttons)=>{
+    const row=document.createElement("div"),head=document.createElement("strong");
+    row.className="settings-review";head.textContent=title;row.append(head);
+    for(const line of lines){const part=document.createElement("p");part.textContent=line;row.append(part)}
+    if(view.can_manage&&buttons.length){
+      const actions=document.createElement("div");actions.className="actions";actions.append(...buttons);row.append(actions);
+    }
+    box.append(row);
+    return row;
+  };
+  const press=(label,change)=>skillButton(label,locked,()=>slackTask(change));
+  const go=(label,href)=>Object.assign(document.createElement("a"),
+    {href,target:"_blank",rel:"noopener noreferrer",textContent:label,className:"download"});
+  const {linked,teams,teams_reached:reached}=view,installing=Boolean(view.new_app_id);
+  // One thing at a time: signing in with an app that does not work, or while another is being installed, leads nowhere.
+  const offer=view.broken&&!installing?null:view.offer,until=offer?hitlTime(offer.expires_at*1000):"";
+  // Without its name the owner cannot tell whose account it is.
+  if(offer?.person&&offer.person.name===offer.person.user)card("現在讀不到剛才登入的 Slack 帳號名稱",
+    ["所以還不能連結。請按「重新讀取」再試一次。"],press("取消",{action:"cancel"}));
+  else if(offer?.person)card(`要連結 ${offer.person.name} 嗎？`,
+    ["這是剛才在 Slack 登入的帳號。確認之後，它傳的訊息和按的批准都算你本人。不是你的帳號，就按「取消」。"],
+    press("是我的帳號，連結",{action:"confirm",user:offer.person.user}),press("取消",{action:"cancel"}));
+  else if(installing){
+    card("把 FA 裝到你的 Slack",[
+      ...(view.token_revoked===true?["剛才貼的 token 已經撤銷，不能再用。"]:
+        view.token_revoked===false?["剛才貼的 token FA 沒有保存，但 Slack 沒有確認撤銷；它最晚在產生後 12 小時失效。"]:[]),
+      url?`會開一個新分頁。在 Slack 按「允許」之後，會回到工作台，讓你確認帳號。${until}前有效。`:
+        "FA 的 app 已經建立，還沒有裝好。需要管理員核准時，核准後再按一次。","要放棄的話，按「取消」，再到 Slack 的 app 頁刪掉這個 FA。"],
+      url?go("安裝到 Slack",url):press("繼續安裝",{action:"install"}),press("取消",{action:"cancel"}));
+  }else if(offer&&url)
+    card("到 Slack 登入你的帳號",[`會開一個新分頁。在 Slack 按「允許」之後，會回到工作台，讓你確認帳號。${until}前有效。`],
+      go("用 Slack 登入",url),press("取消",{action:"cancel"}));
+  else if(offer)card("Slack 登入還沒完成",["先前開始的登入沒有做完，可以重新開始。"],
+    press("重新開始",{action:"offer"}),press("取消",{action:"cancel"}));
+  if(linked)card(`已連結：${linked.name}`,[
+    linked.chosen?"在 Slack 直接打字：找這位助理。":
+      linked.chosen_name?`在 Slack 直接打字：找「${linked.chosen_name}」。要找這位助理，就在它傳來的訊息底下回覆。`:
+        "在 Slack 直接打字：你選的助理已經停用，請改成找這位助理。",
+    `這位助理的告警、排程結果和批准卡：送到 ${linked.notices?"Slack":"Teams"}。`,
+    ...(teams&&!reached?["Teams 還沒接通：要改送 Teams，先在 Teams 傳一句話給這位助理，FA 才知道要送到哪個聊天室。傳完回來按「重新讀取」。"]:[]),
+    `連結時間 ${hitlTime(linked.linked_at*1000)}`],
+    ...(linked.chosen?[]:[press("讓 Slack 找這位助理",{action:"choose"})]),
+    ...(reached?[press(linked.notices?"通知改送到 Teams":"通知改送到 Slack",{action:"notices",on:!linked.notices})]:[]),
+    ...(offer||installing||view.broken?[]:[press("換一個帳號",{action:"offer"})]),skillButton("解除連結",locked,unlinkSlack));
+  else if(!offer&&!installing&&view.app_id&&!view.broken)card("還沒有連結 Slack 帳號",view.can_manage?["用你的 Slack 帳號登入一次就好，不用抄任何代碼。"]:
+    ["要連結，目前的登入還要具備 Behavior.Approve。"],press("連結 Slack 帳號",{action:"offer"}));
+  if(installing||offer)return;
+  const works=view.app_id&&!view.broken;
+  if(!view.can_manage){
+    if(!works)card(view.broken?"FA 的 Slack app 不能用了":"這套 FA 還沒有接上 Slack",["要接上，目前的登入還要具備 Behavior.Approve。"]);
+  }else if(works&&!slackLink.again)card("FA 的 Slack app",
+    ["密鑰外洩或要換 workspace 時，在這裡換一個新的。裝好新的之前，現在的照常使用；如果是外洩，請先按「解除連結」，別人就不能冒充你。"],
+    skillButton("換一個新的 app",locked,()=>{slackLink.again=true;renderSettings()}));
+  else card(view.broken?"FA 的 Slack app 不能用了，請重新接上":view.app_id?"換一個新的 Slack app":"接上 Slack",[
+    "你要貼上一個 Slack 的設定用 token。它在 12 小時內可以新增、修改和刪除你在那個 workspace 的所有 Slack app。FA 只用它建立一個 app，不會保存，用完就請 Slack 撤銷。",
+    "1. 打開 Slack 的「Your Apps」清單頁，不用建立 app，也不要點進任何一個 app。往下找「Your App Configuration Tokens」，按「Generate Token」，選你的 workspace。app 裡面的「App-Level Tokens」不是這一種。",
+    "2. 複製「Access Token」（xoxe.xoxp- 開頭，不是 Refresh Token），貼到下面。",
+    ...(view.app_id||view.broken?["裝好新的之後，還沒回的訊息不會再回，要重新確認一次帳號。最後請到 Slack 的 app 頁刪除舊的 FA。"]:[])],
+    go("打開 Slack 的 app 頁","https://api.slack.com/apps"),slackToken,skillButton("建立 FA 的 app",locked,createSlackApp),
+    ...(slackLink.again?[skillButton("先不換",locked,()=>{slackLink.again=false;slackToken.value="";renderSettings()})]:[]));
+}
 // 排程 tab: this Agent's routines (daily or interval). They are created only by the owner's allow on an approval card in a chat;
 // here the owner can disable one, which saves a disabled version against the exact version shown, or delete one, which
 // disables it first and then removes it from the list and the clock. A disable or delete whose reply was lost is
@@ -3968,7 +4092,7 @@ function openAgentSettings(identity){
 }
 function closeSettings(){
   const team=TEAM_SETTINGS_TABS.includes(settingsTab);
-  settingsOpen=false;renderSettings();
+  settingsOpen=false;slackToken.value="";renderSettings();
   // Focus goes back to what opened the page: the bottom-left ⚙, or the selected Agent's own ⚙ (the composer without one).
   const agent=agentMode?selectedAgent:state?.agents?.[0]?.id;
   const gear=[...el("agent-list").children].map(row=>row.children?.[1])
@@ -10009,6 +10133,7 @@ el("alerts-read").addEventListener("click",()=>{
   if(el("alerts-read").disabled)return;
   alertBindings.note="";alertTask("read",loadAlertBindings);
 });
+el("slack-read").addEventListener("click",()=>{if(!el("slack-read").disabled)slackTask()});
 el("alerts-new").addEventListener("click",()=>{if(!el("alerts-new").disabled)openAlertForm(null)});
 el("alerts-retry").addEventListener("click",()=>{if(!el("alerts-retry").disabled)alertTask("save",sendAlertBinding)});
 el("alert-save").addEventListener("click",()=>{if(!el("alert-save").disabled)saveAlertForm()});
@@ -10471,7 +10596,7 @@ readState().then(()=>{
   // Remote only: Container Apps already signed the user in, so connect at once. Reads identity, directory and models;
   // it sends no work.
   if(remoteUser!==null&&state&&state.authentication!=="AVAILABLE"&&!state.reason)return run("/api/authenticate");
-}).catch(error=>{
+}).then(()=>{if(slackReturn)openSettings("slack")}).catch(error=>{
   text("notice","本機服務尚未回應，不會送出交辦。");
   text("error-message","無法連接本機工作台，未送出任何工作。");text("error-code",error.message);el("error").hidden=false;
 });

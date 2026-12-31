@@ -41,7 +41,9 @@ def test_adds_only_the_ci_fields_azd_never_writes(stage_profile):
     profile, azd = stage_profile.build(values), stage_profile.fa_profile.build(values)
     delta = {key: value for key, value in profile.items() if key not in azd}
     assert delta == json.loads(DELTA.read_text(encoding="utf-8"))
-    assert {key: profile[key] for key in azd} == azd
+    secrets = "api_secret_environment"
+    assert {key: profile[key] for key in azd if key != secrets} == {key: azd[key] for key in azd if key != secrets}
+    assert profile[secrets] == {**azd[secrets], "FA_FEED_MCP_SIGNING_KEY": "fa-feed-mcp-signing-key"}
     stage = json.loads((ROOT / "deploy" / "stage" / "stage.json").read_text(encoding="utf-8"))
     assert set(stage) <= set(profile)  # every field of the stage profile, so ci_deploy reads it the same way
 
@@ -56,7 +58,7 @@ def test_feed_app_and_its_public_key_come_together(stage_profile):
         with pytest.raises(SystemExit, match="set together"):
             stage_profile.build(BASE.values(**PRIVATE, **half))
     secret = stage_profile.build(BASE.values(**PRIVATE, **CI_FIELDS, FA_FEED_SIGNING_SECRET="other-key"))
-    assert secret["api_secret_environment"] == {"FA_FEED_MCP_SIGNING_KEY": "other-key"}
+    assert secret["api_secret_environment"]["FA_FEED_MCP_SIGNING_KEY"] == "other-key"
 
 
 def test_written_profile_passes_the_ci_checks_and_finds_the_copied_runtime(stage_profile, tmp_path, monkeypatch,
@@ -73,7 +75,7 @@ def test_written_profile_passes_the_ci_checks_and_finds_the_copied_runtime(stage
     # The api step compares the deployed configuration with these bytes, so they are azd's own, not regenerated.
     assert ci._config_bytes() == b'{"deployed": "bytes"}\n'
     assert ci.feed_config() == ("ca-feed-dev", {"FEED_MCP_PUBLIC_KEY": PUBLIC})
-    assert ci.api_secrets() == {"FA_FEED_MCP_SIGNING_KEY": "fa-feed-mcp-signing-key"}
+    assert ci.api_secrets() == {"FA_SLACK_KEY": "fa-slack-key", "FA_FEED_MCP_SIGNING_KEY": "fa-feed-mcp-signing-key"}
     assert ci.release() == "none"  # no release.json next to it: a rehearsal names no release
     ci.check()
     ci.meta()

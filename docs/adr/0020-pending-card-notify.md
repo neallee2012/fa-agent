@@ -346,8 +346,8 @@ Neal 決定背景卡在 Teams 批准後，回合結果也要回到 Teams，不�
   3. `inline` 而已過 `until` 加 30 秒：relay 沒送到、沒 ack，或回合在 relay 最後一次輪詢之後才結束。用 ETag CAS 改成 `sending`、`attempts = 1`，喚醒 relay。
   4. `sending`：和第 5 節的 `CardNotice` 同一套租約，120 秒內不動；超過 120 秒且 `attempts` 小於 3 就加一再喚醒；到 3 次標 `gave_up`（`failed`）。
   5. `sent` 或 `gave_up`：回 202 和這個狀態，什麼都不做。
-- **主動送出的結果**：沒有 `TeamsReach` 標 `gave_up`（`no_reference`）；relay 回 403 且 `subCode` 為 `MessageWritesBlocked` 或 `ForbiddenOperationException` 標 `gave_up`（`blocked`），不重試 [文件，send-proactive-messages]；relay 回報 `continue_conversation` 成功後才 CAS 標 `sent`（`via = proactive`），和第 5 節第 7 步相同。目標 relay 是 `ResultNotice` 記的 `relay_oid`：Teams 允許時是處理那則 `/decisions` 的 relay，工作台允許時取 `CardNotice` 的 `relay_oid`。
-- **還會重複的一種情況**：relay 已把最終回覆送進 Teams，但 `/acks` 沒送到。`ResultNotice` 停在 `inline`，過了 `until` 加 30 秒後主動送訊會再送一次。這是刻意的取捨，和 `TeamsPending` 相同：「寧可罕見地重複，也不遺失」[紀錄，`docs/teams-chat-design.md:166`]。重複的只是一則結果文字，不重放任何工具。
+- **主動送出的結果**：沒有 `TeamsReach` 標 `gave_up`（`no_reference`）；relay 回 403 且 `subCode` 為 `MessageWritesBlocked` 或 `ForbiddenOperationException` 標 `gave_up`（`blocked`），不重試 [文件，send-proactive-messages]；relay 回報 `continue_conversation` 成功後才 CAS 標 `sent`（`via = proactive`），和第 5 節第 7 步相同。目標是主人現在收通知的地方（2026-12-28 改，見 [ADR-0006 的 Slack 補充](0006-team-trust-boundary-grokbot-mode.md#slack-entry)）：原本要和 `ResultNotice` 記的 `relay_oid` 相同才送，所以卡片送出後主人在 Teams 和 Slack 之間切換，結果就只留在工作台。代價：在 Teams 按了允許、回合還在跑時才切換的話，結果會到新的地方，不是按下的那段聊天。
+- **還會重複的一種情況**：relay 已把最終回覆送進 Teams，但 `/acks` 沒送到。`ResultNotice` 停在 `inline`，過了 `until` 加 30 秒後主動送訊會再送一次。這是刻意的取捨，和 `TeamsPending` 相同：「寧可罕見地重複，也不遺失」[紀錄，`docs/teams-chat-design.md:166`]。送出結果不明後重試也一樣。主人在這中間切換通知去處時，第二則會到新的地方。重複的只是一則結果文字，不重放任何工具。
 
 ##### 長度：API 事先算，太長就送開頭和工作台連結
 
@@ -416,7 +416,8 @@ ResultNotice                      # API Table，Team partition，一個背景回
   key        hr-<sha256(request_id)[:40]>   # 和回合 RID 一對一，不含時間；前綴和 CardNotice 不同
   request_id 回合 RID
   agent_id   回合所屬 Agent
-  relay_oid  送結果的 relay：Teams 允許時是處理 /decisions 的 relay，工作台允許時取 CardNotice 的 relay_oid
+  relay_oid  送結果的 relay：Teams 允許時是處理 /decisions 的 relay，工作台允許時取 CardNotice 的 relay_oid；
+             主動送出後改記實際送出的那個
   state      inline | sending | sent | gave_up
   until      inline 時：Teams 那則「允許 代碼」的 relay 最晚等到的時間（API 第一次看到它＋280 秒）
   by         inline 時：那則 Teams 訊息的 tr- key；換成別則訊息時才延長 until
@@ -467,7 +468,7 @@ ResultNotice                      # API Table，Team partition，一個背景回
 - **不重複：沿用第 5 節的 `ResultNotice` 列**，key 是告警回合的 RID（告警 RID 本身就是根回合，`hr-`＋sha256(RID) 前 40 碼），Team data Table 的同一個 partition。列的形狀不變，沒有新表。告警這一側以 `(agent_id, 登錄的 relay_oid)` create-only 建 `sending`，之後照第 3 節的 `claim`：`sending` 租約 120 秒、最多 3 次後 `gave_up`（`failed`）；`inline`（Teams 允許卡片、結果要當那則的最終回覆）在 `until`＋30 秒內不動；`sent`、`gave_up` 原樣。卡片結果與告警結果因此共用一列，**一個回合最多送成功一則**：哪一側先建成或 CAS 成功，就由哪一側送，另一側讀到已有的列就不送。兩個 API 副本、API 重啟、Hosted 重送事件、ADR-0009 換版切點後的重讀、同一告警 webhook 重送，都落在同一列。2026-12-08 起，按建議卡開的追問回合結果也由告警時鐘用同一個協定送（key 是追問回合的根 RID，標題「…追問結果：」），和那個回合的卡片結果共用一列（[ADR-0023 補充](0023-alert-incident-lifecycle.md#followup-result)）。
 - **續跑的回合**：Hosted 恢復執行中的回合時，根回合標 `unknown`，結果改由續跑（`continuation_request_id`）負責。這時根回合的 `unknown` 還不算結束：續跑意圖 `owns_outcome` 時不建列、綁定保留，每個 tick 沿續跑鏈（最多 `MAX_AUTOMATIC_CONTINUATIONS`，2 層）讀到最後一個續跑結束，才用它的結果在根回合那一列送（`result_root`）。續跑還在準備或執行時，綁定和回合執行中一樣保持忙碌；續跑意圖被擋（`blocked`）或不存在，就照 `unknown` 送「沒有完成」。
 - **什麼時候釋放綁定**：列是 `sent` 或 `gave_up`（或這個 Agent 沒登錄 relay）才釋放。正常情況是同一個 tick 送完就釋放；relay 結果不明時，綁定最多多忙約 3 次租約（6 分鐘多），這段時間到的 Fired 照 ADR-0018 第 4 節存成 `binding_busy`。讀寫這一列時 Table 出錯，`dispatch` 照 ADR-0018 的做法往外丟，綁定保留、時鐘退避後再試。
-- **送出**：和第 3 節同一段程式（`ResultEvents._send`）、同一個 `NotifyRelayClient`、relay 的 `invocations` body `{"kind": "result", "reference", "text"}`。relay 不用改。沒有主人的 `TeamsReach`，或 map 裡的 relay 已不是列記的 `relay_oid`：標 `gave_up`（`no_reference`），只記 log，不取 token、不呼叫、不重試，回合不受影響。relay 回 `blocked`（Teams 403 `MessageWritesBlocked` 或 `ForbiddenOperationException`）：標 `gave_up`（`blocked`）。其他結果留給租約。
+- **送出**：和第 3 節同一段程式（`ResultEvents._send`）、同一個 `NotifyRelayClient`、relay 的 `invocations` body `{"kind": "result", "reference", "text"}`。relay 不用改。送到哪裡同第 3 節「主動送出的結果」。那裡沒有主人的 `TeamsReach`：標 `gave_up`（`no_reference`），只記 log，不取 token、不呼叫、不重試，回合不受影響。relay 回 `blocked`（Teams 403 `MessageWritesBlocked` 或 `ForbiddenOperationException`）：標 `gave_up`（`blocked`）。其他結果留給租約。
 - **文字**（API 組，`native_result_notice.alert_text`），規則名稱與嚴重度取自 API 存的告警意圖（`AlertIntent.trigger_data.essentials` 的 `alertRule`、`severity`，入口已裁到 200 與 32 字），條件取 `monitor_condition`：
 
   ```text
@@ -657,10 +658,11 @@ ResultNotice                      # API Table，Team partition，一個背景回
 - **顯示什麼**：和當初在 Teams 按下那個選擇一樣：「✅ 已允許…」或「⛔ 已拒絕…」；過期的寫「這張卡已經過期，沒有生效…」；由規則放行的寫「這張卡已經處理過了。」。下面保留目的、原因和內容。在 Teams 按下的卡，relay 已經改過，這裡會再寫一次決定後的樣子。
 - **按下舊卡的說法跟著改兩處**：還沒過期就關掉的卡（例如回合或告警先結束），以前也說「已經過期」，現在說「這張卡已經關閉，這一步沒有執行…」；由規則放行、已經執行的卡，過期後按下以前會說「沒有生效」，現在說「這張卡已經處理過了。」。
 - **怎麼找到那張卡**：relay 每段對話各跑一份，閒置就清空，記不住卡片。所以 relay 送完通知時，在回答裡依卡片順序附上 Teams 的訊息 ID（`messages`）；API 另存一列（`hm-`＋sha256(卡片 ID) 前 40 碼），不加在 `CardNotice` 裡，因為退版後的舊 API 會拒收多了欄位的列。之後 API 用通知原本的連線、身分和對話位址叫 relay（`card_update`），沒有新的權限。
+  - **主人之後改了通知去處（Teams、Slack 互換）也一樣**（2026-12-28）：改的是當初送出的那一張。送出的地方讀 `CardNotice`、`QuestionNotice` 已有的 `relay_oid`，不加欄位，所以修正前送出的卡也適用，退版也不受影響。以前用的是現在的去處：拿著 Teams 的訊息 ID 去改 Slack（或反過來），那張卡的按鈕就一直留著，按下去仍只會說當時的決定。離線測過，還沒在 dev 用真的 Teams、Slack 看。
 - **叫 relay 失敗時**：決定已經存好，不受影響：通知只是把卡片排進另一條執行緒，不擋、也不會讓決定失敗。同一張卡最多試 3 次，每次隔 10 秒；都失敗就不再試，卡片維持原樣，按下去仍會照實說當時的決定。讀卡片或對話位址失敗時不重試。
 - **部署順序**：API 和 relay 都更新後才有效果，而且只管之後送出的卡。哪邊先上、單獨退哪邊都可以：舊 relay 不附訊息 ID，API 就不存也不叫；舊 API 不看多出的 `messages`；relay 退版後收到 `card_update` 回 422，算一次失敗。
-- **還沒處理**：(1) 主人自己回合的批准卡和提問卡（跟著聊天回覆送出的），在別處決定或回答後不會改；通知送出的提問卡見下一點。(2) 主人自己的回合在工作台決定後，下一張批准卡或結果不會自己送到 Teams（[上一節](#held-card)「還沒處理」(6)）。(3) 排隊只在記憶體裡：API 在更新完成前被強制結束，那張卡可能維持原樣；執行器開著時，卡片到期時會再補一次。(4) relay 送出通知但回答遺失、或通知重送過時，先送到的那張不會改。
-- **通知送出的提問卡也一樣（2026-12-27，還沒上 dev）**：範圍是告警與排程回合的提問，和[告警的結案卡](0029-work-until-done.md)。
+- **還沒處理**：(1) 主人自己回合的批准卡和提問卡（跟著聊天回覆送出的），在別處決定或回答後不會改；通知送出的提問卡見下一點。(2) 主人自己的回合在工作台決定後，下一張批准卡或結果不會自己送到 Teams（[上一節](#held-card)「還沒處理」(6)）。(3) 排隊只在記憶體裡：API 在更新完成前被強制結束，那張卡可能維持原樣；執行器開著時，卡片到期時會再補一次。(4) relay 送出通知但回答遺失、或通知重送過時，先送到的那張不會改；「已送出」沒存成而重送、中間又剛好換了去處時，兩張都不會改。
+- **通知送出的提問卡也一樣（2026-12-27 dev 測過，已隨第 84 版上 stage）**：範圍是告警與排程回合的提問，和[告警的結案卡](0029-work-until-done.md)。
   - 在工作台或打字回答後，Teams 那張改成「✅ 已送出你的回答：「…」。」，下面保留問題，拿掉按鈕。不寫「助理會接著做」，因為工作台在回合不等之後仍會收下回答（[剩下的風險](#unattended-question)(2)）；在 Teams 按下的告警或排程提問，那半句會先出現、再改掉。
   - 結案卡沒人回答、事情就有新進展或結束時，改成「這件事有新的進展，這張卡不用回答了。」。
   - 做法沿用上面：relay 收下提問卡也附 `messages`；訊息 ID 和卡上的問題（前面寫了是哪件事）存同一種 `hm-` 列；叫 relay 時另用 `question_update`，因為提問卡沒有步驟可顯示。失敗、部署順序和退版都同上，只有一點不同：API 在更新完成前被強制結束時，結案卡選「同意結案」或不用回答時，會在這件事結束時補上；選「繼續查」，以及告警與排程的提問，不會。

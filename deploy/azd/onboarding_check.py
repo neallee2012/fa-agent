@@ -23,7 +23,7 @@ import sys
 import tempfile
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, Iterator, NamedTuple
 from urllib.parse import quote, urlsplit
 
 HERE = Path(__file__).resolve().parent
@@ -596,8 +596,8 @@ CHECKS = (
           f"{READER}；Entra 的部分{ENTRA}"),
     Check("告警 app 的 app role", alert_role, f"{SRE}其他環境請 Entra 管理員把 {WEBHOOK_ROLE} 指派給 AZNS AAD Webhook", ENTRA),
     Check("告警 app 的 owner", alert_owner, f"{SRE}其他環境請 Entra 管理員把 AZNS AAD Webhook 服務主體和建 action group 的人都加為這個 app 的 owner", ENTRA),
-    Check(ACTION_GROUP, action_group, "改 action group 的 secure webhook；網址在工作台助理設定的「告警」分頁複製", READER),
-    Check(BINDING, binding, "請主人在工作台助理設定的「告警」分頁建立或啟用綁定，再把 webhook 網址填進 action group；助理要接好 Teams",
+    Check(ACTION_GROUP, action_group, "還沒有時，請 Team 主人跑 connect_alerts.py 建立；已經有的，改它的 secure webhook，網址在工作台助理設定的「告警」分頁複製", READER),
+    Check(BINDING, binding, "請主人在工作台助理設定的「告警」分頁建立或啟用綁定，再跑 connect_alerts.py；助理要接好 Teams",
           f"{OWNER}；relay 的部分{FOUNDRY}"),
     Check("告警規則會送 Resolved", alert_rules, "停用的規則要啟用；不送 Resolved 的改用會自動解除的 metric 或 log 規則（Activity Log 規則永遠不送）；"
           "範圍不合的請主人改綁定的 scopes", f"{READER}；綁定的部分{OWNER}"),
@@ -626,27 +626,34 @@ def report(facts: Facts) -> bool:
     return count["通過"] == len(CHECKS)
 
 
-def main(argv: list[str] | None = None, run: fa_azd.Runner = fa_azd.default_runner) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--config", help="a deploy profile; without it, the selected azd environment")
-    args = parser.parse_args(argv)
+@contextlib.contextmanager
+def open_facts(config_argument: str | None, run: fa_azd.Runner, resume: str) -> Iterator[Facts]:
+    """The facts of a deploy profile, or of the selected azd environment, once az is on its subscription."""
     sys.stdout.reconfigure(encoding="utf-8")  # a cp1252 Windows console cannot print the results
     sys.stderr.reconfigure(encoding="utf-8")
     with tempfile.TemporaryDirectory(prefix="fa-onboarding-") as folder:
-        if args.config:
-            config = config_path(args.config)
+        if config_argument:
+            config = config_path(config_argument)
             profile = load_config(config)
         else:
             config = Path(folder) / "profile.json"
             profile = fa_profile.build(fa_azd.azd_values(run))
             fa_profile.write(config, profile)
         ctx = fa_azd.Context(values={"AZURE_SUBSCRIPTION_ID": profile["subscription_id"],
-                                     "AZURE_TENANT_ID": profile["tenant_id"]}, run=run, resume="onboarding_check.py")
+                                     "AZURE_TENANT_ID": profile["tenant_id"]}, run=run, resume=resume)
         try:
             fa_azd.check_account(ctx)
         except fa_azd.Stop as error:  # it names the whole tenant
             raise SystemExit(shorten(str(error))) from None
-        return 0 if report(Facts(profile, config, ctx)) else 1
+        yield Facts(profile, config, ctx)
+
+
+def main(argv: list[str] | None = None, run: fa_azd.Runner = fa_azd.default_runner) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--config", help="a deploy profile; without it, the selected azd environment")
+    args = parser.parse_args(argv)
+    with open_facts(args.config, run, "onboarding_check.py") as facts:
+        return 0 if report(facts) else 1
 
 
 if __name__ == "__main__":

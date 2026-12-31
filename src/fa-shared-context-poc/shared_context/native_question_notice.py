@@ -38,7 +38,7 @@ from .behavior_wire import Digest, Identifier, WireModel
 from .errors import Problem
 from .native_alert_watch import alert_facts
 from .native_card_notice import (
-    _LOST, CAS_ATTEMPTS, LEASE, MAX_ATTEMPTS, RELAY_BUDGET, NotifyRelayClient, Reason, keep_message, owner_reference,
+    _LOST, CAS_ATTEMPTS, LEASE, MAX_ATTEMPTS, RELAY_BUDGET, Reason, keep_message, notice_channels, owner_reference,
 )
 from .native_hitl_wire import (
     CARD_NOTICE_ENV, NATIVE_HITL_ERRORS, NATIVE_HITL_PREFIX, QUESTION_NOTICE_PATH, ChoiceText, QuestionText,
@@ -47,8 +47,7 @@ from .native_hitl_wire import (
 from .native_responses_wire import NATIVE_RESPONSES_PROFILE
 from .native_result_event import _turns
 from .native_result_notice import _named, opening
-from .native_teams_reach import NOTIFY_RELAYS_ENV, notify_relays
-from .native_teams_relay import CHAT_PARTITION, Chat, follow_chat, teams_relay_agents
+from .native_teams_relay import CHAT_PARTITION, Chat, follow_chat
 
 LABEL = "FA_QUESTION_NOTICE"
 # How long after its read started a card waits for the name of the alert or schedule that asks; past it the question
@@ -348,13 +347,7 @@ def install_question_notice_routes(app, composition, *, environ=None, records=No
         records = app.state.team_data.records
     if hitl is None or records is None:
         raise ValueError(CARD_NOTICE_ENV + " requires FA_NATIVE_HITL_ENABLED=1 and the Team data Table")
-    relays = notify_relays(environ, teams_relay_agents(environ))
-    sender = None
-    if relays:
-        credential = credential or getattr(composition, "credential", None)
-        if credential is None:
-            raise ValueError(NOTIFY_RELAYS_ENV + " requires the API managed identity")
-        sender = NotifyRelayClient(credential, relay_transport)
+    relays, sender = notice_channels(environ, composition, records, credential, relay_transport)
     service = QuestionNotices(hitl, records, relays=relays, sender=sender, turns=turns or _turns(composition))
     app.state.question_notices = service  # the alert clock announces ``ask_owner``'s questions (ADR-0029)
     identity = _principal_dependency(composition.verifier)

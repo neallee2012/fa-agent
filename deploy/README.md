@@ -108,6 +108,15 @@ python -X utf8 deploy/stage/ci_deploy.py --config $cfg follow $api $hosted
   存在 Table 裡的狀態都會重來，包括：
   - 各 Agent 的 connector 關閉設定（`team_connector_narrowing.py`）
   - Teams 聊天和 FA 對話的對照
+- <a id="dev-model-by-entry"></a>**dev 測試時，每個入口用哪個模型**（該用哪個，依 [CONVENTIONS](../docs/CONVENTIONS.md#dev-test-model)）：
+  - 可以選：工作台的模型選單、評估腳本的 `--model`。
+  - 不能選，一律用預設模型（`FA_INSTRUCTION_DEFAULT_MODEL`）：Teams、Slack、群組，以及助理交辦給另一位助理的那一則。接在用別的模型的對話後面也一樣。
+  - 跟著對話：排程和告警的第一輪，用綁定的那個對話最近一回合的模型；告警的後續輪次，用告警自己那個對話最近一回合的模型；交辦的結果或通知送回來時，用原本交辦的那個對話最近一回合的模型。
+  - 要用 stage 的預設模型測時：不能選的入口，先把 dev 的預設模型換成和 stage 相同；跟著對話的，先在工作台對那個對話選好模型送一則。跑完看遙測（`AppDependencies` 的 `gen_ai.request.model`）核對。
+- <a id="dev-default-model"></a>**暫時：dev 的預設模型改成 `gpt-6-luna`**（2026-12-28 20:08 部署到 dev，Teams 回合的遙測確認是這個模型；stage 不變）。預定 2026-12-31 之後換回：
+  1. 把 `deploy/dev/dev.json` 的 `FA_INSTRUCTION_DEFAULT_MODEL` 改回 `gpt-6.1-sol`，跟下一次 dev 部署一起生效。
+  2. 那次部署完成後，排程和告警綁定的對話，以及還在處理的告警自己的對話，如果最近一回合用 `gpt-6-luna`，就在那裡再送一則（工作台選 `gpt-6.1-sol`；Teams、Slack 會用新的預設模型）。不然之後的回合仍用 `gpt-6-luna`。
+  3. 刪掉這一條，並拿掉 CURRENT-STATE 的「預設模型暫改」。
 - <a id="dev-webiq-env-removal"></a>**2026-10-22 起的一次性步驟（WebIQ 只剩 toolbox）**：`dev.json` 不再有
   `FA_CAPABILITY_SECRET_WEBIQ_API_KEY`，但 live 的 `ca-fa-behavior-poc` 還掛著它，`ci_deploy` 不會自己拿掉它（2026-12-27 起，沒有程式再讀、值也不用保留的名稱可以列進 `RETIRED_ENV`）。
   2026-10-22 起 `guard` 就會停在 `deployed ENV ['FA_CAPABILITY_SECRET_WEBIQ_API_KEY'] is not in the deployment profile`
@@ -399,7 +408,7 @@ The input also carries three options learned from the 2026-10-07 deployment:
 - API 兩次 revision 失敗的 `Error details` 是空的；判定 B1 根因靠平台 Public IP 寫入失敗，
   不是 App 本身的錯誤訊息。
 - 角色指派要多久生效沒有量測；F1 的 2 分鐘只說明當時未轉綠。
-- gpt-5.4-mini、gpt-6-luna 尚未在 Portal 實測；gpt-6-luna 在 Responses 有已知平台問題（stage 相同）。
+- gpt-5.4-mini、gpt-6-luna 尚未在 Portal 實測；gpt-6-luna 在 Responses 有已知平台問題（stage 相同；2026-11-04 起 dev 已能用，見 [progress](../docs/progress.md)）。
 
 **尚未寫進 repo（下次仍要人工做或另批）：** Portal app 建立（E1）；Windows 打包的
 檔案模式正規化腳本（C2）；本次 sync／audience 改版／factory 診斷用的 Git 外 recovery Job
@@ -1283,6 +1292,9 @@ restores and local compilation are not Azure deployment evidence.
 
 ## Verified against
 
+- 2026-12-28 dev 各入口用哪個模型，程式基準 `09b559f4`，都在 `src/fa-shared-context-poc/shared_context/`：
+  - 已讀：`behavior_instruction_models.py` 的 `select`、`behavior_native_capture.py`（`models.select(command.model)`）、`native_teams_relay.py`、`native_group_api.py`、`native_agent_api.py` 的 `_send` 和 `_admit_return`、`native_agent_relay.py`、`native_routines.py` 的 `_new_intent`、`native_alerts.py` 的 `_first_submission`；另讀 `scripts/agent_cases/agent_cases.py` 的 `--model`。
+  - 2026-12-28 20:08 已把 `gpt-6-luna` 部署到 dev；只跑了 Teams 真模型回合，其他入口未執行。
 - PR #721 follow-up, baseline `2944a7eb9b62ff099725d3052d7e44fad3da70f6`
   (`neallee2012-pr721-p2-fixes`): checked `prepare_environment.resolve`／
   `_parameters`, `stage-monitoring.bicep`, subscription and ACA preflights, the

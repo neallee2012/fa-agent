@@ -21,6 +21,8 @@
   "behavior_native_agent_wire.NativeRelayResult": "865518e4f5e740b0ab49ffe2661fe1d0e739910695eb8b9a0395c9c1f78aade6",
   "behavior_native_agent_wire.NativeRelaySend": "739c81d065133b2b9afcc76e6328bb6f951144070c040129e9054002e5d01488",
   "behavior_native_agent_wire.NativeRelaySendResult": "fec0c7823e362a027cf9d6fe1b7314c2b9e5de1ca5ba61034595dee70f816b6c",
+  "behavior_native_agent_wire.NativeSourceTasks": "94bbbd991a971ee0e9bc889297654aac9d09d8fd60359f7ad8a11c8a971c7442",
+  "behavior_native_agent_wire.NativeSourceTasksRead": "6a072077dbd6894037f8d84bbdd6bb1a3b5b52372fe2e06ac1f5677c420245d9",
   "behavior_native_capability_wire.NativeCapabilityCall": "d358911b46830227bffa3ce5698ff066923af6276735dcc1290e1b965c41c03a",
   "behavior_native_capability_wire.NativeSkillRead": "5a97778ac26c2730610a5425da10b01327a3e996cc5703c29e60142c010b0325",
   "behavior_native_capability_wire.NativeSkillResourceRead": "19e605c52d5f71ee48ff22ee273b02848974121ed4be1e4d428a45ced73f208a",

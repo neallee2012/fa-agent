@@ -170,6 +170,14 @@ def build(values: Mapping[str, str], *, require_runtime: bool = True,
     if values.get("FA_NETWORK_MODE") == "private":
         # ADR-0010: the API refuses adding Work IQ. Only private sets it, so a public profile keeps its bytes.
         api_environment["FA_NETWORK_MODE"] = "private"
+    # Slack (ADR-0006 2026-12-28): the routes answer nothing until the owner connects Slack on the Portal. Both network
+    # modes: the API's ingress is public in each. ci_deploy.py makes the key; the API sends the owner back to the Portal.
+    api_secrets = {}
+    if console_url := (values.get("FA_CONSOLE_URL") or "").strip():
+        api_secrets = {"FA_SLACK_KEY": "fa-slack-key"}
+        api_environment["FA_WORKBENCH_URL"] = console_url
+    elif require_runtime:
+        raise SystemExit("FA_CONSOLE_URL is missing; the postprovision hook reads the Container Apps domain")
     api_environment.update(teams.api_environment(values))
     api_environment["FA_INSTRUCTION_MODELS"] = ",".join(choice.models)  # the Portal offers only deployed models
     api_environment["FA_INSTRUCTION_DEFAULT_MODEL"] = choice.default
@@ -199,6 +207,7 @@ def build(values: Mapping[str, str], *, require_runtime: bool = True,
         "agents": agents(values, base, require_runtime=require_runtime),
         "conversation_defaults": base["conversation_defaults"],
         "api_environment": api_environment,
+        "api_secret_environment": api_secrets,
         "console_environment": {**base["console_environment"], "FA_REALTIME_ENDPOINT": realtime},
         "runtime": {
             "team_id": f"team-{env}",

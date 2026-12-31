@@ -263,7 +263,8 @@ def shell_capability(session, grant):
         "finish; there is no time limit and the user can cancel. The working directory is your private files "
         "directory, shared with the desktop tools. No credentials are available to commands. Output keeps the "
         "first and last 8 KiB; processes left in the background stop when the command exits. Report the actual "
-        "output and exit_code; a cancelled or failed call is not a result and must not be rerun unasked.",
+        "output and exit_code; a cancelled or failed command is not a result and must not be rerun unasked. A call sent "
+        "back before it ran is no failed command: do what its message says.",
         RunCommandArguments.model_json_schema(), handle,
     )
     return (tool,), {tool.name: CommandResult}

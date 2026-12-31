@@ -75,11 +75,10 @@ class NativeOutcomeReporter:
         return ToolSpec(REPORT_OUTCOME_TOOL, DESCRIPTION, NativeOutcomeReport.model_json_schema(), self._report,
                         is_terminal=True)
 
-    async def on_agent_stop(self, data, _context):
-        """Asks once for a missing report; ``stopHookActive`` says this turn was already asked."""
-        if (not self.expected or self.reported is not None or data.get("stopHookActive")
-                or self.control.stop_requested()):
+    def owed(self):
+        """What to ask of a turn that is ending without its report, or None."""
+        if not self.expected or self.reported is not None:
             return None
         # shortcut: words the model adds when asked follow its reply; drop them if real turns show it repeats itself.
         logging.getLogger(__name__).warning("FA_NATIVE_OUTCOME_ASKED rid=%s", self.receipt.request_id[:8])
-        return {"decision": "block", "reason": MISSING}
+        return MISSING

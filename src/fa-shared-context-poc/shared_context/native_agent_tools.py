@@ -23,6 +23,7 @@ from .behavior_capabilities import CAPABILITY_TOOL_GUIDANCE
 from .behavior_native_agent_wire import (
     NATIVE_AGENT_PREFIX, NativePeerDirectory, NativePeerRequest, NativeRelayAcceptance,
     NativeRelayReadResult, NativeRelayResult, NativeRelaySend, NativeRelayQueued, NativeRelaySendResult,
+    NativeSourceTasks, NativeSourceTasksRead,
     relay_task_id, relay_acceptance_scope as _follow_scope,
 )
 from .behavior_native_turn_wire import NATIVE_TURN_ERRORS, NativeEnvironmentView, NativeResultPage, material_digest
@@ -69,7 +70,7 @@ _UNCERTAIN_CODES = frozenset({
 })
 _LOGGED_ROUTES = frozenset({
     "/send", "/environment", "/environment/observe", "/continue", "/result", "/outcome",
-    "/read-result", "/recipients", "/waiting-dispatch",
+    "/read-result", "/recipients", "/waiting-dispatch", "/source-tasks",
 })
 
 
@@ -552,6 +553,11 @@ class NativeAgentRelayClient:
         from .behavior_native_turn_wire import NativeReceipt
         return await self._request("/waiting-dispatch", NativeReceipt, NativeRelayResult(
             conversation_id=receipt.conversation_id, request_id=receipt.request_id))
+
+    async def source_tasks_quiet(self, source_sid, task_id, include_responses):
+        """``NativeTaskObserver.quiet`` as the API reads it. Anything but its explicit answer raises, never quiet."""
+        return (await self._request("/source-tasks", NativeSourceTasks, NativeSourceTasksRead(
+            source_session_id=source_sid, task_id=task_id, include_responses=include_responses))).quiet
 
     async def send(self, receipt, call_id, message, *, on_queued=None):
         try:

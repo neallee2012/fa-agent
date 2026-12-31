@@ -66,6 +66,8 @@ ROUTES = [
     ("POST", "/api/routines/{routine_id}/deletions/{version_id}"),
     ("GET", "/api/alert-bindings"),
     ("POST", "/api/alert-bindings"),
+    ("GET", "/api/slack-link"),
+    ("POST", "/api/slack-link"),
     ("GET", "/"),
     ("GET", "/api/state"),
     ("GET", "/api/realtime/negotiate"),
@@ -132,7 +134,7 @@ NO_INPUT_READS = [
     "/api/instructions/r1/cancel-receipt", "/api/instructions/r1/appends", "/api/instructions/r1/status",
     "/api/instructions/r1/progress", "/api/instructions/r1/user-text-file-capability",
     "/api/instructions/r1/files/a.txt", "/api/instructions/r1/attachment-sources",
-    "/api/alert-bindings",
+    "/api/alert-bindings", "/api/slack-link",
 ]
 LARGE_BODY = {"padding": "x" * 64}
 

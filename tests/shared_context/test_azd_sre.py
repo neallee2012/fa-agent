@@ -330,9 +330,9 @@ def test_the_admin_script_refuses_another_tenant(sre, tmp_path, served):
 
 @pytest.mark.parametrize("teams", ["", "1", "true"])
 def test_the_summary_lists_what_is_left_and_warns_without_teams(hooks, tmp_path, capsys, teams):
-    ctx = context(hooks, tmp_path, None, FA_ENABLE_TEAMS=teams, FA_ALERT_APP_OBJECT_ID="object-1")
+    ctx = context(hooks, tmp_path, None, FA_ENABLE_TEAMS=teams)
     hooks.summary(ctx)
     out = capsys.readouterr().out
-    for word in ("同意帳號", "Contributor", "告警綁定", "action group", "object-1", "告警規則"):
+    for word in ("同意帳號", "Contributor", "告警綁定", "action group", "connect_alerts.py", "告警規則"):
         assert word in out
     assert ("FA_ENABLE_TEAMS 沒有開" in out) is (teams not in ("1", "true"))

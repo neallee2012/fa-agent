@@ -14,7 +14,7 @@ import pytest
 from conftest import InMemoryRepository
 from shared_context.native_card_notice import (
     MAX_SHOWN, NOTICE_BYTES, WORKBENCH_URL_ENV, CardNotice, NoticeCard, fit, install_card_notice_routes, notice_key,
-    notice_size, notice_text,
+    notice_size, notice_text, workbench_url,
 )
 from shared_context.native_hitl_attention import approval_code
 from shared_context.native_hitl_wire import CARD_NOTICE_ENV, NATIVE_HITL_PREFIX, NativeHitlExplanation
@@ -175,6 +175,12 @@ def test_the_workbench_link_goes_with_the_notice_only_when_set(hitl):
 def test_a_workbench_url_that_is_not_plain_https_stops_startup(hitl, value):
     with pytest.raises(ValueError, match=WORKBENCH_URL_ENV):
         install(hitl, environ(**{WORKBENCH_URL_ENV: value}))
+
+
+def test_a_workbench_on_the_owners_machine_is_no_link_for_teams():
+    """The Teams relay refuses a whole message whose link is not https."""
+    own = {WORKBENCH_URL_ENV: "http://127.0.0.1:8797"}
+    assert (workbench_url(own), workbench_url(own, local=True)) == (None, "http://127.0.0.1:8797")
 
 
 def test_the_relay_map_needs_the_api_identity(hitl):

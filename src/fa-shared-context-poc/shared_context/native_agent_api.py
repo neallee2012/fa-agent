@@ -18,7 +18,8 @@ from .behavior_foundry import FoundryHttpClient, MAX_NATIVE_TURN_HTTP_BYTES
 from .behavior_native_capture import resolve_agent_capture
 from .behavior_native_agent_wire import (
     NATIVE_AGENT_PREFIX as PREFIX, NativePeerDirectory, NativeRelayAcceptance,
-    NativeRelayReadResult, NativeRelayResult, NativeRelaySend, relay_acceptance_scope,
+    NativeRelayReadResult, NativeRelayResult, NativeRelaySend, NativeSourceTasks, NativeSourceTasksRead,
+    relay_acceptance_scope,
 )
 from .behavior_native_turn_api import NativeTurnGateway, continuation_owns_outcome, follow_older_image
 from .behavior_native_responses_api import submit_native_turn
@@ -35,6 +36,7 @@ from .native_agent_relay import (
     queued_command_matches, queued_request_matches,
 )
 from .native_relay_quota import NativeRelayQuota
+from .native_task_observer import NativeTaskObserver
 from .storage import TableRepository
 
 
@@ -590,6 +592,18 @@ class NativeAgentRelayGateway:
                                             original.request_id[:8], observed.status)
         return NativeTurnGateway._accounted(composition.runtime.work_policy, (observed, None), composition)[0]
 
+    async def source_tasks(self, principal, command):
+        """ADR-0009: whether the calling Agent's old session still has work, read with the API's identity because
+        Foundry refuses the new session's own read. The Agent comes from the verified caller, never the body."""
+        _, client = await run_in_threadpool(lambda: self._client(self._sender_scope(principal), prepared=False))
+
+        async def token():
+            return await run_in_threadpool(client._bearer_token)
+
+        observer = NativeTaskObserver(client.target.project_endpoint, client.target, token)
+        return NativeSourceTasks(quiet=await observer.quiet(
+            command.source_session_id, task_id=command.task_id, include_responses=command.include_responses))
+
 
 def install_native_agent_routes(app, composition, *, enabled, repository=None):
     from .realtime_push import agent_id_of, realtime_publisher
@@ -714,6 +728,11 @@ def install_native_agent_routes(app, composition, *, enabled, repository=None):
     async def read_result(request: Request, principal=Depends(identity)):
         command = await _body(request, NativeRelayReadResult)
         return await reply(lambda: gateway.read_result(principal, command))
+
+    @app.post(PREFIX + "/source-tasks")
+    async def source_tasks(request: Request, principal=Depends(identity)):
+        command = await _body(request, NativeSourceTasksRead, max_body_bytes=1024)
+        return _response(await gateway.source_tasks(principal, command))
 
     @app.post(PREFIX + "/waiting-dispatch")
     async def waiting_dispatch(request: Request, principal=Depends(identity)):

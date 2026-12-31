@@ -58,6 +58,7 @@
 <a id="platform-in-place-resume-2026-10-20"></a>
 - **前提複核（總協調 2026-10-20，唯讀審查，程式核到 `90e3a892`，沒有讀雲端）：平台在原 SID 上換到新版本，`$HOME` 保留。** dev（A v160→161、B v119→121）和 stage（A、B v82→83，之後第 33 版 v82→84）都觀察到；stage 第 32 版的 FA `cut` 回 `current`，沒有執行 FA 自己的換版（[紀錄](../progress.md#stage-v32-1020)）。官方文件（manage-hosted-sessions 等，2026-10-20 重讀）寫的相反：帶 `version_indicator` 的 session 固定在建立時的版本，沒有任何頁面描述原地換版。所以這是沒有文件的平台行為，可能改變。
   - **主路徑與備援：** 實務上原地恢復是主路徑；FA 的換版（`cut`、§7a）留作備援：一直不閒置的 Agent 不會被平台換版、profile 不相容、平台不再原地恢復或往較舊的版本恢復（stage 第 31 版 82→81）。已合併的程式不用拆，旗標維持原狀。
+  - **備援的讀取改由 API 做（2026-12-28，dev 實測有效，stage 未部署）：** Foundry 開始拒絕新 session 列出舊 session 的工作紀錄（`hosted_agent_task_scope_mismatch`），備援因此換不了版。新 session 改請 API 用 API 自己的身分讀，只拿到有沒有工作；時機、判斷和「讀不到就不換」都不變，仍然不呼叫、不停止來源（[紀錄](../../src/fa-shared-context-poc/README.md#native-task-read-403)）。4d 的自動退回走同一段，自動退回本身還沒有用這個修正實測，開 `FA_NATIVE_IDLE_UPGRADE` 前要先測。
   - **延後：** 4a 的柵欄與孤兒規則（只服務 FA 換版）、5c 帳號、開 `FA_NATIVE_IDLE_UPGRADE`。
   - **已補的缺口：** #927（漂移 CAS 一併寫入 profile；見下文第 4 點補充）、#928（原地漂移的 crash-loop 寫專案層否決並提示操作者）。兩者都已隨 [stage 第 33 版](../progress.md#stage-v33-1021)部署。
   - 仍在：M7（v2 只新增選填欄位）要守住，因為 sync 發布新版本後，任何讀取都可能把 session 換過去，可能早於新 API 上線。向 Microsoft 回報的決定（見「平台未知」）是否重新考慮，由 Neal 決定。

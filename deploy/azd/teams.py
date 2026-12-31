@@ -65,14 +65,14 @@ def hosted_environment(values: Mapping[str, str]) -> dict[str, str]:
 def api_environment(values: Mapping[str, str]) -> dict[str, str]:
     """Nothing until connect() recorded the relay's identity."""
     if _turned_off(values):
-        return {**OFF, "FA_WORKBENCH_URL": _value(values, "FA_CONSOLE_URL")}
+        return dict(OFF)
     if not enabled(values) or not (values.get("FA_TEAMS_RELAY_OID") or "").strip():
         return {}
     oid, agent = str(uuid.UUID(_value(values, "FA_TEAMS_RELAY_OID"))), _value(values, "FA_AGENT_A_ID")
     return {"FA_TEAMS_RELAY_ENABLED": "1", "FA_TEAMS_RELAY_AGENTS": json.dumps({oid: agent}),
             "FA_TEAMS_NOTIFY_RELAYS": json.dumps({agent: {
                 "relay_oid": oid, "invocations_url": f"{agent_url(values)}/endpoint/protocols/invocations"}}),
-            **{name: "1" for name in NOTICES}, "FA_WORKBENCH_URL": _value(values, "FA_CONSOLE_URL")}
+            **{name: "1" for name in NOTICES}}
 
 
 def source_hash() -> str:

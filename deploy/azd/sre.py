@@ -153,11 +153,8 @@ def manual_steps(ctx: Any) -> None:
     print(f"""FA: 告警入口的設定已部署。還要人做的事：
 1. 準備一個專用的同意帳號，只在要管的資源群組給 Contributor。它的權限就是助理修復能動到的範圍。
 2. 主人在工作台的 Connectors 加入 Azure，在 Connect 卡用這個同意帳號登入同意。
-3. 主人在工作台打開助理 A 的 ⚙ 設定，在「告警」分頁建立告警綁定，複製 webhook 網址。
-4. 在 Azure 建 action group，動作選 Secure Webhook，開啟 common alert schema。
-   Object ID 填 {ctx.get('FA_ALERT_APP_OBJECT_ID')}，URI 填第 3 步複製的 webhook 網址。
-   建的人要是這個 app 的 owner。Team 主人已經是；換別人建時，主人先執行：
-   az ad app owner add --id {ctx.get('FA_ALERT_APP_OBJECT_ID')} --owner-object-id <那個人的 object ID>
+3. 主人在工作台打開助理 A 的 ⚙ 設定，在「告警」分頁建立告警綁定。
+4. 主人執行 python deploy/azd/connect_alerts.py，它會替每個綁定建好 action group，並印出 ID。不用打開 Azure 入口網站。
 5. 建告警規則並接上這個 action group。要用會自動解除的指標或記錄規則；活動記錄規則不會送出解除，事件無法自動結案。""",
           flush=True)
     if (ctx.get("FA_ENABLE_TEAMS") or "").strip().lower() not in {"1", "true"}:

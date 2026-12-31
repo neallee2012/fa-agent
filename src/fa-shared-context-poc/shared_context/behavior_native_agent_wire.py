@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal
 
-from pydantic import Field, RootModel, field_validator, model_validator
+from pydantic import Field, RootModel, StrictBool, field_validator, model_validator
 
 from .behavior_agent_message_wire import AgentMessageRecipient, MAX_TEAM_AGENTS, PeerTeamReference
 from .behavior_assistant_wire import InstructionSubmit
@@ -97,6 +97,17 @@ class NativeRelayResult(WireModel):
 
 class NativeRelayReadResult(NativeRelayResult):
     part: Annotated[int, Field(ge=0)]
+
+
+class NativeSourceTasksRead(WireModel):
+    """The calling Agent asks whether the session it is leaving still has work; another Agent's task is refused."""
+    source_session_id: Identifier
+    task_id: Identifier
+    include_responses: bool = False
+
+
+class NativeSourceTasks(WireModel):
+    quiet: StrictBool
 
 
 class NativePeerDirectory(WireModel):

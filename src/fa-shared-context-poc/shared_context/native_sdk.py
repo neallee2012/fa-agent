@@ -273,6 +273,18 @@ def _reply_text(parts, peer_tools, reporter):
     return "\n\n".join(filter(None, (text.strip(), *missing))) if missing else text
 
 
+def _on_agent_stop(control, hitl, reporter):
+    """Asks once, before the turn ends, for what it still owes: a call sent back for its explanation, or its report.
+    ``stopHookActive`` says this turn was already asked."""
+    async def on_agent_stop(data, _context):
+        if data.get("stopHookActive") or control.stop_requested():
+            return None
+        asked = "\n\n".join(filter(None, (one.owed() for one in (hitl, reporter) if one is not None)))
+        return {"decision": "block", "reason": asked} if asked else None
+
+    return on_agent_stop
+
+
 def compaction_notice(files, declared):
     """Fixed text once the restored SDK state holds a successful compaction; None before any compaction."""
     text = files.get("events.jsonl")
@@ -1118,7 +1130,7 @@ class NativeSdkExecutor:
             attached_text=receipt.capture.attached_text, user_text_files=instruction.files,
             agent_source=receipt.source, on_tool_image=_image_sink(context, bindings),
             on_reply=self._reply_preview(receipt, peer_tools, previews, reporter),
-            on_agent_stop=None if reporter is None else reporter.on_agent_stop, **options,
+            on_agent_stop=_on_agent_stop(control, context.hitl, reporter), **options,
             native_assembly=accounting, resident=holder,
         ))
         abort = asyncio.create_task(watch.run())
@@ -1438,6 +1450,7 @@ def native_capability_providers(api_url, api_token_provider) -> tuple[NativeCapa
 
 
 def native_runtime_from_environment(hosted):
+    from azure.ai.agentserver.core import get_request_context
     from .native_task_observer import NativeTaskObserver
     from .native_responses_wire import ACCEPTED_STATE_PROFILES
     state_profile = os.environ.get("FA_NATIVE_TURNS")
@@ -1556,7 +1569,9 @@ def native_runtime_from_environment(hosted):
                                 on_terminal=terminal,
                                 on_completed=completed, on_unconfirmed=unconfirmed,
                                 bootstrap_source_inactive=NativeBootstrapSource(endpoint, hosted.identity.agent_name, token),
-                                task_observer=NativeTaskObserver(endpoint, hosted.identity, token),
+                                task_observer=NativeTaskObserver(
+                                    endpoint, hosted.identity, token, call_id=lambda: get_request_context().call_id,
+                                    relay=relay),
                                 workspace_files=workspace_files, state_profile=state_profile)
     executor.reader = runtime
     from .native_hitl_wire import RESULT_NOTICE_ENV

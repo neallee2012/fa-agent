@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
+from shared_context import sdk_telemetry
 from shared_context.errors import Problem
 from shared_context.native_task_observer import NativeTaskObserver
 from test_native_turns import IDENTITY
@@ -154,3 +155,49 @@ def test_recovery_uses_fixed_sdk_drain_choice_not_a_truthy_active_input(draining
     observer = NativeTaskObserver("https://offline.example/api/projects/offline", IDENTITY, token,
         transport=httpx.MockTransport(lambda _: httpx.Response(200, json=original)))
     assert asyncio.run(observer.owned_input()) == (active if draining else ordinary)
+
+
+def refused_read(respond, caplog):
+    observer = NativeTaskObserver("https://offline.example/api/projects/offline", IDENTITY, token,
+                                  transport=httpx.MockTransport(respond))
+    with pytest.raises(Problem) as error:
+        asyncio.run(observer.quiet(IDENTITY.session_id))
+    lines = [r.getMessage() for r in caplog.records if r.getMessage().startswith("FA_NATIVE_TASK_READ_REFUSED ")]
+    assert len(lines) == 1 and "PRIVATE" not in caplog.text and "offline-agent-token" not in caplog.text
+    record = next(r for r in caplog.records if r.getMessage() == lines[0])
+    assert record.name in sdk_telemetry.LOG_LOGGERS and sdk_telemetry._exportable(record)
+    return error.value.status, lines[0].removeprefix("FA_NATIVE_TASK_READ_REFUSED ")
+
+
+@pytest.mark.parametrize("read", ["item", "list"])
+def test_a_refused_read_logs_foundrys_code_and_request_ids_but_no_text(read, caplog):
+    def server(request):
+        if read == "list" and request.url.path.endswith("/" + IDENTITY.agent_id):
+            return httpx.Response(404)
+        return httpx.Response(403, json={"error": {"code": "hosted_agent_task_scope_mismatch", "message": "PRIVATE text"}},
+                              headers={"x-request-id": "req-1", "apim-request-id": "apim-1"})
+
+    assert refused_read(server, caplog) == (
+        403, f"read={read} status=403 error_code=hosted_agent_task_scope_mismatch request_id=req-1 apim_request_id=apim-1")
+
+
+@pytest.mark.parametrize("body", [
+    b"", b"<html>PRIVATE</html>", b"[]", b'{"error": "PRIVATE"}', b'{"error": {"code": "PRIVATE text with spaces"}}',
+    b'{"error": {"code": "' + b"PRIVATE" * 40 + b'"}}', b"[" * 16_000,
+])
+def test_an_unreadable_refusal_keeps_its_status_and_leaks_nothing(body, caplog):
+    status, line = refused_read(lambda _: httpx.Response(403, content=body, headers={"x-request-id": "PRIVATE id"}), caplog)
+    assert (status, line) == (403, "read=item status=403 error_code=none request_id=none apim_request_id=none")
+
+
+@pytest.mark.parametrize("call_id", ["request-call", None])
+def test_a_hosted_read_carries_the_requests_call_id(call_id):
+    sent = []
+
+    def server(request):
+        sent.append(request.headers.get("x-agent-foundry-call-id"))
+        return httpx.Response(404)
+
+    observer = NativeTaskObserver("https://offline.example/api/projects/offline", IDENTITY, token,
+                                  transport=httpx.MockTransport(server), call_id=lambda: call_id)
+    assert asyncio.run(observer.original()) is None and sent == [call_id]

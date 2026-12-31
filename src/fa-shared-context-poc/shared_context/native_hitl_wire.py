@@ -32,6 +32,14 @@ EXPLANATION_FIELDS = {
         "current state before you call; if that failed, say what is still unknown. One to three sentences.")},
 }
 EXPLANATION_MISSING = "NATIVE_HITL_EXPLANATION_MISSING"
+# What a turn is asked when it ends with such a call never made again (NativeHitlRuntime.owed): dev 2026-12-28, the owner
+# waited for a card that never came.
+EXPLANATION_OWED = (
+    "FA: this turn is ending. A call of {tools} went back to you for its explanation and was not made again with the same "
+    "arguments, so that call did not run and the owner has no approval card for it. If it is still needed, make it now "
+    "with those arguments, fa_purpose and fa_reason, before anything else asked here. If it is not, or you already did it "
+    "another way, leave it; correct what you wrote if it says the owner has it to approve. The owner already gets what "
+    "you wrote, so do not repeat it. This is not a message from the owner.")
 NATIVE_HITL_PREFIX = "/native-hitl/v1"
 ENABLED_ENV = "FA_NATIVE_HITL_ENABLED"
 TTL_ENV = "FA_NATIVE_HITL_TTL_SECONDS"

@@ -46,6 +46,8 @@ from .native_teams_reach import NOTIFY_RELAYS_ENV, TeamsReach, notify_relays, re
 from .native_teams_relay import (
     CHAT_PARTITION, NOTICE_WAITS, RelayStep, relay_step, shown_arguments, teams_relay_agents, visible, why_lines,
 )
+from .slack_api import SlackApi
+from .slack_setup import KEY_ENV
 
 # Neal 2026-12-03 21:00: a background card waits this long before Teams hears of it.
 WAITED = timedelta(seconds=60)
@@ -214,16 +216,18 @@ def fit(cards, workbench_url):
     return shown
 
 
-def workbench_url(environ):
-    """``FA_WORKBENCH_URL``: None when unset (the notice then says to open the workbench); fails startup unless https."""
+def workbench_url(environ, *, local=False):
+    """``FA_WORKBENCH_URL``: None when unset (the notice then says to open the workbench); fails startup unless https, or
+    http on the owner's own machine. That one is None too without ``local``: the Teams relay takes only https links."""
     raw = environ.get(WORKBENCH_URL_ENV, "")
     if raw == "":
         return None
     url = urlsplit(raw)
-    if (not raw.startswith("https://") or not url.hostname or url.username or url.password or url.query or url.fragment
+    own = url.scheme == "http" and url.hostname == "127.0.0.1"
+    if (not (raw.startswith("https://") or own) or not url.hostname or url.username or url.password or url.query or url.fragment
             or len(raw) > 512 or any(character.isspace() for character in raw)):
-        raise ValueError(WORKBENCH_URL_ENV + " must be an https URL without credentials, query or fragment")
-    return raw
+        raise ValueError(WORKBENCH_URL_ENV + " must be an https (or http://127.0.0.1) URL without credentials, query or fragment")
+    return None if own and not local else raw
 
 
 def owner_reference(hitl, records, principal, relay, agent_id):
@@ -286,6 +290,22 @@ class NotifyRelayClient:
             outcome = None
         log.warning("%s status=%d state=%s", label, response.status_code, None if outcome is None else outcome.state)
         return response.status_code, outcome
+
+
+def notice_channels(environ, composition, records, credential=None, relay_transport=None):
+    """``(relays, sender)``: where each Agent's unprompted messages go and what sends them, Teams or Slack; empty and
+    None when neither is set."""
+    relays, sender = notify_relays(environ, teams_relay_agents(environ)), None
+    if relays:
+        credential = credential or getattr(composition, "credential", None)
+        if credential is None:
+            raise ValueError(NOTIFY_RELAYS_ENV + " requires the API managed identity")
+        sender = NotifyRelayClient(credential, relay_transport)
+    if environ.get(KEY_ENV):
+        from .slack_notice import NoticeRelays, NoticeSender
+        relays = NoticeRelays(composition, records, environ, relays)
+        sender = NoticeSender(relays, sender, SlackApi(relays.links.bot_token, relay_transport))
+    return relays, sender
 
 
 class CardNotices:
@@ -553,13 +573,7 @@ def install_card_notice_routes(app, composition, *, environ=None, records=None, 
         records = app.state.team_data.records
     if hitl is None or records is None:
         raise ValueError(CARD_NOTICE_ENV + " requires FA_NATIVE_HITL_ENABLED=1 and the Team data Table")
-    relays = notify_relays(environ, teams_relay_agents(environ))
-    sender = None
-    if relays:
-        credential = credential or getattr(composition, "credential", None)
-        if credential is None:
-            raise ValueError(NOTIFY_RELAYS_ENV + " requires the API managed identity")
-        sender = NotifyRelayClient(credential, relay_transport)
+    relays, sender = notice_channels(environ, composition, records, credential, relay_transport)
     service = CardNotices(hitl, records, relays=relays, sender=sender, workbench=workbench_url(environ))
     # native_hitl_api's /pending, installed earlier, finds it here when a detached card is created.
     app.state.card_notices = service

@@ -44,7 +44,7 @@ def build(values: Mapping[str, str], *, base: Mapping[str, Any] | None = None) -
         profile["feed_app"] = app
         profile["feed_environment"] = {"FEED_MCP_PUBLIC_KEY": key}
         secret = (values.get("FA_FEED_SIGNING_SECRET") or SIGNING_SECRET).strip()
-        profile["api_secret_environment"] = {"FA_FEED_MCP_SIGNING_KEY": secret}
+        profile["api_secret_environment"]["FA_FEED_MCP_SIGNING_KEY"] = secret
     return profile
 
 

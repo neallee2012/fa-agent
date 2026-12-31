@@ -2,10 +2,11 @@
 
 from datetime import datetime, timezone
 import json
+import logging
+import re
 from urllib.parse import quote
 
 import httpx
-from azure.ai.agentserver.core import get_request_context
 from azure.core.exceptions import AzureError
 
 from .errors import Problem
@@ -16,12 +17,38 @@ _AUXILIARY_TASKS = (
     "fa-native-version-message-v1",
 )
 _RESPONSES_TASKS = ("responses_resilient_one_shot", "responses_resilient_multi_turn")
+_IDENTIFIER = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
+log = logging.getLogger(__name__)
+
+
+def _identifier(value):
+    return value if isinstance(value, str) and _IDENTIFIER.fullmatch(value) else "none"
+
+
+async def _log_refusal(response, read):
+    """Foundry's own code and request IDs for support; never its message, the URL or a header value we sent."""
+    raw, code = bytearray(), None
+    try:
+        async for chunk in response.aiter_bytes():
+            raw.extend(chunk)
+            if len(raw) > 16_384:
+                break
+        code = json.loads(raw)["error"]["code"]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, RecursionError):
+        pass  # the status and request IDs still say which refusal this was
+    log.warning("FA_NATIVE_TASK_READ_REFUSED read=%s status=%s error_code=%s request_id=%s apim_request_id=%s",
+                read, response.status_code, _identifier(code), _identifier(response.headers.get("x-ms-request-id")
+                or response.headers.get("x-request-id")), _identifier(response.headers.get("apim-request-id")))
 
 
 class NativeTaskObserver:
-    def __init__(self, endpoint, identity, token_provider, *, transport=None):
+    """``call_id`` (Hosted): the request's Foundry call ID, sent with each read. ``relay`` (Hosted): ``quiet`` is asked
+    of the API, which runs this same class with its own identity; Foundry refuses a Hosted session's read of another
+    session's tasks (403 ``hosted_agent_task_scope_mismatch``, dev 2026-12-28)."""
+
+    def __init__(self, endpoint, identity, token_provider, *, transport=None, call_id=None, relay=None):
         self.endpoint, self.identity, self.token_provider = endpoint.rstrip("/"), identity, token_provider
-        self.transport = transport
+        self.transport, self.call_id, self.relay = transport, call_id, relay
 
     async def _get(self, suffix="", *, params=None, missing=False):
         try:
@@ -29,7 +56,7 @@ class NativeTaskObserver:
             if not isinstance(token, str) or not token or "\r" in token or "\n" in token:
                 raise Problem(503, "NATIVE_ENVIRONMENT_UNAVAILABLE", "the original task credential is unavailable")
             headers = {"Authorization": "Bearer " + token, "Accept-Encoding": "identity"}
-            call_id = get_request_context().call_id
+            call_id = None if self.call_id is None else self.call_id()
             if call_id is not None:
                 headers["x-agent-foundry-call-id"] = call_id
             async with httpx.AsyncClient(
@@ -41,6 +68,7 @@ class NativeTaskObserver:
                     if response.status_code == 404 and missing:
                         return None
                     if response.status_code != 200:
+                        await _log_refusal(response, "item" if suffix else "list")
                         raise Problem(response.status_code if response.status_code in {401, 403} else 503,
                                       "NATIVE_ENVIRONMENT_UNAVAILABLE", "the original task record could not be read")
                     raw = bytearray()
@@ -73,6 +101,8 @@ class NativeTaskObserver:
         return None if value is None else self._scope(value, task_id=task_id)
 
     async def quiet(self, source_sid, *, task_id=None, include_responses=False):
+        if self.relay is not None:
+            return await self.relay.source_tasks_quiet(source_sid, task_id, include_responses)
         original = await self.original(task_id=task_id)
         if original is not None:
             if original.get("status") != "suspended" or original.get("lease") is not None:

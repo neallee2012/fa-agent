@@ -1,8 +1,10 @@
 """deploy/stage/ci_deploy.py feed reader steps and secret ENV references, against a fake `az rest` (offline)."""
 
+import base64
 import copy
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -87,6 +89,71 @@ def test_guard_stops_when_a_declared_api_secret_is_missing(ci, monkeypatch):
     with pytest.raises(SystemExit) as stopped:
         ci.guard()
     assert "fa-feed-mcp-signing-key" in str(stopped.value)
+
+
+def key_case(ci, monkeypatch, *, secrets):
+    """`ci_deploy.py api` with the Slack key declared; ``held`` is the app's secrets with values, as ARM keeps them."""
+    ci.STAGE["api_secret_environment"] = {"FA_FEED_MCP_SIGNING_KEY": "fa-feed-mcp-signing-key",
+                                          "FA_SLACK_KEY": "fa-slack-key"}
+    held, names = {name: f"held-{name}" for name in secrets}, list(secrets)
+    state = fake_app(ci, monkeypatch, env=[{"name": ci.API_CONFIG_ENV, "value": "{}"}], secrets=names)
+    app = ci.rest
+
+    def rest(method, path, body=None):
+        if method == "POST" and "/listSecrets?" in path:
+            return {"value": [{"name": name, "value": value} for name, value in held.items()]}
+        if method == "PATCH" and "configuration" in body["properties"]:
+            sent = body["properties"]["configuration"]["secrets"]  # JSON Merge Patch: the list is replaced
+            held.clear()
+            held.update({item["name"]: item["value"] for item in sent})
+            names[:] = held
+        return app(method, path, body)
+
+    monkeypatch.setattr(ci, "rest", rest)
+    for name in ("switch_preconditions", "_require_guarded", "_wait_revision", "_healthz"):
+        monkeypatch.setattr(ci, name, lambda *args: None)
+    monkeypatch.setattr(ci, "_config_bytes", lambda: b"{}")
+    return state, held
+
+
+def test_the_api_update_makes_the_slack_key_once_and_never_shows_it(ci, monkeypatch, capsys):
+    state, held = key_case(ci, monkeypatch, secrets=("fa-feed-mcp-signing-key", "other"))
+    ci.api("registry/fa-behavior-api@sha256:" + "a" * 64)
+    key = held["fa-slack-key"]
+    assert len(base64.urlsafe_b64decode(key)) == 32
+    assert held["fa-feed-mcp-signing-key"] == "held-fa-feed-mcp-signing-key" and held["other"] == "held-other"
+    assert {"name": "FA_SLACK_KEY", "secretRef": "fa-slack-key"} in state["env"]
+    [patch] = state["patches"]  # the key and the ENV that names it arrive together
+    assert set(patch["properties"]["configuration"]) == {"secrets"}
+    ci.api("registry/fa-behavior-api@sha256:" + "b" * 64)  # the next deploy keeps it: replacing it loses the Slack link
+    assert held["fa-slack-key"] == key and "configuration" not in state["patches"][-1]["properties"]
+    shown = capsys.readouterr()
+    assert "fa-slack-key" in shown.out and key not in shown.out + shown.err
+
+
+def test_only_the_generated_key_may_be_missing(ci, monkeypatch):
+    state, held = key_case(ci, monkeypatch, secrets=())
+    monkeypatch.setattr(ci, "serving_commit", lambda revision: None)
+    monkeypatch.setattr(ci, "realtime_ready", lambda: None)
+    monkeypatch.setattr(ci, "api_routines", lambda: False)
+    for step in (ci.guard, lambda: ci.api("registry/fa-behavior-api@sha256:" + "a" * 64)):
+        with pytest.raises(SystemExit, match=r"\['fa-feed-mcp-signing-key'\]"):  # an operator holds its other half
+            step()
+    assert not held and not state["patches"]
+    key_case(ci, monkeypatch, secrets=("fa-feed-mcp-signing-key",))
+    ci.guard()
+
+
+def test_a_request_body_reaches_az_through_stdin_only(ci, monkeypatch):
+    calls = []
+    monkeypatch.undo()
+    monkeypatch.setattr(ci.subprocess, "run", lambda command, **options: calls.append((command, options["input"]))
+                        or SimpleNamespace(returncode=0, stdout="", stderr=""))
+    ci.rest("PATCH", "/x", {"secret": "value"})
+    ci.rest("GET", "/x")
+    [(sent, body), (_, nothing)] = calls
+    assert body == '{"secret": "value"}' and "value" not in str(sent) and nothing is None
+    assert sent[sent.index("--body") + 1] == "@-"
 
 
 def test_the_feed_app_gets_its_image_and_only_its_public_key(ci, monkeypatch):

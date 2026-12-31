@@ -682,7 +682,9 @@ def _lifespan(app, composition, validate):
     async def lifespan(_app):
         clock = getattr(_app.state, "native_routine_clock", None)
         # The upgrade reconciler (ADR-0009 phase 6a) starts only behind its flags; the daily patrol is off from 2d-ii.
-        patrols = [task for task in (getattr(_app.state, "native_upgrade_reconciler", None),) if task is not None]
+        # The Slack loop answers what the owner sent from Slack.
+        patrols = [task for task in (getattr(_app.state, name, None) for name in (
+            "native_upgrade_reconciler", "slack_entry")) if task is not None]
         # ADR-0011: the process-wide Cosmos memory client, warmed before the first turn; peers share it.
         memory = getattr(_app.state, "memory_cosmos", None)
         try:
@@ -784,6 +786,8 @@ def _install_team_routes(app, composition):
     if composition.agent_id is None:
         from .native_teams_relay import install_teams_relay_routes
         install_teams_relay_routes(app, composition)
+        from .slack_entry import install_slack_routes
+        install_slack_routes(app, composition)
         from .native_card_notice import install_card_notice_routes
         install_card_notice_routes(app, composition)
         from .native_question_notice import install_question_notice_routes

@@ -65,7 +65,7 @@ API **不從 payload 猜** Team 或 Agent（告警名稱、標籤、`customPrope
   - 給模型的固定指示（主人寫，例如「只查詢、整理可能原因、列出建議」）。這段和排程內容一樣是主人批准的行為內容。
 - 建立綁定比照排程：一律要主人按卡批准，Auto Review 與 Team 規則都不能放行 [原始碼，`native_hitl_runtime.py:607-609` 排程的做法]。停用與刪除比照排程（刪除是標記，不刪資料）。
 - API 回給主人一個 webhook URL：`https://<API>/alerts/v1/bindings/{binding_id}`。`binding_id` 用隨機值，不可猜；但它**不是秘密**，安全靠第 1 節的 token 加本節的範圍比對。
-- 主人自己去 Azure 建 action group 並填這個 URL。FA 不替主人建 Azure 資源。
+- 主人自己去 Azure 建 action group 並填這個 URL。FA 不替主人建 Azure 資源。**2026-12-28 補充**：主人改跑 `deploy/azd/connect_alerts.py` 建，不用打開入口網站（Neal：「儘量不要開啟Azure」）。指令用主人自己的帳號執行；FA 的 API 和助理仍然不建 Azure 資源，也沒有新增權限。
 
 ### 3. 穩定 RID、去重與回應碼
 

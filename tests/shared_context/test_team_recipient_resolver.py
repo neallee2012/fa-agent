@@ -1,9 +1,13 @@
 """T5 item 3: the lane-independent same-Team recipient resolver for peer messages."""
 
+from types import SimpleNamespace
+
 import pytest
 
+from conftest import InMemoryRepository
 from shared_context.behavior_team_registry import resolve_team_recipient, team_recipient_ids, team_recipient_ready
 from shared_context.errors import Problem
+from shared_context.team_chat import Assistants
 from test_conversation_transfer_startup import synthetic_standing_v1
 from instruction_flow_helpers import instruction_models
 from test_m3_auth import jwk_client, signing_key
@@ -33,6 +37,19 @@ def test_registered_agents_and_the_original_a_are_recipients_but_never_the_sende
     assert (scope.identity.oid, scope.team_id, scope.legacy_keys) == (AGENT_OID, team, False)
     back = resolve_team_recipient(store, config, a.agent_id, sender_oid=AGENT_OID, team_id=team)
     assert (back.identity.oid, back.legacy_keys) == (a.agent_oid, True)
+
+
+def test_a_chat_window_chooses_only_an_agent_that_can_take_a_message(team_agent):
+    case = team_agent
+    a, agent_id = case.config.targets[0], case.target.agent_id
+    assistants = Assistants(SimpleNamespace(runtime=case.a.runtime, config=case.config), InMemoryRepository(), "team", "slack")
+    assert agent_id in assistants.ids() and a.agent_id in assistants.ready() and agent_id not in assistants.ready()
+    with pytest.raises(Problem) as refused:
+        assistants.choose(agent_id)
+    assert refused.value.body["error"]["code"] == "CHAT_ASSISTANT_NOT_READY" and assistants.chosen() is None
+    _register_scope(case)
+    assistants.choose(agent_id)
+    assert assistants.chosen() == agent_id and assistants.ready()[agent_id] == case.target.agent_name
 
 
 def test_self_unknown_and_other_team_recipients_are_refused(team_agent):

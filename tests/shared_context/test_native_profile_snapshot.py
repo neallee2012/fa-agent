@@ -679,6 +679,10 @@ V2_MODELS_ONLY_IN_NEW_OMITTED_FIELDS = {
 # request, receipt or stored item holds the model, so no other image ever parses it.
 IN_PROCESS_TOOL_MODELS = frozenset(f"native_outcome.{name}: model not in the baseline"
                                    for name in ("NativeOutcomeReport", "NativeOutcomeSaved"))
+# The body and answer of a route of their own (``/source-tasks``), in no request, receipt or stored item. An older
+# Hosted image never calls it; an API without it answers 404, which Hosted reads as unconfirmed and does not switch.
+SOURCE_TASKS_ROUTE_MODELS = frozenset(f"behavior_native_agent_wire.{name}: model not in the baseline"
+                                      for name in ("NativeSourceTasksRead", "NativeSourceTasks"))
 MODELS_ONLY_IN_NEW_OMITTED_FIELDS = frozenset(f"{name}: model not in the baseline"
                                               for name in V2_MODELS_ONLY_IN_NEW_OMITTED_FIELDS)
 
@@ -688,7 +692,8 @@ def v2_drift():
     enum / Literal value, request variant or model may be added either; a new optional field left out by default may."""
     return [problem for problem in _unlisted(_drift(_v2_baseline()))
             if problem not in CAPABILITY_BOUND_RAISED | SKILL_BOUND_RAISED | CONNECTOR_BOUND_RAISED
-            | SKILL_PACK_BOUND_RAISED | STATE_BOUND_RAISED | MODELS_ONLY_IN_NEW_OMITTED_FIELDS | IN_PROCESS_TOOL_MODELS]
+            | SKILL_PACK_BOUND_RAISED | STATE_BOUND_RAISED | MODELS_ONLY_IN_NEW_OMITTED_FIELDS | IN_PROCESS_TOOL_MODELS
+            | SOURCE_TASKS_ROUTE_MODELS]
 
 
 def _drift(baseline):

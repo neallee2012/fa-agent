@@ -438,7 +438,7 @@ azd env set FA_ENABLE_TEAMS 1
 3. 只有 `private`：開啟限制來源 IP 的公開 Activity 路由（`enable_m365_public_endpoint`）。PATCH 會整個換掉 `protocol_configuration` 和 `authorization_schemes`，所以先讀回，再連同原本的內容一起送出。第 2 到 5 步都在[部署窗口](#private-deploy-window)裡做。
 4. 發布到 Teams，只給主人，不需要 Microsoft 365 管理員核准。已發布過就不再發布。
 5. 讀回兩種協定與授權方式，記下 relay 的身分。
-6. 把 `FA_TEAMS_RELAY_ENABLED`、`FA_TEAMS_RELAY_AGENTS`、`FA_TEAMS_NOTIFY_RELAYS`、卡片與結果通知、`FA_WORKBENCH_URL` 寫進 API 設定，每次部署都會套用。
+6. 把 `FA_TEAMS_RELAY_ENABLED`、`FA_TEAMS_RELAY_AGENTS`、`FA_TEAMS_NOTIFY_RELAYS`、卡片與結果通知寫進 API 設定，每次部署都會套用。
 
 **最後一步只有主人能做**：在 Teams 打開 `FA <name> A`，傳一句話給它，例如「嗨」。發布後它可能已經在左側「…」（檢視更多應用程式）的清單裡；沒有時到代理程式商店的 **Your agents** 加入。主人還沒傳過訊息之前，助理沒有地址可以主動送卡片和通知。
 
@@ -458,6 +458,11 @@ azd env set FA_ENABLE_TEAMS 1
 - 來賓帳號沒有測過。
 
 依據（2026-12-22 查證）：[用 REST API 發布與 `private` 的路由](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/publish-copilot-virtual-network)、[發布範圍](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/publish-copilot)、[agent endpoint 的 PATCH](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/configure-agent)、[發布的錯誤](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/troubleshoot-publish-copilot)、[建立 Hosted Agent 版本](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/deploy-hosted-agent)。
+
+<a id="slack"></a>
+## 接上 Slack
+
+部署時不用設定。主人登入工作台，在任何一位助理的 ⚙ →「Slack」照畫面做，步驟見 [slack-setup.md](../../docs/slack-setup.md)。`public` 和 `private` 都可以，因為兩種模式的 API 都有公開網址；自行關掉就收不到 Slack 的訊息。還沒接上之前，API 不處理任何 Slack 訊息。只有離線測試，還沒有用 azd 的環境接過真的 Slack。
 
 <a id="resume"></a>
 ## 中斷後接續
@@ -513,11 +518,14 @@ azd deploy        # 新環境用 azd up
 
 - 建一個只當 audience 的應用程式 `fa-alert-<env>-<雜湊>`，沒有密碼，也不要求 API 權限。
 - 加 app role `ActionGroupsSecureWebhook`，指派給 Microsoft 的「AZNS AAD Webhook」服務主體。這是 [Azure Monitor secure webhook 的官方步驟](https://learn.microsoft.com/azure/azure-monitor/alerts/action-groups#configure-authentication-for-secure-webhook)（頁面 2026-07-29 版），官方寫要 Application Administrator；沒有這個角色時見下面。
-- 把這個服務主體和 Team 主人都設為應用程式的 owner。官方頁面寫服務主體必須有 owner 角色，但官方腳本沒做；實測少了其中一個，主人建 action group 都會失敗（[ADR-0018](../../docs/adr/0018-alert-ingress-push.md)）。owner 能改這個應用程式，所以它和 FA API 的應用程式分開。換別人建 action group 時，主人先用 `az ad app owner add` 把那個人加進來。
+- 把這個服務主體和 Team 主人都設為應用程式的 owner。官方頁面寫服務主體必須有 owner 角色，但官方腳本沒做；實測少了其中一個，主人建 action group 都會失敗（[ADR-0018](../../docs/adr/0018-alert-ingress-push.md)）。owner 能改這個應用程式，所以它和 FA API 的應用程式分開。action group 由主人跑 [`connect_alerts.py`](#connect-alerts) 建；換別人建時，主人先用 `az ad app owner add` 把那個人加進來。
 
 這些步驟先用登入的帳號做。2026-12-25 實測，沒有管理員角色的主人也能做完；那個租用戶允許使用者自己註冊應用程式，也早就有 AZNS 服務主體（沒有時要新建，一般帳號能不能建還沒測過）。被 Entra 拒絕時，部署會停下，並寫出 `.azure/<env>/fa/alert-app-admin.ps1`。把這一個檔案交給 Entra 管理員執行（不需要 repo 或 azd），再跑 `azd hooks run postdeploy` 接續。重跑只補缺的部分；較早裝好的環境少了主人這個 owner，下次部署會補上，權限不夠時一樣會停下並寫出這個檔案。FA API 的身分不會拿到指派 app role 的權限。
 
 部署完會列出還要人做的事：同意帳號與它的角色、告警綁定、action group、告警規則。告警綁定由主人在工作台助理 A 的 ⚙ 設定「告警」分頁建立。綁在助理 A，因為只有它會接 Teams。
+
+<a id="connect-alerts"></a>
+**建 action group**：主人建好綁定後執行 `python deploy/azd/connect_alerts.py`（或加 `--config <profile>`），不用打開 Azure 入口網站。它替每個啟用中、還沒有 action group 的 Azure 綁定建一個，放在 FA 的資源群組，所以 `azd down` 會一起刪掉。它用 `az rest` 送[正式版 `2023-01-01` 的 ARM 格式](https://learn.microsoft.com/azure/templates/microsoft.insights/2023-01-01/actiongroups)，不用 `az monitor action-group create`：那個指令在背後呼叫 `2024-10-01-preview`（預覽）版 API，而且 dev 曾遇過它回 `AadWebhookResourceNotOwnedByCaller`、改用 REST 才建成。已經有的不動，重跑只補缺的。2026-12-28 在 dev 真的建過一次，重跑沒有重複建，Azure 的測試通知送得到 FA；還沒有接過真的告警。
 
 SRE 的批准卡和結果要靠 Teams 送給主人。沒開 `FA_ENABLE_TEAMS` 時只提醒，不會擋；主人不會收到通知，助理也不會接著查到有結論，但卡片仍可在工作台決定。
 
@@ -531,7 +539,7 @@ SRE 的批准卡和結果要靠 Teams 送給主人。沒開 `FA_ENABLE_TEAMS` �
 
 - `guard`：檢查 commit 順序，以及 API 上的 ENV 名稱和已安裝的 `BEHAVIOR_SERVER_CONFIG_JSON` 是否和 profile 一致（不一致就在 `sync` 之前停下）。
 - `sync`：發布 Hosted Agent 新版。
-- `api`：更新 API。
+- `api`：更新 API。還沒有 Slack 的加密金鑰（API 的密鑰 `fa-slack-key`）時先產生一把，已經有就不動；值不會顯示。
 - `console`：更新工作台。
 - `follow`：只回報並讀回各助理的版本與環境，不會替助理換版；助理在各自的回合結束後，才在背景換到新版。
 
@@ -544,7 +552,7 @@ SRE 的批准卡和結果要靠 Teams 送給主人。沒開 `FA_ENABLE_TEAMS` �
 ### 給 stage CI 用的 profile（ADR-0010 [stage 改成 private](../../docs/adr/0010-azd-private-network-option.md#stage-private-1026)）
 
 `python deploy/azd/stage_profile.py`（在 repo 根目錄、選好 azd 環境後跑）寫出 `.azure/<env>/fa/stage/stage.json` 與 `runtime/`，和 `deploy/stage/` 同樣的擺法，
-讓 `ci_deploy.py --config .azure/<env>/fa/stage/stage.json` 照 deploy-staging 的步驟跑。內容就是上面的 azd profile，只多 azd 不寫的三項，各自在 azd 環境有設時才加：
+讓 `ci_deploy.py --config .azure/<env>/fa/stage/stage.json` 照 deploy-staging 的步驟跑。內容就是上面的 azd profile（包含 `fa-slack-key`，`ci_deploy.py api` 會自動產生），只多 azd 不寫的三項，各自在 azd 環境有設時才加：
 `FA_DEPLOY_CLIENT_ID` → `deploy_client_id`（只有 `meta` 要；筆電跑 `check`，不設）；`FA_FEED_APP`＋`FA_FEED_PUBLIC_KEY`（一起設）→ `feed_app`、`feed_environment`，
 並宣告 API secret `fa-feed-mcp-signing-key`（`FA_FEED_SIGNING_SECRET` 可改名；這個 secret 要先存在 API app 上，否則 `ci_deploy.py api` 會停下）。`runtime/` 每次整份換成 azd 已部署的那份（不合併、不重產）：`api` 步驟要求部署中的
 `BEHAVIOR_SERVER_CONFIG_JSON` 和它一模一樣。
@@ -596,7 +604,7 @@ azd down --purge
 - `postdown` 對備份角色印其中一行：`<角色名稱> (<GUID>): deleted`、`<GUID>: already gone`；azd 環境記的
   `FA_BACKUP_ROLE_ID` 和算出的 ID 不同時什麼都不刪、保留這個值，請你自己核對。
 - 約 30 分鐘（2026-10-15 實測 33 分 30 秒，12-24 實測 32 分 16 秒）。
-- `postdown` 也會刪 Foundry 替每個 Agent 建的 Entra 身分：一個應用程式和一個服務身分，名稱都以 Foundry 帳號名稱開頭。`public` 的拆除會留下它們（[紀錄](../../docs/progress.md#onboarding-fresh-1223)）。自動刪除只做過離線測試，並在真的 Entra 唯讀列出過。印出 `the agents' Entra identities may still be there`，或環境是用沒有這一步的版本拆的，就手動刪。印出 `none deleted. Foundry account ... still exists` 時**不要手動刪**：同名的 Foundry 帳號還在，那些身分可能屬於另一個還在用的環境。帳號名稱在 `azd down` 輸出的 `Purging Cognitive Account:` 那一行。不要只用環境名稱找，會列到名稱相近的其他環境。先列出核對再刪。刪應用程式不會連帶刪掉服務身分，兩種都要刪：
+- `postdown` 也會刪 Foundry 替每個 Agent 建的 Entra 身分：一個應用程式和一個服務身分，名稱都以 Foundry 帳號名稱開頭。`public` 的拆除會留下它們（[紀錄](../../docs/progress.md#onboarding-fresh-1223)）。2026-12-28 實際拆除時自動刪完（[紀錄](../../docs/progress.md#azd-fresh-r86-1228)）。印出 `the agents' Entra identities may still be there`，或環境是用沒有這一步的版本拆的，就手動刪。印出 `none deleted. Foundry account ... still exists` 時**不要手動刪**：同名的 Foundry 帳號還在，那些身分可能屬於另一個還在用的環境。帳號名稱在 `azd down` 輸出的 `Purging Cognitive Account:` 那一行。不要只用環境名稱找，會列到名稱相近的其他環境。先列出核對再刪。刪應用程式不會連帶刪掉服務身分，兩種都要刪：
 
   ```bash
   az ad app list --all --query "[?starts_with(displayName,'<Foundry 帳號>-') && ends_with(displayName,'-AgentIdentityBlueprint')].[id,displayName]" -o tsv

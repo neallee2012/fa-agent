@@ -89,7 +89,7 @@ Azure SRE Agent 的分法 [官方]：使用者設定 custom agent、response pla
 
 - `detached` 卡回合結束後仍可決定，也照樣列在主人的待處理清單。
 - 同一回合、同一個不含呼叫 ID 的動作摘要只有一張卡：一筆索引列指向那張卡，重試拿到同一張；卡已逾時、被拒或已用掉才換新卡。
-- 卡片期限預設 30 分鐘（`FA_NATIVE_HITL_DETACHED_MINUTES`）；主人按允許後，授權從那一刻起再算 30 分鐘。（2026-12-27 起預設一天，允許後也再算一天，還沒上線：[ADR-0029 §4](0029-work-until-done.md)。）
+- 卡片期限預設 30 分鐘（`FA_NATIVE_HITL_DETACHED_MINUTES`）；主人按允許後，授權從那一刻起再算 30 分鐘。（2026-12-27 起預設一天，允許後也再算一天，已隨第 85 版上 stage：[ADR-0029 §4](0029-work-until-done.md)。）
 - 一張卡只能經 `detached` 參照用一次，而且只限同一個助理、同一個對話；卡片本身的呼叫也不能走原本的 `approval` 路線。主人允許後的期間內，助理不能把卡關成 `expired`，`detached` 卡也不接受 `interrupted`；例外是已允許、還沒被用過的卡：同一個助理的任何回合都能把它關成 `interrupted`（API 不分是哪一輪，Team 內互信，ADR-0006；實際只有 Hosted 半部（二）的執行回合結束時沒用到卡才這樣關）。
 - 版本相容：`wait` 多了 `detached` 這個值，只有之後帶第 2 步 runtime 的 Hosted 會送出。環境依 ADR-0009 退回較舊的 image 後，舊 image 在兩處會讀到這種卡：收尾上一個 session 留下的回合（`close_cards`），以及接續回合讀前面回合的人類脈絡。讀卡會當成 503 `NATIVE_HITL_AUTHORITY_UNAVAILABLE` 失敗，不授權、不寫入、不關卡，只有那一次讀取或工具呼叫失敗；收尾會停在那張卡，同一回合其他還開著的卡等到期限才關。
 - 留給 Hosted 那一半：`finish_turn` 與 `interrupt_handed_off` 遇到 409 會停掉整輪關卡，要先跳過 `detached` 卡；助理仍可把已允許、未用的卡關成 `effect_unknown`，Hosted 只在真的送出過呼叫時才這樣關。（已由下方 Hosted 半部（一）做完。）

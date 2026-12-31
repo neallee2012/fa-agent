@@ -962,8 +962,8 @@ def test_stage_keeps_its_original_webiq_names(monkeypatch):
     # dev names its #412 connection; its API no longer holds a WebIQ key (WebIQ-MCP retired 2026-10-22).
     dev = json.loads((ROOT / "deploy" / "dev" / "dev.json").read_text(encoding="utf-8"))
     assert script.connection_name(dev) == toolbox.definition(dev)[0] == "webiq-key"
-    for profile in (stage, dev):
-        assert set(profile.get("api_secret_environment") or {}) == {"FA_FEED_MCP_SIGNING_KEY"}
+    assert set(stage["api_secret_environment"]) == {"FA_FEED_MCP_SIGNING_KEY"}
+    assert set(dev["api_secret_environment"]) == {"FA_FEED_MCP_SIGNING_KEY", "FA_SLACK_KEY"}
 
 
 def deploy_case(hooks, tmp_path, monkeypatch, api_exists, keep_select=False, routes=None, steps=None, tty=True,
@@ -999,7 +999,7 @@ def test_first_install_runs_the_standard_flow_order(hooks, tmp_path, monkeypatch
     # No follow on a first install: a never-prepared Agent has nothing to follow (live run 2026-10-10).
     assert steps == ["profile", "images", "webiq", "memory_store", "seed", "agent_roles", "profile", "ci:check",
                      "runtime",
-                     "sync_job", "fresh_install", "ci:sync", "api_app", "console_app", "prepare_sessions",
+                     "sync_job", "fresh_install", "ci:sync", "api_app", "ci:api", "console_app", "prepare_sessions",
                      "select_defaults", "summary"]
     assert ctx.values["FA_SESSIONS_PREPARED"] == "true" and ctx.values["FA_DEPLOY_RUN"] == "1"
 

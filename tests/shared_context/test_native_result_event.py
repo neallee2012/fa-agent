@@ -23,6 +23,8 @@ from shared_context.native_result_event import ResultEvents, _turns, install_res
 from shared_context.native_result_notice import EXECUTOR_HEADING
 from shared_context.native_teams_reach import RelayReference, TeamsReach, notify_relays, reach_key
 from shared_context.native_teams_relay import teams_relay_agents
+from shared_context.slack_entry import slack_key
+from slack_helpers import slack_case, slack_environ
 from test_native_teams_relay import RELAY, complete, rid, token
 from test_native_teams_relay_background import AGAIN, notify_route
 from test_native_result_notice import (
@@ -48,6 +50,8 @@ def events(c, *, reach=True, **extra):
     agent_id = c.env.case.remote.target.agent_id
 
     def relay(request):
+        if request.url.host == "slack.com":
+            return c.slack.fake(request)
         c.calls.append((str(request.url), json.loads(request.content)))
         return c.answers.pop(0)() if c.answers else httpx.Response(200, json={"state": "sent"})
 
@@ -157,6 +161,32 @@ def test_n15_without_the_owners_chat_address_the_result_gives_up_and_nothing_is_
     assert (row(c).state, row(c).reason) == ("gave_up", "no_reference")
     assert c.calls == [] and c.token.scopes == []
     assert report(c).json() == {"state": "gave_up", "reason": "no_reference"}
+
+
+# ADR-0006 補充 (Slack): the owner chose another place for notices after the card went out.
+
+
+@pytest.mark.parametrize("to_slack", [True, False])
+def test_a_result_goes_where_the_owner_has_notices_now(responses_api, signing_key, monkeypatch, to_slack):
+    c = notified_case(responses_api, signing_key, monkeypatch)
+    pid, agent_id = "a" * 64, c.env.case.remote.target.agent_id
+    c.slack = slack_case(c, signing_key)
+    events(c, **slack_environ())
+    c.signing_key = signing_key
+    c.slack.link()
+    c.slack.owner({"action": "notices", "on": to_slack})
+    if not to_slack:  # the card's notice went to Slack
+        [(partition, key)] = [key for key in c.records.data if key[1] == notice_key(pid)]
+        notice = c.records.get(partition, key)
+        c.records.replace(partition, key, {**notice.payload, "relay_oid": slack_key(agent_id)}, notice.etag)
+    before = c.slack.fake.said()
+    workbench_allow(c)
+    complete(c.env, TURN, RESULT)
+    assert report(c).json() == {"state": "sending"}
+    in_slack = c.slack.fake.said()[len(before):]
+    assert (in_slack, sent_texts(c)) == (([SENT_TEXT], []) if to_slack else ([], [SENT_TEXT]))
+    assert (row(c).state, row(c).relay_oid) == ("sent", slack_key(agent_id) if to_slack else RELAY)
+    assert report(c).json() == {"state": "sent"}
 
 
 # N13 and N14: the owner allowed in Teams.

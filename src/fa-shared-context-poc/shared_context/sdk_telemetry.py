@@ -401,11 +401,14 @@ def _build_processor():
 # a fixed stage, exception class and HTTP status; FA_NATIVE_SDK_SESSION_ERROR the hashed turn ID, the SDK's
 # identifier-shaped error fields and status, and the one free-text exception: the SDK's error message with
 # credential-like values, email addresses and URL userinfo/query removed (URL paths stay), cut to 500 characters;
-# ASSISTANT_MODEL_FAILURE a fixed phase and HTTP status; FA_NATIVE_OUTCOME_ASKED a RID prefix. Other lines of the
-# same loggers (FA_MCP_SERVER_STATUS error text, FA_NATIVE_CHECKPOINT_CACHE, ...) stay out.
+# ASSISTANT_MODEL_FAILURE a fixed phase and HTTP status; FA_NATIVE_OUTCOME_ASKED a RID prefix;
+# FA_NATIVE_TASK_READ_REFUSED item or list, HTTP status, Foundry's identifier-shaped error code and request IDs;
+# NATIVE_HITL_EXPLANATION_ASKED a count. Other lines of the same loggers (FA_MCP_SERVER_STATUS error text,
+# FA_NATIVE_CHECKPOINT_CACHE, ...) stay out.
 LOG_LOGGERS = ("shared_context.behavior_timing", "shared_context.behavior_hosted", "shared_context.m2_copilot",
                "shared_context.native_resident", "shared_context.native_sdk", "shared_context.native_turns",
                "shared_context.behavior_model_direct", "shared_context.native_environment_cut",
+               "shared_context.native_task_observer",
                "shared_context.behavior_private_memory", "shared_context.cosmos_private_memory",
                "shared_context.native_private_memory", "shared_context.native_team_memory",
                "shared_context.native_memory_candidate", "shared_context.native_toolbox",
@@ -416,9 +419,9 @@ LOG_LOGGERS = ("shared_context.behavior_timing", "shared_context.behavior_hosted
 LOG_PREFIXES = ("FA_TIMING ", "RESIDENT_SDK_", "FA_NATIVE_TURN_UNKNOWN ", "FA_MODEL_DIRECT_", "NATIVE_UPGRADE_CUT ",
                 "FA_PRIVATE_MEMORY_", "FA_TEAM_MEMORY_", "NATIVE_TOOLBOX_FAILED ", "FA_NATIVE_HTTP ",
                 "NATIVE_HITL_REVIEW_INVALID ", "NATIVE_HITL_REVIEW_UNAVAILABLE ", "NATIVE_HITL_AUTHORITY_FAILURE ",
-                "NATIVE_HITL_REVIEW_REASONS_DROPPED ",
+                "NATIVE_HITL_REVIEW_REASONS_DROPPED ", "NATIVE_HITL_EXPLANATION_ASKED ",
                 "NATIVE_STATE_STORE_UNKNOWN ", "FA_NATIVE_SDK_SESSION_ERROR ",
-                "ASSISTANT_MODEL_FAILURE ", "FA_NATIVE_OUTCOME_ASKED ")
+                "ASSISTANT_MODEL_FAILURE ", "FA_NATIVE_OUTCOME_ASKED ", "FA_NATIVE_TASK_READ_REFUSED ")
 # The memory clients name their event as the first argument ("%s status=..."); only these exact names count.
 LOG_EVENTS = ("FA_PRIVATE_MEMORY_SEARCH", "FA_PRIVATE_MEMORY_UPDATE", "FA_TEAM_MEMORY_SEARCH", "FA_TEAM_MEMORY_CREATE")
 

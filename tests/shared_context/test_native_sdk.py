@@ -179,6 +179,28 @@ def test_production_wires_a_waiting_responses_message_to_the_api_send(local_env,
     assert runtime.on_slot_taken == relay.dispatch_waiting
 
 
+def test_production_asks_the_api_about_the_old_session_and_reads_its_own_tasks_itself(local_env, monkeypatch, tmp_path):
+    from shared_context.native_agent_tools import NativeAgentRelayClient
+
+    monkeypatch.setattr("azure.identity.aio.ManagedIdentityCredential", lambda client_id=None: None)
+    monkeypatch.setattr("azure.ai.agentserver.core.get_request_context", lambda: SimpleNamespace(call_id="OFFLINE-call"))
+    runtime_path = tmp_path / "OFFLINE-not-executed"
+    runtime_path.write_text("OFFLINE SDK boundary only", encoding="utf-8")
+    for name, value in {
+        "FA_NATIVE_TURNS": "foundry-native-v3", "FA_SDK_RELEASE": PINNED_RELEASE_TEXT,
+        "FOUNDRY_HOSTING_ENVIRONMENT": "OFFLINE-platform", "AGENTSERVER_TASKS_BACKEND": "hosted",
+        "BEHAVIOR_ASSISTANT_RUNTIME_PATH": str(runtime_path),
+        "FOUNDRY_PROJECT_ENDPOINT": MODEL_ROOT.removesuffix("/openai/v1"),
+    }.items():
+        monkeypatch.setenv(name, value)
+    observer = native_sdk.native_runtime_from_environment(SimpleNamespace(
+        identity=IDENTITY, root=tmp_path / ".fa-assistant-v12",
+        api=SimpleNamespace(api_url="https://api.offline.invalid", audience="api://OFFLINE"))).task_observer
+    assert isinstance(observer.relay, NativeAgentRelayClient)
+    assert observer.endpoint == MODEL_ROOT.removesuffix("/openai/v1")
+    assert observer.call_id() == "OFFLINE-call"
+
+
 @pytest.mark.parametrize("lane", ["foundry-native-v1", "foundry-responses-v1"])
 def test_original_role_text_precedes_native_origin_guidance_without_changing_capture(
         responses, monkeypatch, tmp_path, lane):

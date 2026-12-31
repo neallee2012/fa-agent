@@ -104,7 +104,7 @@ CI 用的 gitleaks 是 8.30.1 官方 release，下載後先核對 sha256 才使�
 
 同步用的權杖：
 
-- 是 fine-grained PAT，Repository access 只有公開 repo，權限只有 Contents（讀寫）與 Metadata（唯讀）。到期日 2027-01-09（依 Neal 2026-10-11 的截圖）。
+- 是 fine-grained PAT，Repository access 只有公開 repo，權限只有 Contents（讀寫）與 Metadata（唯讀）。2026-12-28 換新，約 2027-12-28 到期（依預填的 365 天推算，準確日期看 GitHub 的 token 清單）。
 - 到期後，public-sync 的發布步驟會失敗，直到重新產生權杖、並更新環境 `public-sync` 的 secret `PUBLIC_REPO_TOKEN`。
 - 公開 repo 刪掉重建後，舊權杖對新 repo 沒有權限：要到權杖設定重新選取這個 repo（Repository access），否則推送會失敗。
 

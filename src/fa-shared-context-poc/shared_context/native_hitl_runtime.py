@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import inspect
@@ -44,7 +45,7 @@ from .native_hitl_wire import (
     NATIVE_HITL_HTTP_BYTES, NativeHitlControlReceipt, NativeHitlQuestion, NativeHitlQuestionCreate,
     NativeHitlQuestionReadback, ConnectorConsentCreate, ConnectorConsentReadback,
     NATIVE_HITL_FAILURE_GUIDANCE, native_hitl_failure_feedback, native_hitl_effect_material,
-    EXPLANATION_MISSING, REASON_CHARS, NativeHitlExplanation,
+    EXPLANATION_MISSING, EXPLANATION_OWED, REASON_CHARS, NativeHitlExplanation,
     MAX_RULES, RULE_REASON_CHARS, RuleReason, CARD_NOTICE_ENV, CARD_NOTICE_PATH, DETACHED_ENV, RESULT_NOTICE_PATH,
     QUESTION_NOTICE_PATH, unattended_ask_seconds,
 )
@@ -960,6 +961,16 @@ class NativeHitlRuntime:
             if self.card_notice and self.wait == "background" and call.pending_expires_at is not None:
                 await self._report_card(call, since)
             await asyncio.sleep(self._poll_delay(since))
+
+    def owed(self):
+        """What to ask of a turn that is ending with a call sent back for its explanation and never made again, or None."""
+        made = Counter(call.action.detached_sha256 for call in self.calls.values())
+        tools = [call.action.tool for call in self.calls.values()
+                 if call.action.detached_sha256 in self._unexplained and made[call.action.detached_sha256] == 1]
+        if not tools:
+            return None
+        _log.warning("NATIVE_HITL_EXPLANATION_ASKED calls=%d", len(tools))
+        return EXPLANATION_OWED.format(tools=", ".join(dict.fromkeys(tools)))
 
     async def _carried(self, call):
         """The card's full reference when ``call`` is exactly the action it allowed (same tool, target and arguments);

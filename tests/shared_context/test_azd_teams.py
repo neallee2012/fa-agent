@@ -20,7 +20,7 @@ from test_azd_profile import API_CLIENT, CONSOLE_CLIENT, azd_profile, load, valu
 ROOT = Path(__file__).resolve().parents[2]
 RELAY_OID, API_OID = CONSOLE_CLIENT, API_CLIENT  # reused synthetic IDs
 IMAGE = "crtok3n.azurecr.io/fa-teams-relay@sha256:" + "1" * 64
-NAMES = {"FA_TEAMS_RELAY_ENABLED", "FA_TEAMS_RELAY_AGENTS", "FA_TEAMS_NOTIFY_RELAYS", "FA_WORKBENCH_URL",
+NAMES = {"FA_TEAMS_RELAY_ENABLED", "FA_TEAMS_RELAY_AGENTS", "FA_TEAMS_NOTIFY_RELAYS",
          "FA_NATIVE_HITL_CARD_NOTICE", "FA_NATIVE_HITL_RESULT_NOTICE"}
 ON = {"FA_ENABLE_TEAMS": "1", "FA_CONSOLE_URL": "https://ca-console-dev.example.com",
       "FA_API_IDENTITY_PRINCIPAL_ID": API_OID, "FA_TEAMS_RELAY_IMAGE": IMAGE}
@@ -91,8 +91,8 @@ def connect(hooks, tmp_path, foundry, me=OWNER, **extra):
 
 
 def test_an_unset_or_off_flag_changes_nothing(hooks, azd_profile, tmp_path, monkeypatch):
-    plain = json.dumps(azd_profile.build(values()))
-    # A recorded console URL or API identity (every azd environment has them) must not leak in either.
+    plain = json.dumps(azd_profile.build(values(FA_CONSOLE_URL=ON["FA_CONSOLE_URL"])))
+    # A recorded API identity (every azd environment has one) must not leak in either.
     for flag in ("", "0", "false"):
         assert json.dumps(azd_profile.build(values(**{**ON, "FA_ENABLE_TEAMS": flag, "FA_TEAMS_RELAY_IMAGE": ""}))) == plain
     assert not NAMES & set(json.loads(plain)["api_environment"])

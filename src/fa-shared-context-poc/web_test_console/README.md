@@ -2,6 +2,24 @@
 
 第一次用工作台：部署後怎麼打開、送第一則訊息、看批准卡和回條，見根目錄 README 的 [前 10 分鐘](../../../README.md#first-10-minutes)。本頁下面是逐次變更紀錄。
 
+<a id="slack-tab"></a>
+## 助理設定的「Slack」分頁（ADR-0006 補充，2026-12-27；dev 已接真的 Slack，stage 未部署）
+
+助理的 ⚙ →「Slack」（`#settings-tab-slack`）讓 Team 主人連結自己的 Slack 帳號，並選 Slack 要找哪位助理。API 契約見[共用 README](../README.md#slack-entry)，安裝見 [slack-setup.md](../../../docs/slack-setup.md)。
+
+- **何時出現**：一直都在。API 沒開這個功能時（回 404），請主人找部署的人。
+- **接上 Slack**：還沒有 app，或 app 不能用時，顯示要貼 token 的欄位，並寫明 token 的權限。欄位送出、關閉設定或換助理後清空，頁面不保存；bridge 只轉送一次。建立後按「安裝到 Slack」，回來直接確認帳號。能用的 app 要先按「換一個新的 app」才看得到欄位。
+- **連結**：「連結 Slack 帳號」→「用 Slack 登入」（新分頁）→ Slack 帶著 `#slack=<state>.<code>` 回到工作台 → 看到帳號名稱後確認。頁面一載入就把它從網址列拿掉，只送一次；真正的檢查都在 API。登入網址只在取得它的那次回應裡，重新整理後按「重新開始」即可。從 Slack 裡的按鈕打開工作台（`#slack`）會直接到這一頁。
+- **已連結**：可以解除、換帳號、改成讓 Slack 找這位助理；主人在 Teams 跟這位助理說過話後，可以選告警、排程結果和批准卡送哪裡；還沒說過時說明怎麼接通。
+- **Bridge**（`slack_link_settings.py`）：`GET`／`POST /api/slack-link`。輸入先用 API 的 `LinkChange` 驗，不合格不送。沒有 `Behavior.Approve` 只能看。結果不明時只要重新讀取，不需要變更編號：除了送回登入結果只能用一次，其他操作都能重按。從 slack.com 回來是跨站載入，所以本機 bridge 也接受跨站的 `GET /`，但只限整頁載入（`Sec-Fetch-Dest: document`）；API 仍只接受同站。
+- **替身**：`standin.sh start <port> --slack`，見 `.claude/skills/verify-workbench/features/agent-settings.md`。
+
+### Verified against（Slack 分頁）
+
+- 離線測試：`test_web_test_console_slack_link.py`（真的 link API）、`test_web_test_console_workbench.cjs`。替身 `standin.sh start 8797 --slack` 在內建瀏覽器走過（2026-12-28）：連結、貼 token 建立 app、安裝、打開回傳網址並確認帳號（重做後），以及先前的在第二個分頁打開回傳網址、第一個分頁照常可用、通知改送 Slack；按鈕用 `.click()`。替身的 Slack 直接給回傳網址，沒有經過 slack.com。
+- dev（2026-12-28）：主人用真的 Slack 貼 token、安裝、從 slack.com 回到工作台並確認帳號；切換通知去處和 Slack 找哪位助理也在這一頁按過。
+- 沒驗：窄螢幕、換帳號、解除連結、換新的 app。
+
 <a id="alert-bindings-tab"></a>
 ## 助理設定的「告警」分頁（ADR-0018，2026-12-22，CODE/offline＋替身頁面操作，未部署）
 

@@ -132,7 +132,7 @@
   - 三個情境各 3 次，合計約 USD 1～6，另加 VM 開機的時數。
 - **沒事的情境。** 告警響了，但資源其實正常（例如門檻設得比平常值還低）。
   - 通過條件：結論寫「不需修改」或「原因未確定」，而且沒有提出寫入。
-- **固定模型。** 告警回合與檢查回合用同一個強模型（依 dev 實測規範用最強的），結果記下模型名稱。12-07 格式出錯的檢查回合用的是 gpt-5.4-mini [FA 文件 ADR-0023]。
+- **固定模型。** 告警回合與檢查回合用同一個模型（依 [CONVENTIONS](../CONVENTIONS.md#dev-test-model) 用 stage 的預設模型），結果記下模型名稱。12-07 格式出錯的檢查回合用的是 gpt-5.4-mini [FA 文件 ADR-0023]。
 - **結案一行 log。** 現有 log 有 `FA_ALERT_WATCH_FOLLOWUP`、`FA_ALERT_WATCH_CHECK`，但沒有一行記下最終結果 [原始碼 `native_alerts.py:961`、`1071`]。
   - 提案記一行 `FA_ALERT_WATCH_CLOSED`：綁定前 8 碼、`fix_rid` 前 8 碼、狀態、原因代碼、從 Fired 到結案的分鐘數、有沒有出卡。
   - 記錄點還沒定。`_watch_change` 不是唯一的結案路徑，另外三條各自有交易：`_watch_seen` 重開（`native_alerts.py:553-559`）、檢查被拒時的 `after_check`（`:751-756`）、`watch-ended`（`:842-862`）[原始碼]。現有的 `FA_ALERT_WATCH` log 是交易後重讀才記，重放也會再記一次（`:865`）。

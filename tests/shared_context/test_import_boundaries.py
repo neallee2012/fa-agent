@@ -31,6 +31,7 @@ API_MODULES = {
     "shared_context.native_result_notice": (),
     "shared_context.native_result_event": (),
     "shared_context.native_cut": (),
+    "shared_context.native_task_observer": (),
     "shared_context.behavior_native_turn_wire": (),
     "shared_context.behavior_assistant_wire": (),
     "shared_context.behavior_sdk_compaction": (),

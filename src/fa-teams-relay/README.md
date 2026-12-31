@@ -278,11 +278,11 @@ API 端要設 `FA_TEAMS_RELAY_ENABLED=1` 和 `FA_TEAMS_RELAY_AGENTS`（見
 只換掉 adapter 的 client factory（記下 continuation 與 app id）和 `send_activities`（記下送出內容，或丟 Bot Connector 的
 `aiohttp.ClientResponseError`），sleep 可注入。
 `tests/fa_teams_relay/test_teams_relay_card_update.py`：同一套，加上換掉 adapter 的 `update_activity`，看決定後的卡片改在哪一則、寫什麼。
-要用 relay 的釘版套件加 pytest 跑（CI 不跑這個資料夾）：
+要用 relay 的釘版套件加 pytest 跑；PR 改到 relay、這個資料夾或 `.github/workflows/teams-relay-tests.yml` 時，CI 會跑整個資料夾：
 
 ```powershell
 py -3.12 -m venv C:\t\fa-teams-activity-venv
 C:\t\fa-teams-activity-venv\Scripts\python.exe -m pip install --no-deps -r src\fa-teams-relay\requirements.txt
-C:\t\fa-teams-activity-venv\Scripts\python.exe -m pip install pytest
+C:\t\fa-teams-activity-venv\Scripts\python.exe -m pip install pytest==9.0.2 pytest-timeout==2.4.0
 C:\t\fa-teams-activity-venv\Scripts\python.exe -m pytest -q -p no:cacheprovider tests\fa_teams_relay
 ```

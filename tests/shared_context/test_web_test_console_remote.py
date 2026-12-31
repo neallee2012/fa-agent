@@ -603,6 +603,10 @@ def test_local_console_keeps_its_loopback_cookie_and_never_calls_the_remote_hook
     assert page.headers["set-cookie"].startswith("fa_console=") and "Secure" not in page.headers["set-cookie"]
     assert page.headers["referrer-policy"] == "no-referrer"
     assert ui.get("/", headers={"sec-fetch-site": "cross-site"}).status_code == 403
+    # Slack's sign-in comes back to the local page as a page load, never into a frame or a script.
+    assert ui.get("/", headers={"sec-fetch-site": "cross-site", "sec-fetch-dest": "document"}).status_code == 200
+    assert ui.get("/", headers={"sec-fetch-site": "cross-site", "sec-fetch-dest": "iframe"}).status_code == 403
+    assert ui.get("/api/state", headers={"sec-fetch-site": "cross-site", "sec-fetch-dest": "document"}).status_code == 403
     assert "remote_user" not in ui.get("/api/state").json()
     assert "connect-src 'self' ws://127.0.0.1:8765;" in page.headers["content-security-policy"]
     assert ui.get("/api/state", headers={"x-ms-client-principal-id": c.config.human_oid}).status_code == 200

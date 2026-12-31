@@ -21,7 +21,8 @@ come from the selected profile (api_environment), so an ENV change is a normal P
                                                        verifies the full definition;
                                                        read-only warning if the one-time Web PubSub resource/role
                                                        is missing (never stops: hints are optional); stops if a
-                                                       declared API secret or the named feed app does not exist,
+                                                       declared API secret (except one `api` generates) or the
+                                                       named feed app does not exist,
                                                        the API has an ENV the profile does not know, its installed
                                                        BEHAVIOR_SERVER_CONFIG_JSON differs from <runtime>/config.json
                                                        (api's refusal, before sync writes anything), or the API
@@ -33,7 +34,8 @@ come from the selected profile (api_environment), so an ENV change is a normal P
                                                        when the profile arms it (compatibility_gate_armed,
                                                        deploy/README.md#compat-gate)
   python3 deploy/stage/ci_deploy.py sync <api-ref> <hosted-ref>
-  python3 deploy/stage/ci_deploy.py api <api-ref>
+  python3 deploy/stage/ci_deploy.py api <api-ref>   -> updates the API; first adds a GENERATED_KEYS secret the app
+                                                       lacks (random, never shown, never replaced)
   python3 deploy/stage/ci_deploy.py follow <api-ref> <hosted-ref>  -> verify versions, then finish all Agent follows;
                                                        with the 2d-i switch on (FA_NATIVE_SESSION_GUARD_ENFORCE=1,
                                                        which guard, sync, api and follow each let on only over one
@@ -55,7 +57,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import time
 import urllib.request
 import zlib
@@ -132,10 +133,10 @@ def _az_prefix(system=os.name):
 AZ = _az_prefix()
 
 
-def run(*args, capture=True):
+def run(*args, capture=True, stdin=None):
     command = (*AZ, *args[1:]) if args[:1] == ("az",) else args
     result = subprocess.run(command, check=False, text=True, encoding="utf-8", errors="replace",
-                            capture_output=capture)
+                            capture_output=capture, input=stdin)
     if result.returncode != 0:
         sys.stderr.write((result.stderr or "")[-4000:])
         raise SystemExit(f"command failed ({result.returncode}): {' '.join(args[:4])}")
@@ -198,7 +199,8 @@ def feed_config():
 
 
 def api_secrets():
-    """API ENV name -> the API app's own Container Apps secret name; the value never passes through the repo or CI."""
+    """API ENV name -> the API app's own Container Apps secret name. No value is in the repo or a log;
+    only the update that adds a GENERATED_KEYS secret reads the others, to send the whole list back (_with_new_keys)."""
     secrets = STAGE.get("api_secret_environment") or {}
     if (not isinstance(secrets, dict) or set(secrets) & set(STAGE["api_environment"])
             or not all(isinstance(key, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,127}", key)
@@ -207,11 +209,27 @@ def api_secrets():
     return secrets
 
 
-def _require_secrets(app, properties, secrets):
+# API ENV names whose secret is only a random key for this one API (it seals the Slack app's secrets): nobody has to
+# hand it over, so api's update makes it when the app has none, never replacing one: what it sealed could not be opened.
+GENERATED_KEYS = frozenset({"FA_SLACK_KEY"})
+
+
+def _missing_secrets(properties, secrets):
     defined = {item.get("name") for item in (properties.get("configuration") or {}).get("secrets") or []}
-    missing = sorted(set(secrets.values()) - defined)
+    return {key: ref for key, ref in secrets.items() if ref not in defined}
+
+
+def _require_secrets(app, properties, secrets):
+    missing = sorted(set(_missing_secrets(properties, secrets).values()))
     if missing:
         raise SystemExit(f"{app}: secrets {missing} are not on the app yet; an operator adds them first")
+
+
+def _with_new_keys(path, refs):
+    """The app's whole secret list plus a new random key per name in ``refs``: a PATCH replaces the list."""
+    current = rest("POST", f"{path}/listSecrets?{APPS_API}")["value"]
+    return current + [{"name": ref, "value": base64.urlsafe_b64encode(os.urandom(32)).decode("ascii")}  # Fernet format
+                      for ref in sorted(refs)]
 
 
 # Names no code reads any more: an update may drop them from an app that still has them.
@@ -378,7 +396,8 @@ def guard():
     properties = rest("GET", f"{_resource('containerApps', STAGE['api_app'])}?{APPS_API}")["properties"]
     # Read-only, before any build or write: a declared API secret or the feed app missing stops here.
     secrets = api_secrets()
-    _require_secrets(STAGE["api_app"], properties, secrets)
+    _require_secrets(STAGE["api_app"], properties, {key: ref for key, ref in secrets.items()
+                                                    if key not in GENERATED_KEYS})
     # The same refusals as api's update (unknown ENV, a different installed configuration), before sync publishes
     # Hosted and moves routes (no half deploy; stage CI just stops earlier).
     container = (((properties.get("template") or {}).get("containers")) or [{}])[0]
@@ -833,18 +852,12 @@ def _resource(kind, name):
 
 
 def rest(method, path, body=None):
-    """ARM call through `az rest`; the body goes through a temp file so long startup scripts never hit argv parsing."""
+    """ARM call through `az rest`; the body goes through stdin: long startup scripts never hit argv parsing, and a
+    generated secret never reaches argv or a file."""
     args = ["az", "rest", "--method", method, "--url", f"{ARM}{path}", "-o", "json"]
     if body is not None:
-        body_file = Path(os.environ.get("RUNNER_TEMP") or tempfile.gettempdir()) / \
-            f"fa-{TOKEN}-{os.getpid()}-{time.monotonic_ns()}.json"
-        body_file.write_text(json.dumps(body), encoding="utf-8")
-        args += ["--body", f"@{body_file}", "--headers", "Content-Type=application/json"]
-    try:
-        out = run(*args)
-    finally:
-        if body is not None:
-            body_file.unlink(missing_ok=True)
+        args += ["--body", "@-", "--headers", "Content-Type=application/json"]
+    out = run(*args, stdin=None if body is None else json.dumps(body))
     return json.loads(out) if out.strip() else None
 
 
@@ -1024,12 +1037,13 @@ def _update_container(kind, name, image, suffix, guarded=None, environment=None,
     container = template["containers"][0]
     current = {item["name"]: item for item in container.get("env") or []}
     _require_guarded(name, current, guarded or {})
-    secrets = dict(secret_environment or {})
+    secrets, new_keys = dict(secret_environment or {}), set()
     if secrets:
         # ENV name -> the app's own Container Apps secret (format checked by api_secrets in meta); read back again.
         if environment is None or set(secrets) & (set(environment) | set(guarded or {})):
             raise SystemExit(f"{name}: a secret ENV needs a complete plain ENV and a distinct name")
-        _require_secrets(name, properties, secrets)
+        new_keys = {ref for key, ref in _missing_secrets(properties, secrets).items() if key in GENERATED_KEYS}
+        _require_secrets(name, properties, {key: ref for key, ref in secrets.items() if ref not in new_keys})
     if environment is not None:
         _require_known_env(name, current, {*environment, *(guarded or {}), *secrets})
         container["env"] = ([current[key] for key in guarded or {}]
@@ -1045,7 +1059,12 @@ def _update_container(kind, name, image, suffix, guarded=None, environment=None,
     container.get("resources", {}).pop("ephemeralStorage", None)
     container["image"] = image
     template["revisionSuffix"] = suffix
-    rest("PATCH", f"{path}?{APPS_API}", {"properties": {"template": template}})
+    body = {"properties": {"template": template}}
+    if new_keys:  # in the same PATCH: the key exists exactly when the ENV that names it does
+        body["properties"]["configuration"] = {"secrets": _with_new_keys(path, new_keys)}
+    rest("PATCH", f"{path}?{APPS_API}", body)
+    if new_keys:
+        print(f"{name}: generated secret {sorted(new_keys)} (the value is not shown)")
     # The PATCH is a long-running operation (202): wait for this run's own revision, never read back the old one.
     expected = f"{name}--{suffix}"
     for _ in range(60):

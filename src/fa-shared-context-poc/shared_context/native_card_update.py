@@ -27,6 +27,7 @@ from .native_card_notice import _LOST, MAX_ATTEMPTS, NoticeMessage, message_key,
 from .native_hitl import NativeHitlPending
 from .native_hitl_attention import approval_code
 from .native_hitl_wire import NativeHitlQuestionPending, QuestionText
+from .native_question_notice import question_notice_key, read_notice
 from .native_teams_relay import CHAT_PARTITION, TEXT, RelayStep, TeamsRelay, _on_card, detached_reply
 
 # Between two tries of one card.
@@ -142,8 +143,22 @@ class CardUpdates:
             if error.body["error"]["code"] not in _LOST:
                 raise
 
+    def _relay(self, owner, row):
+        """The one that sent the card: the owner may have moved notices since, and no other knows its message."""
+        relays = self.notices.relays
+        if not hasattr(relays, "sent_by"):  # without Slack there is one place only
+            return relays.get(row.agent_id)
+        if row.question is None:
+            notice, _ = self.notices._load(owner, row.pending_id)
+        else:
+            notice, _ = read_notice(self.records, CHAT_PARTITION.format(tenant=owner.tenant_id, team=owner.team),
+                                    question_notice_key(row.pending_id))
+        if notice is None or notice.relay_oid is None:  # it was sent, but that could not be saved
+            return relays.get(row.agent_id)
+        return relays.sent_by(row.agent_id, notice.relay_oid)
+
     def _send(self, owner, row, view, state, text):
-        relay, sender = self.notices.relays.get(row.agent_id), self.notices.sender
+        relay, sender = self._relay(owner, row), self.notices.sender
         reference = None if relay is None else owner_reference(self.hitl, self.records, owner, relay, row.agent_id)
         token = None if reference is None else sender.token(label=LABEL)
         if token is None:

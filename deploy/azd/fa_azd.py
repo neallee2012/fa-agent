@@ -1650,7 +1650,7 @@ def api_app(ctx: Context, api_image: str, runtime_dir: Path, commit: str) -> Non
         "location": ctx.need("AZURE_LOCATION"), "appName": ctx.need("FA_API_APP"),
         "environmentName": ctx.need("FA_CONTAINER_APPS_ENVIRONMENT"), "identityName": ctx.need("FA_API_IDENTITY"),
         "registryName": ctx.need("FA_REGISTRY_NAME"), "imageSha256": digest_of(api_image),
-        "revisionSuffix": revision_suffix(ctx, commit, 1),
+        "revisionSuffix": revision_suffix(ctx, commit, 0),  # the ci_deploy.py api step after it takes attempt 1
         "environmentVariables": environment, "commandArguments": API_COMMAND, "minReplicas": 1,
         "computeProfile": "assistant-large", "startupFailureThreshold": 120, "tags": tags(ctx)})
 
@@ -1866,8 +1866,9 @@ def deploy(ctx: Context) -> None:
     ci_step(ctx, commit, "sync", built["api"], built["hosted"])
     if existing is None:
         api_app(ctx, built["api"], runtime_dir, commit)
-    else:  # a rerun after a partial install: the guarded CI update, also for the same image (settings may differ)
-        ci_step(ctx, commit, "api", built["api"])
+    # Always the guarded CI update: it adds the generated secret, which needs an app to live on, and on a rerun after a
+    # partial install it applies settings that may differ.
+    ci_step(ctx, commit, "api", built["api"])
     if ctx.get("FA_CONSOLE_DEPLOYED") != "true":
         console_app(ctx, built["console"], runtime_dir, plan_path, commit)
     elif ctx.get("FA_CONSOLE_IMAGE_DEPLOYED") != built["console"]:

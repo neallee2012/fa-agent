@@ -41,6 +41,9 @@ from .routine_settings import MESSAGES as ROUTINE_SETTINGS_MESSAGES, install_rou
 from .alert_bindings import (
     MESSAGES as ALERT_BINDING_MESSAGES, PATH as ALERT_BINDINGS_PATH, install_alert_binding_routes,
 )
+from .slack_link_settings import (
+    MESSAGES as SLACK_LINK_MESSAGES, PATH as SLACK_LINK_PATH, install_slack_link_routes,
+)
 from .console_routes import (
     install_agent_routes, install_conversation_routes, install_file_routes, install_page_routes,
     install_reply_read_routes, install_task_routes, install_template_routes, install_session_routes, install_turn_routes,
@@ -68,6 +71,7 @@ MESSAGES = {
     **TEAM_CONNECTOR_MESSAGES,
     **ROUTINE_SETTINGS_MESSAGES,
     **ALERT_BINDING_MESSAGES,
+    **SLACK_LINK_MESSAGES,
     **realtime.MESSAGES,
     **typing_prewarm.MESSAGES,
     "SUBMISSION_RECONCILE_REQUIRED": "先核對原接單；只有目前確認尚未接單或未排入佇列時，才能明確以完整原請求重試。",
@@ -1160,9 +1164,10 @@ def check_browser_request(request, boundary):
     remote, headers, path = boundary.remote, request.headers, request.url.path
     if remote is not None:
         remote.admit(headers)
-    # After Entra sign-in the browser lands on "/" from a cross-site redirect chain, so only the remote page
-    # load accepts any Sec-Fetch-Site; it performs nothing and every API call stays same-origin only.
-    landing = remote is not None and request.method == "GET" and path == "/"
+    # After Entra sign-in the browser lands on "/" from a cross-site redirect chain, and after Slack's sign-in on the
+    # local page too, there only as a page of its own. The load performs nothing and every API call stays same-origin only.
+    landing = request.method == "GET" and path == "/" and (
+        remote is not None or headers.get("sec-fetch-dest") == "document")
     require(headers.get("host") == boundary.host
             and (landing or headers.get("sec-fetch-site", "same-origin") in {"same-origin", "none"})
             and (headers.get("origin") in {None, boundary.origin}),
@@ -1204,10 +1209,10 @@ def is_instruction_input(path):
 
 
 def is_standing_input(path):
-    # Team skill, model, MCP, connector and alert binding writes are bounded in their own modules; the API still decides.
+    # Team skill, model, MCP, connector, alert binding and Slack link writes are bounded in their own modules; the API still decides.
     return (path in {"/api/agent-template/inspect", "/api/agent-template/select", "/api/agent-template/selection-reconcile"}
             or is_team_skill_write(path) or is_team_model_write(path) or is_team_mcp_write(path)
-            or is_connector_write(path) or path == ALERT_BINDINGS_PATH)
+            or is_connector_write(path) or path in {ALERT_BINDINGS_PATH, SLACK_LINK_PATH})
 
 
 def takes_input(path, console, onboarding):
@@ -1279,6 +1284,7 @@ def install_feature_routes(app, boundary, agents, requested_console):
     install_team_connector_routes(app, requested_console)
     install_routine_settings_routes(app, requested_console)
     install_alert_binding_routes(app, requested_console)
+    install_slack_link_routes(app, requested_console)
 
 
 def check_agent_start(agent_connections, config, instruction_connection, journal_path):

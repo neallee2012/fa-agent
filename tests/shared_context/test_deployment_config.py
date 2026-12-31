@@ -422,7 +422,8 @@ def _env_value(lines, indent):
 
 
 def _deploy_script_steps(text):
-    """(job name, effective FA_DEPLOY_CONFIG, step text) of every step that runs a deploy/stage script but release_gate."""
+    """(job name, effective FA_DEPLOY_CONFIG, step text) of every step that runs a deploy/stage script, except
+    release_gate and release_notes: they read only release.json or the PR, never a profile."""
     head, jobs = text.split("\njobs:\n", 1)
     workflow = _env_value(head.splitlines(), 0)
     found = []
@@ -430,7 +431,7 @@ def _deploy_script_steps(text):
         header, _, body = job.partition("\n    steps:\n")
         job_value = _env_value(header.splitlines(), 4) or workflow
         for step in re.split(r"(?m)^      - ", body):
-            if re.search(r"deploy/stage/(?!release_gate)\w+\.py", step):
+            if re.search(r"deploy/stage/(?!release_(?:gate|notes)\b)\w+\.py", step):
                 found.append((header.split(":", 1)[0], _env_value(step.splitlines(), 8) or job_value, step))
     return found
 

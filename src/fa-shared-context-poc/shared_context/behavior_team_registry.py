@@ -555,6 +555,12 @@ def _ready_display_name(store, config, agent_id, scope):
     return onboarding.display_name if onboarding.state == "ready" else None
 
 
+def agent_display_name(store, config, agent_id):
+    """What the owner calls this served Agent."""
+    scope = resolve_agent_scope(store, config, agent_id)
+    return _ready_display_name(store, config, agent_id, scope) or scope.target.agent_name
+
+
 def team_recipient_ids(store, config, *, sender_oid, team_id):
     """Ready same-Team recipients as (agent_id, display_name), configured first then registered.
 

@@ -999,3 +999,98 @@ def test_a_resent_peer_result_records_the_usage_a_failed_write_left(relay_case, 
     assert gateway.result(peer, notify).message_id == wake.message_id
     assert state["recorded"] == [wake.message_id]
     assert len(case.remotes[0].records) == 2
+
+
+@pytest.fixture
+def source_tasks(relay_client_http, monkeypatch):
+    """The Hosted observer through the real client, API route and API-side read, over a stand-in for Foundry's /tasks."""
+    from shared_context.native_agent_tools import NativeAgentRelayClient
+    from shared_context.native_task_observer import NativeTaskObserver
+
+    runner, (case, api, agent, human) = relay_client_http
+    target = next(client.target for client in case.base.a.clients if isinstance(client, FoundryHttpClient))
+    foundry = SimpleNamespace(reads=[], item=None, refusal=None, busy=())
+
+    def tasks(request):
+        foundry.reads.append(request)
+        if foundry.refusal is not None:
+            return httpx.Response(foundry.refusal, json={"error": {"code": "synthetic"}})
+        if "/tasks/" in request.url.path:
+            return httpx.Response(404) if foundry.item is None else httpx.Response(200, json=foundry.item)
+        name = request.url.params["tag.task_name"]
+        rows = [{"id": "running", "agent_name": target.agent_name, "tags": {"task_name": name},
+                 "session_id": request.url.params["session_id"]}] if name in foundry.busy else []
+        return httpx.Response(200, json={"data": rows, "has_more": False})
+
+    monkeypatch.setattr("shared_context.native_task_observer.httpx.AsyncHTTPTransport",
+                        lambda **_: httpx.MockTransport(tasks))
+
+    def through_api(request, headers=agent):
+        response = api.request(request.method, request.url.path, content=request.content, headers=headers)
+        return httpx.Response(response.status_code, content=response.content, headers=response.headers)
+
+    async def token():
+        return "synthetic-relay-token"
+
+    def quiet(transport=through_api, **options):
+        relay = NativeAgentRelayClient("https://api.invalid", token, transport=httpx.MockTransport(transport))
+        observer = NativeTaskObserver("https://hosted-never-reads.invalid", target, token, relay=relay)
+        return runner.run(observer.quiet("old-session", task_id="old-chain", **options))
+
+    return SimpleNamespace(foundry=foundry, quiet=quiet, target=target, api=api, agent=agent, human=human)
+
+
+@pytest.mark.parametrize("name,options,expected", [
+    (None, {}, True), ("fa-native-agent-enqueue-v1", {}, False),
+    ("responses_resilient_one_shot", {}, True), ("responses_resilient_one_shot", {"include_responses": True}, False),
+])
+def test_the_api_reads_the_old_sessions_tasks_for_its_agent(source_tasks, name, options, expected):
+    source_tasks.foundry.busy = (name,)
+    assert source_tasks.quiet(**options) is expected
+    item, *lists = source_tasks.foundry.reads
+    assert item.url.path.endswith("/tasks/old-chain") and lists
+    for read in source_tasks.foundry.reads:
+        assert read.method == "GET" and str(read.url).startswith(source_tasks.target.project_endpoint + "/tasks")
+    assert {(read.url.params["agent_name"], read.url.params["session_id"]) for read in lists} == {
+        (source_tasks.target.agent_name, "old-session")}
+
+
+def test_the_old_sessions_unfinished_main_task_is_not_quiet(source_tasks):
+    source_tasks.foundry.item = {"id": "old-chain", "agent_name": source_tasks.target.agent_name,
+                                 "session_id": "old-session", "status": "in_progress"}
+    assert source_tasks.quiet() is False
+
+
+def test_a_task_of_another_agent_is_refused(source_tasks):
+    source_tasks.foundry.item = {"id": "old-chain", "agent_name": "another-agent", "session_id": "old-session",
+                                 "status": "suspended", "payload": {}}
+    with pytest.raises(Problem) as refused:
+        source_tasks.quiet()
+    assert refused.value.status == 503
+
+
+@pytest.mark.parametrize("foundry,status", [(403, 403), (500, 503)])
+def test_a_refused_or_failed_foundry_read_is_never_quiet(source_tasks, foundry, status):
+    source_tasks.foundry.refusal = foundry
+    with pytest.raises(Problem) as refused:
+        source_tasks.quiet()
+    assert refused.value.status == status
+
+
+@pytest.mark.parametrize("answer", [
+    lambda _: httpx.Response(404, json={"detail": "Not Found"}), lambda _: httpx.Response(200, json={}),
+    lambda _: httpx.Response(200, json={"quiet": "true"}), lambda _: httpx.Response(503),
+], ids=["api-without-the-route", "no-answer", "not-a-bool", "api-down"])
+def test_only_an_explicit_answer_of_the_api_is_quiet(source_tasks, answer):
+    with pytest.raises(Problem) as refused:
+        source_tasks.quiet(answer)
+    assert refused.value.status not in {401, 403}
+
+
+def test_only_the_agent_itself_asks_and_the_body_cannot_name_another(source_tasks):
+    from shared_context.native_agent_api import PREFIX
+
+    body = {"source_session_id": "old-session", "task_id": "old-chain"}
+    assert source_tasks.api.post(PREFIX + "/source-tasks", json=body, headers=source_tasks.human).status_code == 403
+    named = source_tasks.api.post(PREFIX + "/source-tasks", json={**body, "agent_name": "other"}, headers=source_tasks.agent)
+    assert named.status_code == 422 and not source_tasks.foundry.reads

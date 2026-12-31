@@ -128,7 +128,7 @@ async function open(initial=fixture(),responses={}){
     clearTimeout(id){timers.delete(id);timerDelays.delete(id)},
     // Native dialogs fail the test: embedded browsers answer them with false and show nothing, so the page asks in
     // the page instead (#page-confirm; answer it with ui.answer).
-    window:{location:{search:"",...(responses.location||{})},matchMedia:()=>({matches:false}),
+    window:{location:{search:"",...(responses.location||{})},history:responses.history,matchMedia:()=>({matches:false}),
       confirm:nativeDialog("confirm"),alert:nativeDialog("alert"),prompt:nativeDialog("prompt"),
       innerWidth:responses.innerWidth??1440},
     // Browser storage; pass the same responses.storage to a second open() to model a page reload.
@@ -10138,7 +10138,7 @@ async function openTeamSettings(ui,tab=null){
   await settleReviews(ui);
   return ui;
 }
-const AGENT_TABS=["installed","skills","mcp","plugins"],TEAM_TABS=["team-mcp","team-connectors","team-skills","team-models","rules"];
+const AGENT_TABS=["installed","skills","mcp","plugins","slack"],TEAM_TABS=["team-mcp","team-connectors","team-skills","team-models","rules"];
 const shownTabs=ui=>[...AGENT_TABS,"routines","alerts",...TEAM_TABS].filter(tab=>!ui.nodes.get("settings-tab-"+tab).hidden);
 const settingsRows=ui=>ui.nodes.get("settings-list").children.filter(row=>row.children.length===2);
 const settingsRow=(ui,title)=>settingsRows(ui).find(row=>row.children[0].children[0].textContent.includes(title));
@@ -13170,7 +13170,7 @@ test("alert bindings: creating sends one enabled binding of the open conversatio
   assert.match(request_id,/^[a-f0-9]{32}$/);
   assert.deepEqual(body,{content:"只查詢。",scopes:[ALERT_SCOPE],conversation_id:"conversation-1",enabled:true});
   assert.equal(ui.text("alerts-note"),
-    "已保存並啟用。下一步：複製下面的 webhook 網址，交給建立 Azure action group 的人，動作類型選 Secure Webhook。");
+    "已保存並啟用。下一步：在安裝 FA 的電腦執行 python deploy/azd/connect_alerts.py，它會替你接上 Azure 告警。想自己在 Azure 設定，再複製下面的 webhook 網址，動作類型選 Secure Webhook。");
   assert.equal(ui.nodes.get("alert-form").hidden,true);assert.equal(alertRows(ui).length,1);
   const empty=await openAlerts([],{conversation:null});
   empty.click("alerts-new");typeAlert(empty,ALERT_SCOPE,"只查詢。");
@@ -13248,6 +13248,149 @@ test("alert bindings: a refusal keeps the form and offers no resend; a read-only
   assert.equal(alertButton(alertRows(reader)[0],"停用"),undefined);
   assert.ok(alertButton(alertRows(reader)[0],"複製"));
 });
+// Slack tab (ADR-0006 補充 2026-12-27): the owner's own Slack account, signed in at Slack and confirmed here.
+const slackView=(extra={})=>({schema_version:"fa-console-slack-link-v1",agent_id:"configured-agent",app_id:"A0APP",teams:true,teams_reached:true,
+  can_manage:true,linked:null,offer:null,...extra});
+const SLACK_LINKED={user:"U0OWNER",name:"王小明",linked_at:1_800_000_000,notices:false,chosen:true,chosen_name:"總管"};
+async function openSlack(first){
+  const ui=await open(templateData(),{templateResponses:{
+    "/api/agent-template":{ok:true,json:async()=>copy(settingsBase())},
+    "/api/agent-template/options":{ok:true,json:async()=>copy(settingsOptions())},
+    "/api/agent-template/selection":selectionRead(settingsCurrent,[]),
+  }});
+  ui.answers=[first];
+  Object.defineProperty(ui.holder.templateResponses,"/api/slack-link",{configurable:true,enumerable:true,get:()=>{
+    // The harness reads this getter twice per call.
+    const next=ui.calls.at(-1)===ui.asked?ui.last:ui.answers.shift();ui.asked=ui.calls.at(-1);ui.last=next;
+    return next.schema_version?reply(next):next;
+  }});
+  agentGear(ui,"configured-agent").events.click();await ui.tick();await ui.tick();
+  ui.click("settings-tab-slack");await settleReviews(ui);
+  return ui;
+}
+const slackCards=ui=>ui.nodes.get("slack-link").children;
+const slackChanges=ui=>ui.calls.filter(call=>call.method==="POST"&&call.url==="/api/slack-link").map(call=>JSON.parse(call.body));
+async function pressSlack(ui,label,answer){
+  ui.answers.push(answer);
+  const button=slackCards(ui).map(card=>alertButton(card,label)).find(Boolean);assert.ok(button,label);
+  button.events.click();await settleReviews(ui);
+}
+
+test("Slack: the owner signs in at Slack, confirms the account by name, then notices can move",async()=>{
+  const ui=await openSlack(slackView()),url="https://slack.com/openid/connect/authorize?state=x";
+  const offer={expires_at:1_800_000_600,person:null};
+  await pressSlack(ui,"連結 Slack 帳號",slackView({offer,url}));
+  const go=allNodes(slackCards(ui)[0]).find(node=>node.tagName==="A");
+  assert.deepEqual([go.textContent,go.href,go.target,go.rel],["用 Slack 登入",url,"_blank","noopener noreferrer"]);
+  await pressSlack(ui,"取消",slackView({offer:{...offer,person:{user:"U0OWNER",name:"王小明"}}}));
+  assert.match(alertText(slackCards(ui)[0]),/^ 要連結 王小明 嗎？/);
+  await pressSlack(ui,"是我的帳號，連結",slackView({linked:SLACK_LINKED}));
+  assert.match(alertText(slackCards(ui)[0]),/已連結：王小明.*找這位助理。.*送到 Teams。/);
+  await pressSlack(ui,"通知改送到 Slack",slackView({linked:{...SLACK_LINKED,notices:true}}));
+  assert.match(alertText(slackCards(ui)[0]),/送到 Slack。/);
+  assert.deepEqual(slackChanges(ui),[{action:"offer"},{action:"cancel"},{action:"confirm",user:"U0OWNER"},{action:"notices",on:true}]);
+});
+
+test("Slack: an account whose name cannot be read cannot be confirmed",async()=>{
+  const ui=await openSlack(slackView({offer:{expires_at:1_800_000_600,person:{user:"U0OTHER",name:"U0OTHER"}}}));
+  assert.match(alertText(slackCards(ui)[0]),/還不能連結/);
+  assert.equal(alertButton(slackCards(ui)[0],"是我的帳號，連結"),undefined);
+});
+
+test("Slack: the owner pastes one token, which says what it can do and stays nowhere in the page",async()=>{
+  const none={app_id:null},token="xoxe.xoxp-synthetic",url="https://slack.com/oauth/v2/authorize?state=x";
+  const ui=await openSlack(slackView(none)),field=()=>allNodes(slackCards(ui)[0]).find(node=>node.tagName==="INPUT");
+  assert.equal(slackCards(ui).length,1);
+  assert.match(alertText(slackCards(ui)[0]),/^ 接上 Slack 你要貼上.*12 小時內可以新增、修改和刪除你在那個 workspace 的所有 Slack app.*不會保存/);
+  assert.equal(field().type,"password");
+  alertButton(slackCards(ui)[0],"建立 FA 的 app").events.click();await settleReviews(ui);
+  assert.deepEqual(slackChanges(ui),[],"nothing pasted, nothing sent");
+  field().value="expired";
+  await pressSlack(ui,"建立 FA 的 app",{ok:false,json:async()=>({error:{code:"SLACK_TOKEN_REFUSED",message:"請重新產生一個。"}})});
+  assert.equal(ui.text("slack-note"),"請重新產生一個。");assert.equal(field().value,"");
+  field().value=" "+token+"\n";
+  await pressSlack(ui,"建立 FA 的 app",slackView({...none,new_app_id:"A0NEW",token_revoked:true,url,
+    offer:{expires_at:1_800_000_600,person:null}}));
+  assert.deepEqual(slackChanges(ui).at(-1),{action:"create",token});
+  assert.match(alertText(slackCards(ui)[0]),/^ 把 FA 裝到你的 Slack.*已經撤銷/);assert.equal(slackCards(ui).length,1);
+  assert.equal(allNodes(slackCards(ui)[0]).find(node=>node.tagName==="A").href,url);
+  await pressSlack(ui,"取消",slackView(none));
+  assert.equal(field().value,"");
+  const left=field();left.value=token;ui.click("close-settings");
+  assert.equal(left.value,"","leaving the page drops what was pasted");
+});
+
+test("Slack: an app that works is replaced only when asked, one that does not is offered at once",async()=>{
+  const ui=await openSlack(slackView({linked:SLACK_LINKED}));
+  assert.equal(alertButton(slackCards(ui)[1],"建立 FA 的 app"),undefined);
+  alertButton(slackCards(ui)[1],"換一個新的 app").events.click();await settleReviews(ui);
+  assert.ok(alertButton(slackCards(ui)[1],"建立 FA 的 app"));
+  alertButton(slackCards(ui)[1],"先不換").events.click();await settleReviews(ui);
+  assert.equal(alertButton(slackCards(ui)[1],"建立 FA 的 app"),undefined);assert.deepEqual(slackChanges(ui),[]);
+  const broken=await openSlack(slackView({broken:true}));
+  assert.match(alertText(slackCards(broken)[0]),/^ FA 的 Slack app 不能用了.*刪除舊的 FA/);assert.equal(slackCards(broken).length,1);
+  const offer={expires_at:1_800_000_600,person:null};
+  const stuck=await openSlack(slackView({broken:true,linked:SLACK_LINKED,offer}));
+  assert.equal(alertButton(slackCards(stuck)[0],"換一個帳號"),undefined);
+  assert.ok(alertButton(slackCards(stuck)[1],"建立 FA 的 app"),"an old sign-in never hides the way back");
+  const pending=await openSlack(slackView({new_app_id:"A0NEW",linked:SLACK_LINKED}));
+  assert.ok(alertButton(slackCards(pending)[0],"繼續安裝"));
+  assert.equal(alertButton(slackCards(pending)[1],"換一個帳號"),undefined,"its address would look like the install's");
+  const looker=await openSlack(slackView({can_manage:false,linked:SLACK_LINKED}));
+  assert.equal(slackCards(looker).length,1);
+  const reader=await openSlack(slackView({app_id:null,can_manage:false}));
+  assert.equal(allNodes(slackCards(reader)[0]).some(node=>["BUTTON","INPUT"].includes(node.tagName)),false);
+});
+
+test("Slack: while Teams has no message of the owner's, the page says so and offers no move there",async()=>{
+  const linked={...SLACK_LINKED,notices:true},ui=await openSlack(slackView({teams_reached:false,linked}));
+  assert.match(alertText(slackCards(ui)[0]),/送到 Slack。.*Teams 還沒接通：.*先在 Teams 傳一句話給這位助理/);
+  assert.equal(alertButton(slackCards(ui)[0],"通知改送到 Teams"),undefined);
+  const none=await openSlack(slackView({teams:false,teams_reached:false,linked}));
+  assert.doesNotMatch(alertText(slackCards(none)[0]),/Teams/);
+});
+
+test("Slack: another assistant can be chosen for what the owner types there",async()=>{
+  const ui=await openSlack(slackView({linked:{...SLACK_LINKED,chosen:false}}));
+  assert.match(alertText(slackCards(ui)[0]),/找「總管」/);
+  await pressSlack(ui,"讓 Slack 找這位助理",slackView({linked:SLACK_LINKED}));
+  assert.deepEqual(slackChanges(ui),[{action:"choose"}]);
+  assert.equal(alertButton(slackCards(ui)[0],"讓 Slack 找這位助理"),undefined);
+});
+
+test("Slack: what its sign-in brought back is sent once and leaves the address bar",async()=>{
+  const state="s".repeat(43),replaced=[],person={user:"U0OWNER",name:"王小明"};
+  const ui=await open(templateData(),{
+    location:{hash:`#slack=${state}.1.2.abc`,pathname:"/"},history:{replaceState:(...args)=>replaced.push(args)},
+    templateResponses:{"/api/agent-template":{ok:true,json:async()=>copy(settingsBase())},
+      "/api/agent-template/options":{ok:true,json:async()=>copy(settingsOptions())},
+      "/api/agent-template/selection":selectionRead(settingsCurrent,[]),
+      "/api/slack-link":reply(slackView({offer:{expires_at:1_800_000_600,person}}))}});
+  await settleReviews(ui);
+  assert.deepEqual(replaced,[[null,"","/"]]);
+  assert.deepEqual(slackChanges(ui),[{action:"complete",state,code:"1.2.abc"}]);
+  assert.match(alertText(slackCards(ui)[0]),/^ 要連結 王小明 嗎？/);
+});
+
+test("Slack: unlinking asks first, and a refusal keeps what was shown",async()=>{
+  const ui=await openSlack(slackView({linked:SLACK_LINKED,teams:false,teams_reached:false}));
+  assert.equal(alertButton(slackCards(ui)[0],"通知改送到 Slack"),undefined,"no Teams to choose from");
+  alertButton(slackCards(ui)[0],"解除連結").events.click();
+  assert.match(await ui.answer(false),/^解除這個 Slack 帳號？/);await settleReviews(ui);
+  assert.deepEqual(slackChanges(ui),[]);
+  ui.answers.push(alertError("SLACK_LINK_UNKNOWN",503));
+  alertButton(slackCards(ui)[0],"解除連結").events.click();await ui.answer(true);await settleReviews(ui);
+  assert.deepEqual(slackChanges(ui),[{action:"unlink"}]);
+  assert.notEqual(ui.text("slack-note"),"");assert.match(alertText(slackCards(ui)[0]),/已連結：王小明/);
+});
+
+test("Slack: without Behavior.Approve, or without a Slack app, the page offers no change",async()=>{
+  const reader=await openSlack(slackView({can_manage:false}));
+  assert.equal(allNodes(slackCards(reader)[0]).some(node=>node.tagName==="BUTTON"),false);
+  const none=await openSlack(alertError("SLACK_UNAVAILABLE",404));
+  assert.notEqual(none.text("slack-note"),"");assert.equal(slackCards(none).length,0);
+});
+
 // dev 10-07 (#732 P4): a scheduled turn that ran while the owner looked at another Agent only showed after 更新回覆.
 // It is none of this page's own turns, so opening the conversation again, or this Agent's push hint, reads it in.
 function scheduledTurnState(base){

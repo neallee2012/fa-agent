@@ -41,6 +41,7 @@ def values(**extra):
         "FA_PROJECT_RESOURCE_ID": PROJECT_ID, "FA_REGISTRY": "crtok3n.azurecr.io", "FA_REGISTRY_NAME": "crtok3n",
         "FA_CONTAINER_APPS_ENVIRONMENT": "cae-dev", "FA_API_APP": "ca-api-dev",
         "FA_API_URL": "https://ca-api-dev.example-1234.westus3.azurecontainerapps.io",
+        "FA_CONSOLE_URL": "https://ca-console-dev.example.westus3.azurecontainerapps.io",
         "FA_API_AUDIENCE": f"api://{TENANT}/fa-dev-0123456789", "FA_API_IDENTITY": "id-fa-api-dev",
         "FA_API_IDENTITY_CLIENT_ID": API_CLIENT, "FA_SYNC_JOB": "job-sync-dev", "FA_CONSOLE_APP": "ca-console-dev",
         "FA_CONSOLE_APP_ID": CONSOLE_CLIENT, "FA_LOG_ANALYTICS": "log-dev", "FA_TEAM_OWNER_OID": OWNER,
@@ -284,6 +285,18 @@ def test_the_portal_offers_only_the_chosen_models(azd_profile):
         azd_profile.build(values(**{**written, "FA_DEFAULT_MODEL": "gpt-6.1-sol"}))
 
 
+def test_slack_is_ready_to_connect_in_both_network_modes(azd_profile):
+    for extra in ({}, {"FA_NETWORK_MODE": "private", "FA_COSMOS_ENDPOINT": COSMOS}):
+        profile = azd_profile.build(values(**extra))
+        assert profile["api_secret_environment"] == {"FA_SLACK_KEY": "fa-slack-key"}
+        assert profile["api_environment"]["FA_WORKBENCH_URL"] == values()["FA_CONSOLE_URL"]
+    # Without the Portal's address the API would refuse to start with the key, so neither is set.
+    early = azd_profile.build(values(FA_CONSOLE_URL=""), require_runtime=False)
+    assert early["api_secret_environment"] == {} and "FA_WORKBENCH_URL" not in early["api_environment"]
+    with pytest.raises(SystemExit, match="FA_CONSOLE_URL is missing"):
+        azd_profile.build(values(FA_CONSOLE_URL=""))
+
+
 def test_before_the_seed_only_runtime_fields_may_be_missing(azd_profile):
     early = values()
     for key in [key for key in early if key.startswith("FA_AGENT_")] + ["FA_CONSOLE_APP_ID"]:
@@ -313,7 +326,7 @@ def test_profile_passes_the_ci_pre_build_checks(profile_file, monkeypatch):
     assert ci.api_routines() is True
     assert ci.realtime() == ("https://wps-tok3n.webpubsub.azure.com", "fa")
     assert ci.console_overlay(ci.STAGE["console_environment"])
-    assert ci.feed_config() is None and ci.api_secrets() == {}
+    assert ci.feed_config() is None and ci.api_secrets() == {"FA_SLACK_KEY": "fa-slack-key"}
     ci.check()  # azd runs it after the seed on a first install and first on every upgrade
     # build only needs the registry: an environment builds its images before its Agents exist.
     early = json.loads(profile_file.read_text(encoding="utf-8"))
